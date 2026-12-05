@@ -1075,6 +1075,8 @@ end
 --     Mode lay it out); a container showing a reputation stays
 --   * EllesmereUI's XP bar: hidden, and hidden again whenever it shows; it
 --     comes back on the next /reload after switching the option off
+--   * HUF's XP bar (HUFxpBar): hidden, and hidden again whenever it shows;
+--     switched off, HUF draws it again at once (HUF.ExtraBars.Update)
 ---------------------------------------------------------------------------
 local faded = {}            -- frame -> true: alpha / mouse changed by MMT
 local function Fade(fr, on)
@@ -1100,7 +1102,7 @@ local function ShowsXP(c)
     return bar and bar.IsShown and bar:IsShown() or false
 end
 
-local ellesmereHooked
+local ellesmereHooked, hufHooked, hufHidden
 local function HideOtherXP()
     local on = ns.db and ns.db.xp and ns.db.xp.hideOtherXP and true or false
     for _, name in ipairs({ "MainStatusTrackingBarContainer", "SecondaryStatusTrackingBarContainer" }) do
@@ -1125,6 +1127,23 @@ local function HideOtherXP()
             hooksecurefunc(e, "Show", function(self)
                 if ns.db and ns.db.xp and ns.db.xp.hideOtherXP then self:Hide() end
             end)
+        end
+    end
+    local h = _G.HUFxpBar
+    if h then
+        if not hufHooked then
+            hufHooked = true
+            hooksecurefunc(h, "Show", function(self)
+                if ns.db and ns.db.xp and ns.db.xp.hideOtherXP then self:Hide() end
+            end)
+        end
+        if on then
+            hufHidden = true
+            if h:IsShown() then h:Hide() end
+        elseif hufHidden then
+            hufHidden = false
+            local H = _G.HUF
+            if type(H) == "table" and H.ExtraBars and H.ExtraBars.Update then pcall(H.ExtraBars.Update, "xp") end
         end
     end
 end
