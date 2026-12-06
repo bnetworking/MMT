@@ -502,6 +502,23 @@ team list. Closing it marks it as seen; `/mmt setup` opens it again.
   controller is used), and puts these settings back when the option is off. Herbs and
   ore are known by name (with words in front, "Wilted Peacebloom"), by the object's
   tooltip, and by what you gathered before.
+  Boss Loot tab: "Remind until the team has looted a boss" (on): after a dungeon or raid
+  boss dies, the FTL leader (else the group leader; or every character, "Show the
+  reminder") is told who of the team still has loot on its corpse - each character asks
+  the game whether the corpse still has loot for it and tells the team; the corpse is
+  shared, and when the game hides the boss the first loot window after the kill tells
+  which it is. A chat line, raid warning text and sound a little after the kill and then
+  again (both adjustable), for up to 5 minutes, until "Everyone has looted ...". "Loot
+  window": a small window of the team, a green tick for each one who has looted, a red
+  cross for each one with loot left, with the Tarnished Undermine Real or a quest item
+  named; it follows the team live, flashes with each reminder, closes itself once all
+  have looted and can be dragged ("Show a sample loot window"). The daily Tarnished
+  Undermine Real: the bosses Nova Instance Tracker lists for Forever count right at the
+  kill; who already had it today (also as Nova Instance Tracker recorded it) is shown as
+  done, and characters under level 45 owe none. "Quest items on other mobs too": after
+  someone loots a mob, who still needs a quest item it drops is named with the item
+  (which mob drops what: the looter's loot window, a list learned from the team's loot
+  windows, and Questie when loaded). Only team members with this module count.
 - **Quest Tracker** (module): replaces the Blizzard quest tracker with a team tracker:
   Zone > [Level] Quest > Objective > one row per team member with their progress
   ("3/8", "done", "completed" when that character already turned it in, "not on quest").

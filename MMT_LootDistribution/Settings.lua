@@ -33,6 +33,7 @@ M.Page = function(_, page)
         { "sparkles", "Sparkles", "INV_Misc_Herb_10" },
         { "never", "Never Loot", "INV_Misc_Bone_HumanSkull_01" },
         { "dejunk", "Dejunk", "INV_Misc_Gear_01" },
+        { "bossloot", "Boss Loot", "INV_Misc_Bag_10_Black" },
     }, H.SYNC_RESERVE)
     local SparklesTab = mod.SparklesTab
     page = panels.loot
@@ -159,11 +160,13 @@ M.Page = function(_, page)
     local sparklesRefresh = SparklesTab(panels.sparkles, PANEL_H)
     local neverRefresh = mod.NeverLootTab(panels.never, PANEL_H, root)
     local dejunkRefresh = mod.DejunkTab(panels.dejunk, PANEL_H)
+    local bossRefresh = mod.BossLootTab(panels.bossloot, PANEL_H)
     page = root
     page.OnRefresh = function()
         sparklesRefresh()
         neverRefresh()
         dejunkRefresh()
+        bossRefresh()
         fullCheck.Refresh()
         local method, partyIndex = mod.GetMethod()
         local text = IsInGroup() and ("Current: " .. (mod.METHOD_TEXT[method] or tostring(method)))
@@ -382,6 +385,44 @@ function mod.DejunkTab(panel, PANEL_H)
 end
 
 -- Sparkles tab: what sparkles (left), how it looks (right)
+-- Boss Loot tab: the boss loot reminder (BossLoot.lua, BossLootWindow.lua, QuestLoot.lua)
+function mod.BossLootTab(panel, PANEL_H)
+    local Tile, TILE_W, X2 = H.Tile, H.TILE_W, H.TILE_W + H.TILE_GAP
+    local deps = {}
+    local function Dep(w) deps[#deps + 1] = w return w end
+
+    local lt, L = Tile(panel, 0, 0, TILE_W, PANEL_H, "Boss Loot Reminder", "Interface\Icons\INV_Misc_Bag_10_Black")
+    L:Check("Remind until the team has looted a boss", function() return M.db.bossLoot end,
+        function(v) M.db.bossLoot = v and true or false MMT.Refresh() end,
+        "After a dungeon or raid boss dies, the FTL leader (or everyone, see below) is told who of the team still has loot on its corpse - again every so often until all of them have looted it.")
+    Dep(L:Cycle("First reminder after", { { value = 5, text = "5 seconds" }, { value = 15, text = "15 seconds" },
+        { value = 30, text = "30 seconds" }, { value = 60, text = "1 minute" } },
+        function() return M.db.blFirst end, function(v) M.db.blFirst = v end))
+    Dep(L:Cycle("Then again every", { { value = 0, text = "Only once" }, { value = 20, text = "20 seconds" },
+        { value = 30, text = "30 seconds" }, { value = 60, text = "1 minute" } },
+        function() return M.db.blRepeat end, function(v) M.db.blRepeat = v end))
+    Dep(L:Cycle("Show the reminder", { { value = "LEADER", text = "Only on the FTL leader" },
+        { value = "ALL", text = "On every character" }, { value = "OFF", text = "Not on this character" } },
+        function() return M.db.blShow end, function(v) M.db.blShow = v end))
+    Dep(L:Check("Loot window", function() return M.db.blWindow ~= false end, function(v) M.db.blWindow = v and true or false end,
+        "A small window with the team after a kill: a green tick for each one who has looted the boss, a red cross (with the Real or quest item) for each one with loot left. It follows the team live, flashes with each reminder and closes itself once everyone has looted. Drag it to move it."))
+    Dep(L:Button("Show a sample loot window", function() if mod.BossLootWindow then mod.BossLootWindow.Sample() end end))
+    Dep(L:Check("Raid warning text", function() return M.db.blRaid end, function(v) M.db.blRaid = v and true or false end,
+        "The reminder in the middle of the screen, like a raid warning."))
+    Dep(L:Check("Sound", function() return M.db.blSound end, function(v) M.db.blSound = v and true or false end,
+        "The raid warning sound with each reminder."))
+    Dep(L:Check("Quest items on other mobs too", function() return M.db.blMobs end, function(v) M.db.blMobs = v and true or false end,
+        "After someone loots a mob, everyone who needs a quest item it drops checks whether the corpse still has loot for them - the reminder names them with the item. Which mob drops what: the looter's own loot window, a list learned from the team's loot windows, and Questie when it is loaded."))
+
+    local rt, R = Tile(panel, X2, 0, TILE_W, PANEL_H, "How it works", "Interface\Icons\INV_Misc_Note_01")
+    R:Note("Each character watches the boss it fought and, after the kill, asks the game whether the corpse still has loot for it - after each loot window and every few seconds - and tells the team. When the game hides the boss, the first loot window after the kill tells which corpse it is; the team shares the corpse, so one that never targeted the boss counts too.")
+    R:Note("The reminder names everyone who still has loot on it: a chat line, raid warning text and sound, a little after the kill and then again, for up to 5 minutes - until \"Everyone has looted ...\". A wipe or a boss with nothing for anyone says nothing.")
+    R:Note("A Tarnished Undermine Real or a quest item left on the boss is named with it. Bosses that give a daily Real count it right at the kill; who already had it today (also as Nova Instance Tracker recorded it) is shown as done. Only team members with this module count.")
+    return function()
+        for _, w in ipairs(deps) do w:SetAlpha(M.db.bossLoot and 1 or 0.4) end
+    end
+end
+
 function mod.SparklesTab(panel, PANEL_H)
     local Tile, TILE_W, X2 = H.Tile, H.TILE_W, H.TILE_W + H.TILE_GAP
     local S = mod.Sparkles
@@ -472,6 +513,7 @@ function M.Report(_, add)
     if mod.QuestCacheReport then mod.QuestCacheReport(add) end
     if mod.StackCacheReport then mod.StackCacheReport(add) end
     if mod.DejunkReport then mod.DejunkReport(add) end
+    if mod.BossLootReport then mod.BossLootReport(add) end
     local never = {}
     for _, e in ipairs(MMT.db.exclusions or {}) do if e.loot then never[#never + 1] = tostring(e.itemID) end end
     local others = {}

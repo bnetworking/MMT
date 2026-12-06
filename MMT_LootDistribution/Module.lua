@@ -29,6 +29,10 @@
 -- 7. Never loot: items ticked "in Loot" on MMT's Exclusion List, and what
 --    other addons ask for (MMT.RegisterLootSkip), are left on the corpse (not
 --    handed out, not looted).
+-- 8. Boss loot reminder (BossLoot.lua, BossLootWindow.lua, QuestLoot.lua): after a
+--    dungeon or raid boss dies, the leader is told who of the team still has loot on
+--    it (also the daily Tarnished Undermine Real and quest items), with a small
+--    window of the team, until everyone has looted it.
 
 local _, mod = ...
 local MMT = MMT
@@ -86,8 +90,20 @@ local M = MMT.NewModule({
         sparkleSize    = 100,          -- percent
         sparkleHeight  = 0,            -- pixels up (+) or down (-)
         sparkleHideIcon = true,        -- the game's interact icon see-through (not with a controller)
+        -- boss loot reminder (BossLoot.lua)
+        bossLoot  = true,
+        blMobs    = true,              -- also quest items on ordinary mobs (QuestLoot.lua)
+        blFirst   = 15,                -- first reminder this many seconds after the kill
+        blRepeat  = 30,                -- then again every ... s (0 = once)
+        blShow    = "LEADER",          -- show the reminders: LEADER (FTL leader) | ALL | OFF
+        blWindow  = true,              -- the loot window (BossLootWindow.lua)
+        blRaid    = true,              -- raid warning text
+        blSound   = true,              -- raid warning sound
     },
 })
+-- per character, not shared by the settings sync: today's Reals, the learned quest drops
+M.syncExclude = { "blDaily", "qlLearn" }
+M.positions = { "blWinPos" }
 mod.M = M
 
 local BOP = (Enum and Enum.ItemBind and Enum.ItemBind.OnAcquire) or 1
