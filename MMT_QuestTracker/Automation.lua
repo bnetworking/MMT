@@ -17,6 +17,12 @@ local function Recently(key)
     return t and (GetTime() - t) < 5
 end
 local function Mark(key) recent[key] = GetTime() end
+-- The marks only stop a loop when picking up / turning in didn't work (the
+-- gossip comes back with the same quest). Once a quest was accepted or
+-- turned in, the talk moved on: clear them, so a repeatable quest (e.g.
+-- "Crate Return") works again on the next talk, even seconds later.
+M:On("QUEST_TURNED_IN", function() wipe(recent) end)
+M:On("QUEST_ACCEPTED", function() wipe(recent) end)
 
 local function OfferedByPlayer()
     return MMT.Safe(UnitIsPlayer, "questnpc") == true
@@ -30,7 +36,9 @@ MMT.AddGossipHandler(function()
     local q = M.db
     if q.turnIn then
         for _, info in ipairs(C_GossipInfo.GetActiveQuests() or {}) do
-            if info.isComplete and not Recently("active" .. info.questID) then
+            if info.isComplete and Recently("active" .. info.questID) then
+                M:Debug("Turn-in skipped (tried %.1f s ago): %s", GetTime() - recent["active" .. info.questID], tostring(info.title))
+            elseif info.isComplete then
                 Mark("active" .. info.questID)
                 M:Debug("Turning in: %s", tostring(info.title))
                 C_GossipInfo.SelectActiveQuest(info.questID)
@@ -41,7 +49,9 @@ MMT.AddGossipHandler(function()
     if q.acceptNPC then
         for _, info in ipairs(C_GossipInfo.GetAvailableQuests() or {}) do
             local skip = (q.skipTrivial and info.isTrivial) or info.isIgnored
-            if not skip and not Recently("avail" .. info.questID) then
+            if not skip and Recently("avail" .. info.questID) then
+                M:Debug("Pick-up skipped (tried %.1f s ago): %s", GetTime() - recent["avail" .. info.questID], tostring(info.title))
+            elseif not skip then
                 Mark("avail" .. info.questID)
                 M:Debug("Picking up: %s", tostring(info.title))
                 C_GossipInfo.SelectAvailableQuest(info.questID)
