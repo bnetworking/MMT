@@ -2441,17 +2441,33 @@ ns.RegisterPage("trade", "Trade / Mail / Vendor", function(page)
     neverBtn:SetHeight(20)
     neverBtn:SetPoint("TOPRIGHT", vt, "TOPRIGHT", -8, -8)
     UI.Tooltip(neverBtn, "Never Sell", "Items MMT never sells, even when a role or rule (greys, sell list) includes them. Sold by hand anyway, MMT buys them back right away and says so in chat.")
-    V:Header("Vendor")
-    V:Check("Sell grey items", Opt("merchant", "sellGrey"))
+    -- two settings per line
+    local HALF = math.floor((TILE_IN - 8) / 2)
+    local function Pair(a, b)
+        local function Make(t)
+            local cb = UI.Check(vt, HALF, t[1], t[2], t[3], t[4])
+            if cb.label:GetStringWidth() > HALF - 24 then cb.label:SetFontObject("GameFontHighlightSmall") end
+            return cb
+        end
+        local left = V:Add(Make(a))
+        if b then Make(b):SetPoint("TOPLEFT", left, "TOPLEFT", HALF + 8, 0) end
+    end
+    local gsg, ssg = Opt("merchant", "sellGrey")
+    local grp, srp = Opt("merchant", "repair")
+    Pair({ "Sell Grey items", gsg, ssg }, { "Repair automatically", grp, srp })
     local gas, sas = Opt("merchant", "altSell")
-    V:Check("Alt + sell: the team sells it too", gas, sas,
-        "Hold Alt while selling an item by hand: every team character with a vendor open sells all its stacks of the same item (not items on the Never Sell List).")
-    V:Check("Repair automatically", Opt("merchant", "repair"))
+    local gab, sab = Opt("merchant", "altBuy")
+    Pair({ "Alt + sell: team sells too", gas, sas,
+            "Hold Alt while selling an item by hand: every team character with a vendor open sells all its stacks of the same item (not items on the Never Sell List)." },
+        { "Alt + buy: team buys too", gab, sab,
+            "Hold Alt and right-click an item at the vendor: every team character with a vendor open that has the item buys as many too (items that cost gold).\n"
+            .. "Limited stock (e.g. Strange Dust (3)): characters at the same vendor share what is left, others use their own vendor's stock. When there isn't enough for all: you first, then the FTL leader, the group leader and the team order." })
     local gg, sg = Opt("merchant", "guildRepair")
-    V:Check("Use guild funds if allowed", gg, sg, "Falls back to your own gold.")
-    V:Check("Print results to chat", Opt("merchant", "report"))
+    Pair({ "Use guild funds, if allowed", gg, sg, "Falls back to your own gold." })
     local gml, sml = Opt("merchant", "tellLeader")
-    V:Check("Tell the leader", gml, sml, "Items sold and repairs of the other characters are posted in the leader's chat (the FTL leader; without one online, the group leader if in the team, else the first online team member).")
+    local grep_, srep = Opt("merchant", "report")
+    Pair({ "Tell team leader", gml, sml, "Items sold and repairs of the other characters are posted in the leader's chat (the FTL leader; without one online, the group leader if in the team, else the first online team member)." },
+        { "Print results in chat", grep_, srep })
     local gm, sm = Opt("merchant", "moneyFormat")
     V:Cycle("Money format", {
         { value = "text",  text = "1 gold 2 silver" },

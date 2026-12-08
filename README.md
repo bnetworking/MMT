@@ -5,7 +5,7 @@
 # MMT - Manage My Team
 
 A lean multiboxing assistant for World of Warcraft: Forever (interface 16001).
-Version 1.4.5: core addon (MMT) plus optional modules (MMT_*).
+Version 1.4.6: core addon (MMT) plus optional modules (MMT_*).
 To install, download the repository (Code > Download ZIP) and copy the four `MMT*` folders.
 
 ## Install
@@ -677,6 +677,11 @@ team list. Closing it marks it as seen; `/mmt setup` opens it again.
     never-sell list wins, greys included.
   - Alt + sell (on): hold Alt while selling an item by hand and every team character with a
     vendor open sells all its stacks of the same item (not Never Sell List items).
+  - Alt + buy (on): hold Alt and right-click an item at the vendor and every team character
+    with a vendor open that has the item buys as many too (items that cost gold). Limited
+    stock (e.g. Strange Dust (3)) is shared out: characters at the same vendor share what
+    is left, others use their own vendor's stock; when there isn't enough, the one that
+    bought first, then the FTL leader, the group leader and the team order.
   - Never Sell (button in the Vendor tile's headline): a side window to drop items that
     are never sold, whatever role, rule or grey setting includes them. An item of it
     sold by hand (or by another addon) is bought back from the vendor right away, with

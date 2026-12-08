@@ -386,6 +386,12 @@ if HandleModifiedItemClick then
         if not (merchantOpen and IsAltKeyDown()) or IsShiftKeyDown() or IsControlKeyDown() then return end
         if GetMouseButtonClicked and GetMouseButtonClicked() ~= "RightButton" then return end
         if not (ns.ready and ns.db.merchant.altSell ~= false) or type(link) ~= "string" then return end
+        -- Alt + right-click on the vendor's own item is a buy (below), not a sale
+        -- of the same item from the bags
+        local foci = GetMouseFoci and GetMouseFoci()
+        local focus = (type(foci) == "table" and foci[1]) or (GetMouseFocus and GetMouseFocus())
+        local fname = focus and focus.GetName and focus:GetName()
+        if type(fname) == "string" and fname:match("^MerchantItem%d+ItemButton") then return end
         local bag, slot
         if type(loc) == "table" and loc.IsBagAndSlot and loc:IsBagAndSlot() then bag, slot = loc:GetBagAndSlot() end
         if not bag then bag, slot = FindInBags(link) end
@@ -408,6 +414,205 @@ end
 ns.Listen("TEAM_MESSAGE", function(key, sender, text)
     local id = tonumber(text:match("^VSELL:(%d+)$"))
     if id and ns.db.merchant.altSell ~= false then SellAllOf(id, key) end
+end)
+
+---------------------------------------------------------------------------
+-- Alt + buying an item by hand (option merchant.altBuy, #55): the team buys
+-- the same item too, as many as you bought, at the vendor each has open.
+-- Only items that cost gold. The character that bought it decides who gets
+-- how many, because vendors can have limited stock (Strange Dust (3)):
+--   VBUYQ:<rid>:<itemID>:<count>:<npcGUID>   who bought, to the team
+--   VBUYA:<rid>:<available>:<npcGUID>        members with the item at their vendor
+--                                            (available: items left, -1 = no limit)
+--   VBUYGO:<rid>:<itemID>:<count>:<member>   buy this many (member: full name)
+-- Members at the same vendor (same NPC) share its stock; a member at another
+-- vendor with limited stock uses that one's. Who comes first when there isn't
+-- enough: the character that bought it (it already has), the FTL leader,
+-- the group leader, then the team order.
+---------------------------------------------------------------------------
+local ownBuy = false     -- MMT itself is buying: no team buy for it
+local lastBuyAt = -1     -- GetTime() of the last buy seen (one team buy per click)
+local buyRequests = {}   -- [rid] = { id, count, stack, guid, link, replies = { [key] = { avail, guid } } }
+
+local function NpcGUID()
+    local g = UnitGUID and ns.Safe(UnitGUID, "npc")
+    if type(g) ~= "string" or ns.IsSecret(g) then return "" end
+    return g
+end
+
+-- the item at the open vendor: index, price, stack, items left (-1 = no limit), name
+-- (nil when the vendor doesn't have it or it costs something other than gold)
+local function VendorItem(id)
+    if not merchantOpen then return end
+    for i = 1, (GetMerchantNumItems and GetMerchantNumItems() or 0) do
+        if GetMerchantItemID and GetMerchantItemID(i) == id then
+            local name, price, stack, available, extended = MerchantItem(i)
+            if extended then return end
+            stack = (stack and stack > 0) and stack or 1
+            local left = (available and available >= 0) and available * stack or -1
+            return i, price or 0, stack, left, name
+        end
+    end
+end
+
+-- buy count items of the vendor's item i (the game sells at most one max stack per call)
+local function BuyCount(i, count)
+    local max = (GetMerchantItemMaxStack and GetMerchantItemMaxStack(i)) or count
+    if not max or max < 1 then max = count end
+    local left = count
+    ownBuy = true
+    while left > 0 do
+        local n = math.min(left, max)
+        pcall(BuyMerchantItem, i, n)
+        left = left - n
+    end
+    ownBuy = false
+end
+
+-- members in the order they get limited stock: FTL leader, group leader, team order
+local function BuyOrder()
+    local order, seen = {}, {}
+    local function Add(key)
+        local k = key and ns.NormKey(key)
+        if k and not seen[k] then seen[k] = true order[#order + 1] = k end
+    end
+    local ftl = ns.FTLLeader and ns.FTLLeader()
+    if ftl and ftl ~= "" then Add(ns.Resolve(ftl) or ftl) end
+    if IsInGroup() then
+        for _, unit in ipairs(ns.GroupUnits()) do
+            if UnitIsGroupLeader(unit) then
+                local _, _, key = ns.SplitUnit(unit)
+                if key then Add(ns.Resolve(key) or key) end
+                break
+            end
+        end
+    end
+    for _, key in ipairs(ns.SortedMembers()) do Add(key) end
+    return order
+end
+
+local function Decide(rid)
+    local r = buyRequests[rid]
+    buyRequests[rid] = nil
+    if not r then return end
+    -- stock per vendor: what each member there saw (the lowest), at my
+    -- vendor what is left after my own buy
+    local stock = {}
+    local _, _, _, myLeft = VendorItem(r.id)
+    if r.guid ~= "" and myLeft then stock[r.guid] = myLeft end
+    for key, a in pairs(r.replies) do
+        local g = a.guid ~= "" and a.guid or ("?" .. key)    -- vendor unknown: its own stock
+        local s = stock[g]
+        if s == nil or (a.avail >= 0 and (s < 0 or a.avail < s)) then stock[g] = a.avail end
+    end
+    local short = {}
+    for _, key in ipairs(BuyOrder()) do
+        local a = r.replies[key]
+        if a then
+            local g = a.guid ~= "" and a.guid or ("?" .. key)
+            local give = r.count
+            if stock[g] >= 0 then
+                give = math.min(give, stock[g])
+                give = give - give % r.stack
+                stock[g] = stock[g] - give
+            end
+            if give > 0 then
+                ns.SendToTeam(("VBUYGO:%s:%d:%d:%s"):format(rid, r.id, give, key), true, "ALERT")
+            end
+            if give < r.count then short[#short + 1] = ns.ShownName(key) .. (give > 0 and (" (" .. give .. ")") or "") end
+        end
+    end
+    if #short > 0 then
+        ns.Print("Alt + buy: not enough %s in stock for everyone, less or none for %s.", r.link or ("item " .. r.id), ns.AndList(short))
+    end
+end
+
+-- I bought count of item id by hand with Alt held: ask the team
+local function TeamBuy(id, count, stack)
+    if GetTime() - lastBuyAt < 0.3 then return end
+    lastBuyAt = GetTime()
+    if not (ns.ready and ns.db.merchant.altBuy ~= false) or not ns.SendToTeam then return end
+    local rid = tostring(math.random(100000, 999999))
+    buyRequests[rid] = { id = id, count = count, stack = stack or 1, guid = NpcGUID(), replies = {},
+                         link = select(2, ns.ItemInfo(id)) }
+    ns.SendToTeam(("VBUYQ:%s:%d:%d:%s"):format(rid, id, count, buyRequests[rid].guid), true, "ALERT")
+    C_Timer.After(1.5, function() Decide(rid) end)
+end
+
+-- another addon (or the game) buys while Alt is held
+hooksecurefunc("BuyMerchantItem", function(i, quantity)
+    if ownBuy or not merchantOpen or not IsAltKeyDown() then return end
+    if not (ns.ready and ns.db.merchant.altBuy ~= false) then return end
+    local id = GetMerchantItemID and GetMerchantItemID(i)
+    if not id or ns.IsSecret(id) then return end
+    local _, _, stack, _, extended = MerchantItem(i)
+    if extended then return end
+    stack = (stack and stack > 0) and stack or 1
+    TeamBuy(id, tonumber(quantity) or stack, stack)
+end)
+
+-- The game's vendor window does nothing on Alt + right-click (a "modified
+-- click"): MMT buys one (as a plain right-click would), then tells the team.
+if MerchantItemButton_OnModifiedClick then
+    hooksecurefunc("MerchantItemButton_OnModifiedClick", function(self, button)
+        if button ~= "RightButton" or not (merchantOpen and IsAltKeyDown()) or IsShiftKeyDown() or IsControlKeyDown() then return end
+        if MerchantFrame and MerchantFrame.selectedTab ~= 1 then return end
+        if not (ns.ready and ns.db.merchant.altBuy ~= false) then return end
+        if GetTime() - lastBuyAt < 0.3 then return end     -- already bought by the click itself
+        local i = self and self.GetID and self:GetID()
+        local id = i and GetMerchantItemID and GetMerchantItemID(i)
+        if not id then return end
+        local _, price, stack, _, extended = MerchantItem(i)
+        if extended then ns.Print("Alt + buy: only items that cost gold are bought by the team.") return end
+        stack = (stack and stack > 0) and stack or 1
+        if (price or 0) > GetMoney() then return end
+        ns.Debug("Vendor: Alt + right-click buys item %d (%d)", id, stack)
+        ownBuy = true
+        pcall(BuyMerchantItem, i)
+        ownBuy = false
+        TeamBuy(id, stack, stack)
+    end)
+end
+
+ns.Listen("TEAM_MESSAGE", function(key, sender, text)
+    if text:sub(1, 4) ~= "VBUY" then return end
+    local rid, id, count, guid = text:match("^VBUYQ:(%d+):(%d+):(%d+):(.*)$")
+    if rid then
+        if ns.db.merchant.altBuy == false then return end
+        local i, _, _, left = VendorItem(tonumber(id))
+        if not i then return end
+        ns.SendToTeam(("VBUYA:%s:%d:%s"):format(rid, left, NpcGUID()), true, "ALERT")
+        return
+    end
+    local avail
+    rid, avail, guid = text:match("^VBUYA:(%d+):(%-?%d+):(.*)$")
+    if rid then
+        local r = buyRequests[rid]
+        if not r then return end
+        r.replies[ns.NormKey(key)] = { avail = tonumber(avail) or 0, guid = guid or "" }
+        return
+    end
+    local who
+    rid, id, count, who = text:match("^VBUYGO:(%d+):(%d+):(%d+):(.+)$")
+    if not rid or ns.NormKey(who) ~= ns.NormKey(ns.PlayerFull()) then return end
+    id, count = tonumber(id), tonumber(count)
+    local i, price, stack, left, name = VendorItem(id)
+    if not i then return end
+    if left >= 0 then count = math.min(count, left) end
+    if count <= 0 then return end
+    local label = ("%d x %s"):format(count, name or ("item " .. id))
+    if math.ceil(count / stack) * price > GetMoney() then
+        local v = OwnVisit()
+        v.short = v.short or {}
+        v.short[#v.short + 1] = label
+    else
+        ns.Debug("Vendor: buying %s (Alt + buy on %s)", label, ns.Repr(key))
+        BuyCount(i, count)
+        local v = OwnVisit()
+        v.bought = v.bought or {}
+        v.bought[#v.bought + 1] = label
+    end
+    OwnFlush()
 end)
 
 -- the leader's client: notes from the team (NOTE:SELL and NOTE:REPAIR), one line
