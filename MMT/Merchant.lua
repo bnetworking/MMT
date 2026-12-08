@@ -631,21 +631,21 @@ local function Overview()
                 if e.how == "novendor" then
                     novendor = novendor + 1
                 elseif e.how == "nostock" then
-                    parts[#parts + 1] = (e.got > 0 and ("bought %d x %s, "):format(e.got, link) or "") .. "no stock for " .. link
+                    parts[#parts + 1] = (e.got > 0 and ("%d x %s, "):format(e.got, link) or "") .. "no stock for " .. link
                 elseif e.how == "money" then
-                    parts[#parts + 1] = (e.got > 0 and ("bought %d x %s, "):format(e.got, link) or "") .. "not enough money for " .. link
+                    parts[#parts + 1] = (e.got > 0 and ("%d x %s, "):format(e.got, link) or "") .. "not enough money for " .. link
                 elseif e.got > 0 then
-                    parts[#parts + 1] = ("bought %d x %s"):format(e.got, link)
+                    parts[#parts + 1] = ("%d x %s"):format(e.got, link)
                 else
                     parts[#parts + 1] = "no answer for " .. link
                 end
             end
             local who = ns.ShownName(key)
             if #parts == 0 then
-                lines[#lines + 1] = ("- %s was not interacting with a vendor"):format(who)
+                lines[#lines + 1] = ("- %s: not interacting with a vendor"):format(who)
             else
-                if novendor > 0 then parts[#parts + 1] = "was not at a vendor for the rest" end
-                lines[#lines + 1] = ("- %s %s"):format(who, table.concat(parts, ", "))
+                if novendor > 0 then parts[#parts + 1] = "not at a vendor for the rest" end
+                lines[#lines + 1] = ("- %s: %s"):format(who, table.concat(parts, ", "))
             end
         end
     end
