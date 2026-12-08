@@ -53,6 +53,10 @@ mod.Sparkles = S
 -- whether it is the leader, so a sync from a member reaches the FTL leader
 -- too. TEAM = every
 -- character with Sparkles on, and it travels with the sync like the rest.
+-- MANUAL ("Manage Myself") = like TEAM, but "Enable Interact Key" is left
+-- to the user: only switching Sparkles on (switched on there) or off (asks)
+-- on the settings page changes it, nothing else (no forcing, no off and on
+-- again, no switching off on a sync or leader change).
 function S.IsLeaderHere()
     local ftl = MMT.FTLLeader and MMT.FTLLeader()
     if ftl and ftl ~= "" then return MMT.IsFTLLeader(MMT.PlayerFull()) end
@@ -60,8 +64,10 @@ function S.IsLeaderHere()
     return true
 end
 function S.Allowed()
-    return M.db.sparkleSync == "TEAM" or S.IsLeaderHere()
+    return M.db.sparkleSync == "TEAM" or M.db.sparkleSync == "MANUAL" or S.IsLeaderHere()
 end
+-- MMT looks after "Enable Interact Key" itself (not with "Manage Myself")
+function S.ManagesKey() return M.db.sparkleSync ~= "MANUAL" end
 local function On() return M.enabled and M.db.sparkles == true and S.Allowed() end
 S.On = On
 
@@ -125,7 +131,9 @@ function S.ApplySettings()
     local changed = false
     for _, c in ipairs(S.CVARS) do
         local cur = GetCV(c.name)
-        if c.when and not c.when() then
+        if c.name == "SoftTargetInteract" and not S.ManagesKey() then
+            -- "Manage Myself": the user's setting, not touched
+        elseif c.when and not c.when() then
             -- not needed (any more): back as it was, unless changed by hand since
             local s = saved[c.name]
             if s then
@@ -146,7 +154,7 @@ function S.ApplySettings()
     -- plate until the box was switched off and on again). So it is switched
     -- the way the box does it, off (1 = gamepad only) and on again, once per
     -- session and whenever settings changed here.
-    if changed or not S.toggled then
+    if S.ManagesKey() and (changed or not S.toggled) then
         S.toggled = true
         SetCV("SoftTargetInteract", 1)
         C_Timer.After(0.2, function()
@@ -737,6 +745,7 @@ M:On("PLAYER_ENTERING_WORLD", function() S.Update() end)
 local lastAllowed, keyOffPending
 -- why: what made Sparkles inactive here (for the debug line)
 local function KeyOff(why)
+    if not S.ManagesKey() then keyOffPending = nil return end
     if InCombat() then keyOffPending = why or true return end
     keyOffPending = nil
     if GetCV("SoftTargetInteract") == "3" then
@@ -796,7 +805,16 @@ local function InteractKeyOn() return GetCV("SoftTargetInteract") == "3" end
 -- on: with Master Looter and "Enable Interact Key" off, ask first.
 -- done(on) is called with the result (to redraw the page).
 function S.SwitchOn(done)
-    local function Go() M.db.sparkles = true S.Update() if done then done(true) end end
+    local function Go()
+        M.db.sparkles = true
+        -- "Manage Myself": switched on once here, by this click, then left alone
+        if not S.ManagesKey() and not InteractKeyOn() then
+            if InCombat() then MMT.Print("In combat: \"Enable Interact Key\" not changed, switch it on in Options > Controls.")
+            else SetCV("SoftTargetInteract", 3) end
+        end
+        S.Update()
+        if done then done(true) end
+    end
     -- Master Looter now, or the loot method MMT sets as soon as you lead a
     -- group (alone the game reports Group Loot, so that alone isn't enough)
     local method = mod.GetMethod and mod.GetMethod()

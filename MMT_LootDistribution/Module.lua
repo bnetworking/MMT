@@ -78,7 +78,7 @@ local M = MMT.NewModule({
         report       = true,
         -- sparkles on the node / corpse / object in front of you (Sparkles.lua)
         sparkles       = false,        -- off by default
-        sparkleSync    = "LEADER",     -- LEADER: only the team's leader sparkles | TEAM: all, synced
+        sparkleSync    = "LEADER",     -- LEADER: only the team's leader sparkles | TEAM: all, synced | MANUAL: all, interact key left to you
         sparkleStyle   = "SPARKLES",   -- SPARKLES | BEAM
         sparkleHerbs   = true,
         sparkleOre     = true,

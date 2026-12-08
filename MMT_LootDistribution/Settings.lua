@@ -439,15 +439,18 @@ function mod.SparklesTab(panel, PANEL_H)
     local syncDrop = W:Cycle("Sync-Behaviour", {
         { value = "LEADER", text = "Only on Group Leader" },
         { value = "TEAM", text = "Enable on entire team" },
+        { value = "MANUAL", text = "Manage Myself" },
     }, function() return M.db.sparkleSync or "LEADER" end, function(v)
         M.db.sparkleSync = v S.Update() MMT.Refresh()
     end)
     UI.Tooltip(syncDrop, "Sync-Behaviour",
         "It is recommended to only enable Sparkles on the main character, to reduce unintended behavior of the background windows.\n\n"
         .. "Select \"Only on Group Leader\" to keep it only on the leader (FTL leader > Group leader)\n"
-        .. "Select \"Enable on entire team\" to see Sparkles for the rest of the team.")
+        .. "Select \"Enable on entire team\" to see Sparkles for the rest of the team.\n"
+        .. "Select \"Manage Myself\" to see Sparkles on the entire team, while MMT leaves the game's \"Enable Interact Key\" alone: it is only switched on when you switch Sparkles on here, and switching Sparkles off asks. Set it on each character yourself (Options > Controls).")
     local NOT_HERE = "|cffff8040Not active on this character: Sparkles only shows on the team's leader (FTL leader, else group leader).|r"
-    local leaderNote = W:Note(NOT_HERE)
+    local MANUAL = "|cffffd100MMT does not change the 'Enable Interact Key'-feature of WoW. You have to manually change the client setting or select a different Sync-Behaviour|r"
+    local leaderNote = W:Note(MANUAL)
     W:Space(4)
     W:Check("Herbs (Herbalism)", function() return M.db.sparkleHerbs end, Set("sparkleHerbs"))
     W:Check("Ore veins (Mining)", function() return M.db.sparkleOre end, Set("sparkleOre"))
@@ -493,7 +496,7 @@ function mod.SparklesTab(panel, PANEL_H)
 
     return function()
         local notHere = M.db.sparkles and not S.Allowed()
-        leaderNote:SetText(notHere and NOT_HERE or "")
+        leaderNote:SetText(M.db.sparkleSync == "MANUAL" and MANUAL or notHere and NOT_HERE or "")
         H.Depend(dep, function() return M.db.sparkles end)
         H.Depend(objDep, function() return M.db.sparkles and M.db.sparkleObjects end)
     end
