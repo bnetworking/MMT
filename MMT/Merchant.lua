@@ -422,22 +422,41 @@ end)
 -- Only items that cost gold. The character that bought it decides who gets
 -- how many, because vendors can have limited stock (Strange Dust (3)):
 --   VBUYQ:<rid>:<itemID>:<count>:<npcGUID>   who bought, to the team
---   VBUYA:<rid>:<available>:<npcGUID>        members with the item at their vendor
---                                            (available: items left, -1 = no limit)
+--   VBUYA:<rid>:<available>:<npcGUID>        every online member: items left at
+--                                            its vendor (-1 = no limit), N = no
+--                                            vendor open, X = not sold there
 --   VBUYGO:<rid>:<itemID>:<count>:<member>   buy this many (member: full name)
+--   VBUYR:<rid>:<itemID>:<count>:<how>       what the member bought (how: ok |
+--                                            money = not enough gold | gone)
 -- Members at the same vendor (same NPC) share its stock; a member at another
 -- vendor with limited stock uses that one's. Who comes first when there isn't
 -- enough: the character that bought it (it already has), the FTL leader,
 -- the group leader, then the team order.
+-- Chat: the buyer gets "requesting team to buy [item]" (once per item and
+-- vendor visit) and an overview per member when its vendor window closes;
+-- a member gets one line per buyer when its own vendor window closes.
 ---------------------------------------------------------------------------
 local ownBuy = false     -- MMT itself is buying: no team buy for it
 local lastBuyAt = -1     -- GetTime() of the last buy seen (one team buy per click)
 local buyRequests = {}   -- [rid] = { id, count, stack, guid, link, replies = { [key] = { avail, guid } } }
+-- the buyer, this vendor visit: items asked for, and per member and item what happened
+--   [key] = { order = { itemID, ... }, [itemID] = { got = n, how = "novendor" | "nostock" | "money" | nil } }
+local asked, results = {}, {}
+local askedOrder = {}
+local rids = {}          -- [rid] = itemID: requests of this visit (results come in later)
+-- a member, this vendor visit: what it bought for whom
+--   received[requesterKey] = { order = { itemID, ... }, [itemID] = { got = n, money = bool } }
+local received, receivedOrder = {}, {}
 
 local function NpcGUID()
     local g = UnitGUID and ns.Safe(UnitGUID, "npc")
     if type(g) ~= "string" or ns.IsSecret(g) then return "" end
     return g
+end
+
+local function ItemLink(id)
+    local name, link = ns.ItemInfo(id)
+    return link or name or ("item " .. tostring(id))
 end
 
 -- the item at the open vendor: index, price, stack, items left (-1 = no limit), name
@@ -474,7 +493,7 @@ local function BuyOrder()
     local order, seen = {}, {}
     local function Add(key)
         local k = key and ns.NormKey(key)
-        if k and not seen[k] then seen[k] = true order[#order + 1] = k end
+        if k and not seen[k] then seen[k] = true order[#order + 1] = key end
     end
     local ftl = ns.FTLLeader and ns.FTLLeader()
     if ftl and ftl ~= "" then Add(ns.Resolve(ftl) or ftl) end
@@ -491,6 +510,17 @@ local function BuyOrder()
     return order
 end
 
+-- the buyer's overview: what happened for member key with item id
+local function Result(key, id, got, how)
+    key = ns.NormKey(key)
+    local r = results[key]
+    if not r then r = { order = {} } results[key] = r end
+    local e = r[id]
+    if not e then e = { got = 0 } r[id] = e r.order[#r.order + 1] = id end
+    e.got = e.got + (got or 0)
+    if how then e.how = how end
+end
+
 local function Decide(rid)
     local r = buyRequests[rid]
     buyRequests[rid] = nil
@@ -501,15 +531,18 @@ local function Decide(rid)
     local _, _, _, myLeft = VendorItem(r.id)
     if r.guid ~= "" and myLeft then stock[r.guid] = myLeft end
     for key, a in pairs(r.replies) do
-        local g = a.guid ~= "" and a.guid or ("?" .. key)    -- vendor unknown: its own stock
-        local s = stock[g]
-        if s == nil or (a.avail >= 0 and (s < 0 or a.avail < s)) then stock[g] = a.avail end
+        if a.avail then
+            local g = a.guid ~= "" and a.guid or ("?" .. key)    -- vendor unknown: its own stock
+            local s = stock[g]
+            if s == nil or (a.avail >= 0 and (s < 0 or a.avail < s)) then stock[g] = a.avail end
+        end
     end
-    local short = {}
     for _, key in ipairs(BuyOrder()) do
-        local a = r.replies[key]
-        if a then
-            local g = a.guid ~= "" and a.guid or ("?" .. key)
+        local a = r.replies[ns.NormKey(key)]
+        if a and a.none then
+            Result(key, r.id, 0, a.none)
+        elseif a then
+            local g = a.guid ~= "" and a.guid or ("?" .. ns.NormKey(key))
             local give = r.count
             if stock[g] >= 0 then
                 give = math.min(give, stock[g])
@@ -518,12 +551,13 @@ local function Decide(rid)
             end
             if give > 0 then
                 ns.SendToTeam(("VBUYGO:%s:%d:%d:%s"):format(rid, r.id, give, key), true, "ALERT")
+                Result(key, r.id, 0)      -- the count comes with its VBUYR
+            else
+                Result(key, r.id, 0, "nostock")
             end
-            if give < r.count then short[#short + 1] = ns.ShownName(key) .. (give > 0 and (" (" .. give .. ")") or "") end
+        elseif not ns.IsSelf(key) and ns.IsOnline(key) then
+            Result(key, r.id, 0, "novendor")   -- no answer: no vendor open (or an old MMT)
         end
-    end
-    if #short > 0 then
-        ns.Print("Alt + buy: not enough %s in stock for everyone, less or none for %s.", r.link or ("item " .. r.id), ns.AndList(short))
     end
 end
 
@@ -532,9 +566,14 @@ local function TeamBuy(id, count, stack)
     if GetTime() - lastBuyAt < 0.3 then return end
     lastBuyAt = GetTime()
     if not (ns.ready and ns.db.merchant.altBuy ~= false) or not ns.SendToTeam then return end
+    if not asked[id] then
+        asked[id] = true
+        askedOrder[#askedOrder + 1] = id
+        ns.Print("Vendor Team-Buy: requesting team to buy %s", ItemLink(id))
+    end
     local rid = tostring(math.random(100000, 999999))
-    buyRequests[rid] = { id = id, count = count, stack = stack or 1, guid = NpcGUID(), replies = {},
-                         link = select(2, ns.ItemInfo(id)) }
+    rids[rid] = id
+    buyRequests[rid] = { id = id, count = count, stack = stack or 1, guid = NpcGUID(), replies = {} }
     ns.SendToTeam(("VBUYQ:%s:%d:%d:%s"):format(rid, id, count, buyRequests[rid].guid), true, "ALERT")
     C_Timer.After(1.5, function() Decide(rid) end)
 end
@@ -563,7 +602,7 @@ if MerchantItemButton_OnModifiedClick then
         local id = i and GetMerchantItemID and GetMerchantItemID(i)
         if not id then return end
         local _, price, stack, _, extended = MerchantItem(i)
-        if extended then ns.Print("Alt + buy: only items that cost gold are bought by the team.") return end
+        if extended then ns.Print("Vendor Team-Buy: only items that cost gold are bought by the team.") return end
         stack = (stack and stack > 0) and stack or 1
         if (price or 0) > GetMoney() then return end
         ns.Debug("Vendor: Alt + right-click buys item %d (%d)", id, stack)
@@ -574,45 +613,127 @@ if MerchantItemButton_OnModifiedClick then
     end)
 end
 
+-- the vendor window closed: the buyer's overview, a member's lines
+local function Overview()
+    if #askedOrder == 0 then return end
+    local res = results
+    asked, askedOrder, results, rids = {}, {}, {}, {}
+    local lines = {}
+    for _, key in ipairs(ns.SortedMembers()) do
+        local k = ns.NormKey(key)
+        local r = res[k]
+        if r and not ns.IsSelf(key) then
+            local parts, novendor = {}, 0
+            for _, id in ipairs(r.order) do
+                local e, link = r[id], ItemLink(id)
+                if e.how == "novendor" then
+                    novendor = novendor + 1
+                elseif e.how == "nostock" then
+                    parts[#parts + 1] = (e.got > 0 and ("bought %d x %s, "):format(e.got, link) or "") .. "no stock for " .. link
+                elseif e.how == "money" then
+                    parts[#parts + 1] = (e.got > 0 and ("bought %d x %s, "):format(e.got, link) or "") .. "not enough money for " .. link
+                elseif e.got > 0 then
+                    parts[#parts + 1] = ("bought %d x %s"):format(e.got, link)
+                else
+                    parts[#parts + 1] = "no answer for " .. link
+                end
+            end
+            local who = ns.ShownName(key)
+            if #parts == 0 then
+                lines[#lines + 1] = ("- %s was not interacting with a vendor"):format(who)
+            else
+                if novendor > 0 then parts[#parts + 1] = "was not at a vendor for the rest" end
+                lines[#lines + 1] = ("- %s %s"):format(who, table.concat(parts, ", "))
+            end
+        end
+    end
+    if #lines == 0 then return end
+    ns.Print("Vendor Team-Buy Overview, the team bought:")
+    for _, l in ipairs(lines) do DEFAULT_CHAT_FRAME:AddMessage(l) end
+end
+
+local function ReceivedLines()
+    local got, order = received, receivedOrder
+    received, receivedOrder = {}, {}
+    for _, from in ipairs(order) do
+        local r, parts = got[from], {}
+        for _, id in ipairs(r.order) do
+            local e, link = r[id], ItemLink(id)
+            if e.got > 0 then parts[#parts + 1] = ("%d x %s"):format(e.got, link) end
+            if e.money then parts[#parts + 1] = "not enough money for " .. link end
+        end
+        if #parts > 0 then
+            ns.Print("Vendor Team-Buy: %s bought %s", ns.ShownName(r.key), table.concat(parts, ", "))
+        end
+    end
+end
+
+ns.On("MERCHANT_CLOSED", function()
+    ReceivedLines()
+    -- the last results may still be on their way
+    if #askedOrder > 0 then C_Timer.After(2, function() if not merchantOpen then Overview() end end) end
+end)
+ns.On("MERCHANT_SHOW", function()
+    -- a new visit (an overview still waiting is printed first)
+    if #askedOrder > 0 then Overview() end
+end)
+
 ns.Listen("TEAM_MESSAGE", function(key, sender, text)
     if text:sub(1, 4) ~= "VBUY" then return end
     local rid, id, count, guid = text:match("^VBUYQ:(%d+):(%d+):(%d+):(.*)$")
     if rid then
         if ns.db.merchant.altBuy == false then return end
-        local i, _, _, left = VendorItem(tonumber(id))
-        if not i then return end
-        ns.SendToTeam(("VBUYA:%s:%d:%s"):format(rid, left, NpcGUID()), true, "ALERT")
+        local left
+        if not merchantOpen then left = "N"
+        else
+            local i, _, _, n = VendorItem(tonumber(id))
+            left = i and tostring(n) or "X"
+        end
+        ns.SendToTeam(("VBUYA:%s:%s:%s"):format(rid, left, NpcGUID()), true, "ALERT")
         return
     end
     local avail
-    rid, avail, guid = text:match("^VBUYA:(%d+):(%-?%d+):(.*)$")
+    rid, avail, guid = text:match("^VBUYA:(%d+):([%-%dNX]+):(.*)$")
     if rid then
         local r = buyRequests[rid]
         if not r then return end
-        r.replies[ns.NormKey(key)] = { avail = tonumber(avail) or 0, guid = guid or "" }
+        local k = ns.NormKey(key)
+        if avail == "N" then r.replies[k] = { none = "novendor" }
+        elseif avail == "X" then r.replies[k] = { none = "nostock" }
+        else r.replies[k] = { avail = tonumber(avail) or 0, guid = guid or "" } end
+        return
+    end
+    local how
+    rid, id, count, how = text:match("^VBUYR:(%d+):(%d+):(%d+):(%a+)$")
+    if rid then
+        if not rids[rid] then return end
+        Result(key, tonumber(id), tonumber(count) or 0, how ~= "ok" and (how == "money" and "money" or "nostock") or nil)
         return
     end
     local who
     rid, id, count, who = text:match("^VBUYGO:(%d+):(%d+):(%d+):(.+)$")
     if not rid or ns.NormKey(who) ~= ns.NormKey(ns.PlayerFull()) then return end
     id, count = tonumber(id), tonumber(count)
-    local i, price, stack, left, name = VendorItem(id)
-    if not i then return end
+    local function Reply(n, h) ns.SendToTeam(("VBUYR:%s:%d:%d:%s"):format(rid, id, n, h), true, "ALERT") end
+    local i, price, stack, left = VendorItem(id)
+    if not i then Reply(0, "gone") return end
     if left >= 0 then count = math.min(count, left) end
-    if count <= 0 then return end
-    local label = ("%d x %s"):format(count, name or ("item " .. id))
+    if count <= 0 then Reply(0, "gone") return end
+    local from = ns.NormKey(key)
+    local r = received[from]
+    if r then r.key = key end
+    if not r then r = { order = {}, key = key } received[from] = r receivedOrder[#receivedOrder + 1] = from end
+    local e = r[id]
+    if not e then e = { got = 0 } r[id] = e r.order[#r.order + 1] = id end
     if math.ceil(count / stack) * price > GetMoney() then
-        local v = OwnVisit()
-        v.short = v.short or {}
-        v.short[#v.short + 1] = label
+        e.money = true
+        Reply(0, "money")
     else
-        ns.Debug("Vendor: buying %s (Alt + buy on %s)", label, ns.Repr(key))
+        ns.Debug("Vendor: buying %d x item %d (Alt + buy on %s)", count, id, ns.Repr(key))
         BuyCount(i, count)
-        local v = OwnVisit()
-        v.bought = v.bought or {}
-        v.bought[#v.bought + 1] = label
+        e.got = e.got + count
+        Reply(count, "ok")
     end
-    OwnFlush()
 end)
 
 -- the leader's client: notes from the team (NOTE:SELL and NOTE:REPAIR), one line

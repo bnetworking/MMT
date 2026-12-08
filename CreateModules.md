@@ -387,7 +387,7 @@ end)
   tags are taken by MMT: XP, XP2, BYE, PING, PONG, SYNC, SYNCHI, SYNCACK, EQREQ, EQD,
   EQS, QNQ, QNA, QNR, QNC, LH, LHGO, LHC, QTREQ, QTS, QTD, QTAB, FOL, CC, TAXI, NOTE, MOUNT,
   DISMOUNT, MOUNTX, DISMOUNTX, DEATH, RELEASE, REVIVE, IBS, IBA, IBC, RMQ, RMA, RMS, DJX, SKM, INVQ, INVA, MWF, NPCR, NPCQ, NPCA, NPCAQ, NPCAS, SIR, LOOT, MPT, FTL, FTLM, SHC,
-  SHQ, STA, STQ, REPW, DISB, VSELL, VBUYQ, VBUYA, VBUYGO, QTSH, QTJS, and the prefixes `@L:` and `@F:`.
+  SHQ, STA, STQ, REPW, DISB, VSELL, VBUYQ, VBUYA, VBUYGO, VBUYR, QTSH, QTJS, and the prefixes `@L:` and `@F:`.
 - **Size:** keep single messages under 250 bytes; use `MMT.SendLong` for more.
 - **Team keys in messages, shown names on screen:** send keys, convert with
   `MMT.ShownName(key)` only when you display them.
