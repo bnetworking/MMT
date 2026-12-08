@@ -434,7 +434,8 @@ end)
 -- the group leader, then the team order.
 -- Chat: the buyer gets "requesting team to buy [item]" (once per item and
 -- vendor visit) and an overview per member when its vendor window closes;
--- a member gets one line per buyer when its own vendor window closes.
+-- a member gets one line per buyer when its own vendor window closes
+-- ("<buyer> requested to buy 3 x [item]"). The overview lists the buyer too.
 ---------------------------------------------------------------------------
 local ownBuy = false     -- MMT itself is buying: no team buy for it
 local lastBuyAt = -1     -- GetTime() of the last buy seen (one team buy per click)
@@ -445,7 +446,7 @@ local asked, results = {}, {}
 local askedOrder = {}
 local rids = {}          -- [rid] = itemID: requests of this visit (results come in later)
 -- a member, this vendor visit: what it bought for whom
---   received[requesterKey] = { order = { itemID, ... }, [itemID] = { got = n, money = bool } }
+--   received[requesterKey] = { order = { itemID, ... }, [itemID] = { want = n, got = n, money = bool } }
 local received, receivedOrder = {}, {}
 
 local function NpcGUID()
@@ -571,6 +572,7 @@ local function TeamBuy(id, count, stack)
         askedOrder[#askedOrder + 1] = id
         ns.Print("Vendor Team-Buy: requesting team to buy %s", ItemLink(id))
     end
+    Result(ns.PlayerFull(), id, count)        -- the buyer's own line in the overview
     local rid = tostring(math.random(100000, 999999))
     rids[rid] = id
     buyRequests[rid] = { id = id, count = count, stack = stack or 1, guid = NpcGUID(), replies = {} }
@@ -622,7 +624,7 @@ local function Overview()
     for _, key in ipairs(ns.SortedMembers()) do
         local k = ns.NormKey(key)
         local r = res[k]
-        if r and not ns.IsSelf(key) then
+        if r then
             local parts, novendor = {}, 0
             for _, id in ipairs(r.order) do
                 local e, link = r[id], ItemLink(id)
@@ -659,11 +661,12 @@ local function ReceivedLines()
         local r, parts = got[from], {}
         for _, id in ipairs(r.order) do
             local e, link = r[id], ItemLink(id)
-            if e.got > 0 then parts[#parts + 1] = ("%d x %s"):format(e.got, link) end
-            if e.money then parts[#parts + 1] = "not enough money for " .. link end
+            if e.want > 0 then
+                parts[#parts + 1] = ("%d x %s"):format(e.want, link) .. (e.money and " (not enough money)" or "")
+            end
         end
         if #parts > 0 then
-            ns.Print("Vendor Team-Buy: %s bought %s", ns.ShownName(r.key), table.concat(parts, ", "))
+            ns.Print("Vendor Team-Buy: %s requested to buy %s", ns.ShownName(r.key), table.concat(parts, ", "))
         end
     end
 end
@@ -724,7 +727,8 @@ ns.Listen("TEAM_MESSAGE", function(key, sender, text)
     if r then r.key = key end
     if not r then r = { order = {}, key = key } received[from] = r receivedOrder[#receivedOrder + 1] = from end
     local e = r[id]
-    if not e then e = { got = 0 } r[id] = e r.order[#r.order + 1] = id end
+    if not e then e = { got = 0, want = 0 } r[id] = e r.order[#r.order + 1] = id end
+    e.want = e.want + count
     if math.ceil(count / stack) * price > GetMoney() then
         e.money = true
         Reply(0, "money")
