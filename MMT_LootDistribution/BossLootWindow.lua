@@ -6,6 +6,8 @@
 -- is left (the Tarnished Undermine Real, a quest item). It shows at the first report after the
 -- kill, follows the reports live, flashes with each reminder, and closes itself a few seconds
 -- after everyone has looted. Drag it to move it (the place is kept); option blWindow.
+-- With HUF loaded it takes the loot feed's look (General > Loot Feed). It opens only out of
+-- combat: a kill mid-fight waits until the fight is over.
 
 local _, mod = ...
 local M = mod.M
@@ -15,7 +17,7 @@ local READY = "Interface\\RaidFrame\\ReadyCheck-Ready"
 local NOT_READY = "Interface\\RaidFrame\\ReadyCheck-NotReady"
 local GREEN, RED, GREY = { 0.25, 0.9, 0.3 }, { 0.95, 0.2, 0.2 }, { 0.5, 0.5, 0.5 }
 
-local win, current, hideAt
+local win, current, hideAt, waiting
 local LW = {}
 mod.BossLootWindow = LW
 
@@ -36,27 +38,85 @@ local function Place(f)
     end
 end
 
-local function NewRow(parent, i)
+-- the look: HUF's loot feed settings when HUF is loaded (width, row height, spacing,
+-- background, accent bar, border, font), else these defaults
+local function Feed()
+    local H = rawget(_G, "HUF")
+    local c = H and H.db and H.db.lootFeed
+    return type(c) == "table" and c or nil, H
+end
+
+local function Look()
+    local c = Feed()
+    if not c then return W, ROW_H, 2 end
+    return math.max(150, tonumber(c.width) or W), math.max(14, tonumber(c.height) or ROW_H), tonumber(c.spacing) or 2
+end
+
+local function SetFont(fs, size, small)
+    local c, H = Feed()
+    if c and H.ApplyFont then
+        local sz = tonumber(c.fontSize) or 12
+        if small then sz = math.max(6, sz - 1) end
+        pcall(H.ApplyFont, fs, c.font, sz, c.outline)
+    end                                 -- (no HUF: the font it was made with)
+end
+
+local function StyleRow(r, color)
+    local c = Feed()
+    local w, h = Look()
+    r:SetHeight(h)
+    r.bg:SetColorTexture(0.05, 0.05, 0.06, c and tonumber(c.bgAlpha) or 0.6)
+    local size, pos = math.max(1, c and tonumber(c.accentSize) or 3), c and c.accentPos or "LEFT"
+    local bar = r.bar
+    bar:ClearAllPoints()
+    local padL, padR = 0, 0
+    if pos == "RIGHT" then
+        bar:SetPoint("TOPRIGHT") bar:SetPoint("BOTTOMRIGHT") bar:SetWidth(size) padR = size
+    elseif pos == "TOP" then
+        bar:SetPoint("TOPLEFT") bar:SetPoint("TOPRIGHT") bar:SetHeight(size)
+    elseif pos == "BOTTOM" then
+        bar:SetPoint("BOTTOMLEFT") bar:SetPoint("BOTTOMRIGHT") bar:SetHeight(size)
+    else
+        bar:SetPoint("TOPLEFT") bar:SetPoint("BOTTOMLEFT") bar:SetWidth(size) padL = size
+    end
+    bar:SetColorTexture(color[1], color[2], color[3], 1)
+    local isz = math.max(8, h - 8)
+    r.icon:SetSize(isz, isz)
+    r.icon:ClearAllPoints()
+    r.icon:SetPoint("LEFT", padL + 4, 0)
+    SetFont(r.text) SetFont(r.value, nil, true)
+    r.value:ClearAllPoints()
+    r.value:SetPoint("RIGHT", -(padR + 6), 0)
+    r.text:ClearAllPoints()
+    r.text:SetPoint("LEFT", r.icon, "RIGHT", 6, 0)
+    r.text:SetPoint("RIGHT", r.value, "LEFT", -6, 0)
+    -- the feed's border (qualityBorder OFF | ICON | ROW), here in the row's green / red
+    local mode, t = c and c.qualityBorder or "OFF", math.max(1, c and tonumber(c.qualityBorderSize) or 1)
+    for _, e in ipairs(r.edges) do e:ClearAllPoints() e:SetShown(mode ~= "OFF") end
+    if mode ~= "OFF" then
+        local e, target = r.edges, mode == "ICON" and r.icon or r
+        local o = mode == "ICON" and t or 0
+        e[1]:SetPoint("TOPLEFT", target, "TOPLEFT", -o, o) e[1]:SetPoint("TOPRIGHT", target, "TOPRIGHT", o, o) e[1]:SetHeight(t)
+        e[2]:SetPoint("BOTTOMLEFT", target, "BOTTOMLEFT", -o, -o) e[2]:SetPoint("BOTTOMRIGHT", target, "BOTTOMRIGHT", o, -o) e[2]:SetHeight(t)
+        e[3]:SetPoint("TOPLEFT", e[1], "BOTTOMLEFT") e[3]:SetPoint("BOTTOMLEFT", e[2], "TOPLEFT") e[3]:SetWidth(t)
+        e[4]:SetPoint("TOPRIGHT", e[1], "BOTTOMRIGHT") e[4]:SetPoint("BOTTOMRIGHT", e[2], "TOPRIGHT") e[4]:SetWidth(t)
+        for _, x in ipairs(e) do x:SetColorTexture(color[1], color[2], color[3], 1) end
+    end
+end
+
+local function NewRow(parent)
     local r = CreateFrame("Frame", nil, parent)
-    r:SetHeight(ROW_H)
-    r:SetPoint("TOPLEFT", 4, -HEAD_H - (i - 1) * (ROW_H + 2))
-    r:SetPoint("TOPRIGHT", -4, -HEAD_H - (i - 1) * (ROW_H + 2))
     r.bg = r:CreateTexture(nil, "BACKGROUND")
     r.bg:SetAllPoints()
-    r.bg:SetColorTexture(0.05, 0.05, 0.06, 0.6)
     r.bar = r:CreateTexture(nil, "ARTWORK")
-    r.bar:SetPoint("TOPLEFT") r.bar:SetPoint("BOTTOMLEFT") r.bar:SetWidth(3)
     r.icon = r:CreateTexture(nil, "ARTWORK")
-    r.icon:SetSize(ROW_H - 6, ROW_H - 6)
-    r.icon:SetPoint("LEFT", 7, 0)
+    r.edges = {}
+    for k = 1, 4 do r.edges[k] = r:CreateTexture(nil, "OVERLAY", nil, 7) r.edges[k]:Hide() end
     r.text = r:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
     r.text:SetJustifyH("LEFT")
     r.text:SetWordWrap(false)
     r.value = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     r.value:SetJustifyH("RIGHT")
-    r.value:SetPoint("RIGHT", -6, 0)
-    r.text:SetPoint("LEFT", r.icon, "RIGHT", 6, 0)
-    r.text:SetPoint("RIGHT", r.value, "LEFT", -6, 0)
     return r
 end
 
@@ -124,6 +184,9 @@ local function Render(boss, k, had)
     local f = win or Build()
     local list = Entries(k, had)
     local n = math.min(#list, MAX_ROWS)
+    local w, rowH, gap = Look()
+    f:SetWidth(w + 8)
+    SetFont(f.title)
     local left = 0
     for _, e in ipairs(list) do if e.left then left = left + 1 end end
     if left == 0 then
@@ -132,11 +195,14 @@ local function Render(boss, k, had)
         f.title:SetText(("Loot |cffffd100%s|r  |cffff5050%d left|r"):format(boss, left))
     end
     for i = 1, n do
-        local r = f.rows[i] or NewRow(f, i)
+        local r = f.rows[i] or NewRow(f)
         f.rows[i] = r
         local e = list[i]
         local c = e.left and RED or (e.had and not k.left[e.key] and GREY or GREEN)
-        r.bar:SetColorTexture(c[1], c[2], c[3], 1)
+        StyleRow(r, c)
+        r:ClearAllPoints()
+        r:SetPoint("TOPLEFT", 4, -HEAD_H - (i - 1) * (rowH + gap))
+        r:SetPoint("TOPRIGHT", -4, -HEAD_H - (i - 1) * (rowH + gap))
         r.icon:SetTexture(e.left and NOT_READY or READY)
         r.text:SetText(e.name)
         r.text:SetTextColor(e.left and 1 or 0.8, e.left and 1 or 0.8, e.left and 1 or 0.8)
@@ -155,7 +221,7 @@ local function Render(boss, k, had)
         r:Show()
     end
     for i = n + 1, #f.rows do f.rows[i]:Hide() end
-    f:SetHeight(HEAD_H + n * (ROW_H + 2) + 4)
+    f:SetHeight(HEAD_H + n * (rowH + gap) - gap + 4)
     return f, left
 end
 
@@ -176,12 +242,26 @@ function LW.Update(boss, k, had)
     local f, left = Render(boss, k, had)
     f.done = left == 0
     if left == 0 then
+        waiting = nil
         if f:IsShown() then hideAt = GetTime() + 8 end
     else
         hideAt = nil
-        if not f:IsShown() then f:Show() end
+        if not f:IsShown() then
+            if InCombatLockdown and InCombatLockdown() then waiting = true    -- (after the fight)
+            else waiting = nil f:Show() end
+        end
     end
 end
+
+-- the fight is over: a kill that came in during it opens now
+M:On("PLAYER_REGEN_ENABLED", function()
+    if not waiting then return end
+    waiting = nil
+    if win and not win.done and Wanted() and not win:IsShown() then
+        win:Show()
+        win.flashLeft = 1.5
+    end
+end)
 
 -- with each reminder
 function LW.Flash(boss)
@@ -203,5 +283,5 @@ function LW.Sample()
     f.flashLeft = 1.5
 end
 
-function LW.Hide() if win then win:Hide() end end
+function LW.Hide() waiting = nil if win then win:Hide() end end
 function LW.Shown() return win and win:IsShown() and current or nil end
