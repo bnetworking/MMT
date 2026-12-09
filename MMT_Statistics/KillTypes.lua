@@ -41,6 +41,32 @@ mod.Npcs = Npcs
 
 local encounterUnits = {}   -- names of the current encounter's boss units
 
+-- NPC ID -> name for the whole account (Store().npcIds): learned from every
+-- NPC whose GUID and name are readable (target, mouseover, nameplates, the
+-- group's targets, boss units). A kill whose name the game hides but whose
+-- GUID it shows gets its name from here (Kills.lua).
+local function NpcIds()
+    local s = mod.Store()
+    s.npcIds = s.npcIds or {}
+    return s.npcIds
+end
+local function NpcIdOf(guid)
+    if type(guid) ~= "string" then return nil end
+    local kind, _, _, _, _, id = strsplit("-", guid)
+    if kind ~= "Creature" and kind ~= "Vehicle" then return nil end
+    return tonumber(id)
+end
+function mod.NpcNameForGuid(guid)
+    guid = Plain(guid)
+    local id = NpcIdOf(guid)
+    return id and NpcIds()[id] or nil
+end
+function mod.NpcIdCount()
+    local n = 0
+    for _ in pairs(NpcIds()) do n = n + 1 end
+    return n
+end
+
 -- remembers what kind of NPC the unit is
 local function InRaid()
     local inInstance, kind = Safe(IsInInstance)
@@ -68,6 +94,13 @@ local function Learn(unit)
     if not Safe(UnitExists, unit) or Safe(UnitIsPlayer, unit) then return end
     local name = Plain(Safe(UnitName, unit))
     if type(name) ~= "string" or name == "" then return end
+    local guid = Plain(Safe(UnitGUID, unit))
+    local id = NpcIdOf(guid)
+    if id and not Safe(UnitPlayerControlled, unit) then
+        NpcIds()[id] = name
+        -- a corpse counted as an unknown NPC: its name now
+        if Safe(UnitIsDead, unit) and mod.CorpseName then mod.CorpseName(guid, name) end
+    end
     local n = Npcs()[name] or {}
     local before = Npcs()[name] and KindText(n) or nil
     local cls = Plain(Safe(UnitClassification, unit))
@@ -101,6 +134,11 @@ end
 M:On("PLAYER_TARGET_CHANGED", function() Learn("target") end)
 M:On("UPDATE_MOUSEOVER_UNIT", function() Learn("mouseover") end)
 M:On("PLAYER_SOFT_ENEMY_CHANGED", function() Learn("softenemy") end)
+M:On("PLAYER_SOFT_INTERACT_CHANGED", function() Learn("softinteract") end)   -- corpses to loot
+-- the group's targets (names the healer never targets itself)
+M:On("UNIT_TARGET", function(unit)
+    if type(unit) == "string" and (unit:match("^party%d$") or unit:match("^raid%d+$")) then Learn(unit .. "target") end
+end)
 M:On("INSTANCE_ENCOUNTER_ENGAGE_UNIT", function()
     for i = 1, 5 do
         local unit = "boss" .. i
@@ -114,12 +152,19 @@ end)
 -- Nameplate kills
 ---------------------------------------------------------------------------
 local alive = {}   -- [nameplate unit] = name (false: name hidden), while alive
+local plateGuid = {}   -- [nameplate unit] = GUID, when readable
+-- an NPC of this name has a living nameplate (Kills.lua: "X dies." lines)
+function mod.PlateAlive(name)
+    for _, n in pairs(alive) do if n == name then return true end end
+    return false
+end
 local plateHiddenSaid
 local function PlateCheck(unit)
     if type(unit) ~= "string" or not unit:match("^nameplate%d") then return end
     if Safe(UnitIsDead, unit) then
         local name = alive[unit]
-        alive[unit] = nil
+        local guid = plateGuid[unit]
+        alive[unit], plateGuid[unit] = nil, nil
         if name == nil then return end
         local D = mod.killDiag
         if D then D.plateDead = D.plateDead + 1 end
@@ -130,7 +175,10 @@ local function PlateCheck(unit)
             if not plateHiddenSaid then plateHiddenSaid = true M:Debug("nameplate death: the game hides the NPC's name") end
             -- the target's nameplate dies too (and the target may already be
             -- cleared): a target death within 1.5 s of it is the same kill
-            if Safe(UnitIsTapDenied, unit) == false and M.db.trackKills and mod.CountKill then
+            if guid and Safe(UnitIsTapDenied, unit) == false and M.db.trackKills and mod.CountKill then
+                -- the GUID tells which kill it is (and maybe its name)
+                mod.CountKill(mod.UNKNOWN_NPC, "nameplate", guid)
+            elseif Safe(UnitIsTapDenied, unit) == false and M.db.trackKills and mod.CountKill then
                 local at = GetTime()
                 C_Timer.After(2, function()
                     if mod.ClaimTargetDeath and mod.ClaimTargetDeath(at) then return end
@@ -140,17 +188,19 @@ local function PlateCheck(unit)
             return
         end
         if not Safe(UnitIsTapDenied, unit) and M.db.trackKills and mod.CountKill then
-            mod.CountKill(name, "nameplate")
+            mod.CountKill(name, "nameplate", guid)
         end
         return
     end
     if Safe(UnitIsPlayer, unit) or not Safe(UnitCanAttack, "player", unit) then alive[unit] = nil return end
     local name = Plain(Safe(UnitName, unit))
+    local guid = Plain(Safe(UnitGUID, unit))
+    if guid then plateGuid[unit] = guid end
     if type(name) == "string" and name ~= "" then alive[unit] = name
     elseif alive[unit] == nil then alive[unit] = false end
 end
-M:On("NAME_PLATE_UNIT_ADDED", function(unit) alive[unit] = nil Learn(unit) PlateCheck(unit) end)
-M:On("NAME_PLATE_UNIT_REMOVED", function(unit) PlateCheck(unit) alive[unit] = nil end)
+M:On("NAME_PLATE_UNIT_ADDED", function(unit) alive[unit], plateGuid[unit] = nil, nil Learn(unit) PlateCheck(unit) end)
+M:On("NAME_PLATE_UNIT_REMOVED", function(unit) Learn(unit) PlateCheck(unit) alive[unit], plateGuid[unit] = nil, nil end)
 M:On("UNIT_HEALTH", function(unit) if type(unit) == "string" and unit:match("^nameplate%d") then PlateCheck(unit) end end)
 
 ---------------------------------------------------------------------------

@@ -291,6 +291,11 @@ team list. Closing it marks it as seen; `/mmt setup` opens it again.
     priority; answers to a request at most every 20 s. Exchanged at login, 20 s after
     joining a group, and on "Request update" (beside "Sync to team").
   - Kills (this character, another character of this account, or the whole account):
+    Kills come from several sources (threat, target, nameplates, boss encounters, the
+    experience line, "X dies." / "You have slain X!", the group's kill and death events);
+    one kill seen by several counts once. Names the game hides in instances come from the
+    NPC names remembered by NPC ID, or from the corpse later; only what stays hidden counts
+    as "(unknown NPC)".
     boxes for NPCs, Rares (rare and rare elite), Dungeon Bosses (the bosses of a dungeon
     encounter), Big Baddies (raid encounter bosses, the game's boss flag, world bosses,
     skull level), Deaths with

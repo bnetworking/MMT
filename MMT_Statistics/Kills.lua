@@ -9,8 +9,12 @@
 --   1c. NPCs with a nameplate that die tapped by this character or its group,
 --       dungeon encounters won, and kills a team member near you reports
 --       (KillTypes.lua and below),
---   2. the experience message "X dies, you gain N experience.".
--- A kill seen by both counts once.
+--   2. the experience message "X dies, you gain N experience.",
+--   3. the lines "X dies." / "You have slain X!" (also without experience),
+--   4. the group's kill event (PARTY_KILL) and the unit's death (UNIT_DIED).
+-- A kill seen by several sources counts once (see Count). Names the game
+-- hides come from the NPC ID memory (KillTypes.lua) when the GUID is
+-- readable, or later from the corpse.
 -- The killer at death: the hostile target that targets this character, else
 -- an NPC nameplate that does.
 
@@ -19,8 +23,10 @@ local MMT = MMT
 local M = mod.M
 
 local Safe, IsSecret = MMT.Safe, MMT.IsSecret
-local sources = { threat = 0, target = 0, team = 0, nameplate = 0, encounter = 0, xp = 0, deaths = 0 }   -- debug report
-local recent = {}       -- [name] = { t, guid }: the same kill from another source
+-- debug report: kills per source (a kill seen by several sources counts once,
+-- here under the source that counted it first)
+local sources = { threat = 0, target = 0, team = 0, nameplate = 0, encounter = 0, xp = 0, death = 0,
+                  party = 0, died = 0, deaths = 0 }
 local engaged = {}      -- [guid] = name: NPCs in combat with this character
 
 local function Plain(v) if v == nil or IsSecret(v) then return nil end return v end
@@ -33,81 +39,139 @@ local function IsNPCGuid(guid)
     return kind == "Creature" or kind == "Vehicle"
 end
 
--- Hidden names in instances: the same death comes as a named kill (the
--- experience line "Ghoul dies, ...") and as an unknown one (nameplate / target
--- whose name the game hides). Within PAIR seconds one of each is one kill:
--- an unknown after a named kill is dropped, a named kill after an unknown one
--- takes its place (the unknown is renamed).
-local PAIR = 8   -- was 3: the second line of a kill can come several seconds later
-local namedLog, unknownLog = {}, {}   -- { t, used, name } of the last few seconds
-local function OldestUnused(log, now)
-    local found
-    for i = #log, 1, -1 do
-        local e = log[i]
-        if now - e.t > PAIR then table.remove(log, i)
-        elseif not e.used then found = e end
-    end
-    return found
+-- The same death comes from several sources: the experience line "Ghoul
+-- dies, ...", the line "Ghoul dies." / "You have slain Ghoul!", the target /
+-- a nameplate / threat, the group's kill event, the unit's death event. In
+-- instances the game often hides the name (and the GUID) from some of them.
+-- One kill = one entry; a new signal joins an entry of the last seconds when
+--   * both have the same GUID, or
+--   * that entry has no signal from this source yet and
+--       - both have the same name (within WINDOW s), or
+--       - one is named, the other unknown (within PAIR s; the unknown one is
+--         renamed / dropped).
+-- So two Oozelings dying in the same second are two kills (two experience
+-- lines), and each nameplate death without a name joins one of them.
+local WINDOW = 3
+local PAIR = 8    -- the second line of a kill can come several seconds later
+local kills = {}  -- { t, last (newest signal), name (nil: unknown), guid, src = { [source] = true } }
+local laterNames = {}   -- [guid] = GetTime(): kills counted unknown that have a GUID: renamed when the corpse shows its name
+local diag = { joined = 0, renamedPair = 0, renamedCorpse = 0, guidNames = 0, diesLines = 0, diesSkipped = 0,
+               partyKills = 0, partyHidden = 0, unitDied = 0, unitDiedSkipped = 0 }
+mod.killJoinDiag = diag
+
+-- a remembered name for the NPC of this GUID (KillTypes.lua learns them)
+local function NameFor(guid)
+    local n = guid and mod.NpcNameForGuid and mod.NpcNameForGuid(guid)
+    if n then diag.guidNames = diag.guidNames + 1 end
+    return n
 end
 
-local function Count(name, guid, source)
-    name = Plain(name)
-    if type(name) ~= "string" or name == "" or not M.db.trackKills then return end
-    guid = Plain(guid)
-    local now = GetTime()
-    local r = recent[name]
-    if name ~= mod.UNKNOWN_NPC and r and now - r.t < 3 and (not guid or not r.guid or guid == r.guid) then return false end
+-- the unknown kill was this NPC: move one count from "(unknown NPC)" to name
+local function RenameUnknown(name, guid)
     local c = mod.Char()
-    if not c then return end
-    if name == mod.UNKNOWN_NPC then
-        local named = OldestUnused(namedLog, now)
-        if named then
-            named.used = true
-            M:Debug("kill (unknown NPC) (%s): the same as %s (already counted)", source, named.name)
-            return false
-        end
-    else
-        recent[name] = { t = now, guid = guid }
-        local unknown = OldestUnused(unknownLog, now)
-        if unknown and (c.kills[mod.UNKNOWN_NPC] or 0) > 0 then
-            -- that unknown kill was this one: rename it (counts stay the same)
-            unknown.used = true
-            c.kills[mod.UNKNOWN_NPC] = c.kills[mod.UNKNOWN_NPC] - 1
-            if c.kills[mod.UNKNOWN_NPC] <= 0 then c.kills[mod.UNKNOWN_NPC] = nil end
-            c.kills[name] = (c.kills[name] or 0) + 1
-            if mod.RenameKill then mod.RenameKill(mod.UNKNOWN_NPC, name) end   -- level / zone lists (Leveling.lua)
-            if mod.SessionRename then mod.SessionRename(mod.UNKNOWN_NPC, name, guid) end   -- Session Kill-Details
-            if mod.OnEncounterKill then mod.OnEncounterKill(name) end
-            sources[source] = sources[source] + 1
-            M:Debug("kill %s (%s): was counted as an unknown NPC a moment ago, renamed", name, source)
-            if mod.Redraw then mod.Redraw() end
-            return true
-        end
-        namedLog[#namedLog + 1] = { t = now, name = name }
-    end
-    if name == mod.UNKNOWN_NPC then
-        local entry = { t = now }
-        unknownLog[#unknownLog + 1] = entry
-        -- the debug log says when no named kill (XP line) came for it
-        C_Timer.After(PAIR + 0.5, function()
-            if not entry.used then
-                M:Debug("kill (unknown NPC) (%s): stayed unknown, no named kill (XP line) within %d s", source, PAIR)
-            end
-        end)
-    end
+    if not c or (c.kills[mod.UNKNOWN_NPC] or 0) <= 0 then return false end
+    c.kills[mod.UNKNOWN_NPC] = c.kills[mod.UNKNOWN_NPC] - 1
+    if c.kills[mod.UNKNOWN_NPC] <= 0 then c.kills[mod.UNKNOWN_NPC] = nil end
     c.kills[name] = (c.kills[name] or 0) + 1
-    c.killTotal = (c.killTotal or 0) + 1
-    if mod.OnKill then mod.OnKill(name) end   -- level / zone / instance (Leveling.lua)
-    if mod.SessionKill then mod.SessionKill(name, guid) end   -- Session Kill-Details (SessionKills.lua)
-    if mod.OnEncounterKill then mod.OnEncounterKill(name) end   -- an encounter's boss (KillTypes.lua)
-    sources[source] = sources[source] + 1
-    M:Debug("kill %s (%s): %s", name, source, mod.NpcKindText and mod.NpcKindText(name) or "?")
+    if mod.RenameKill then mod.RenameKill(mod.UNKNOWN_NPC, name) end   -- level / zone lists (Leveling.lua)
+    if mod.SessionRename then mod.SessionRename(mod.UNKNOWN_NPC, name, guid) end   -- Session Kill-Details
+    if mod.OnEncounterKill then mod.OnEncounterKill(name) end
     if mod.Redraw then mod.Redraw() end
     return true
 end
 
+local function Count(name, guid, source)
+    if not M.db.trackKills then return end
+    name, guid = Plain(name), Plain(guid)
+    if name == "" or name == mod.UNKNOWN_NPC then name = nil end
+    if guid and not IsNPCGuid(guid) then return end
+    if not name and guid then name = NameFor(guid) end
+    if name and mod.NpcKinds and mod.NpcKinds(name).critter and (source == "party" or source == "died" or source == "death") then return end
+    local c = mod.Char()
+    if not c then return end
+    local now = GetTime()
+    for i = #kills, 1, -1 do if now - kills[i].last > PAIR then table.remove(kills, i) end end
+
+    -- an entry of the same kill (oldest first): the same GUID; else the same
+    -- name, else named <-> unknown, else (unknown) another unknown one
+    local join
+    for _, e in ipairs(kills) do
+        if guid and e.guid == guid then join = e break end
+    end
+    local function Find(test)
+        if join then return end
+        for _, e in ipairs(kills) do
+            if not e.src[source] and not (guid and e.guid and guid ~= e.guid) and test(e) then join = e return end
+        end
+    end
+    if name then
+        Find(function(e) return e.name == name and now - e.last <= WINDOW end)
+        Find(function(e) return not e.name end)
+    else
+        Find(function(e) return e.name ~= nil end)
+        Find(function(e) return not e.name and now - e.last <= WINDOW end)
+    end
+
+    if join then
+        join.src[source] = true
+        join.guid = join.guid or guid
+        join.last = now
+        diag.joined = diag.joined + 1
+        if name and not join.name then
+            join.name = name
+            if join.guid then laterNames[join.guid] = nil end
+            if RenameUnknown(name, join.guid) then
+                diag.renamedPair = diag.renamedPair + 1
+                sources[source] = sources[source] + 1
+                M:Debug("kill %s (%s): was counted as an unknown NPC a moment ago, renamed", name, source)
+                return true
+            end
+        elseif not name and join.name then
+            M:Debug("kill (unknown NPC) (%s): the same as %s (already counted)", source, join.name)
+        end
+        return false
+    end
+
+    kills[#kills + 1] = { t = now, last = now, name = name, guid = guid, src = { [source] = true } }
+    local counted = name or mod.UNKNOWN_NPC
+    if not name then
+        if guid then laterNames[guid] = now end
+        local entry = kills[#kills]
+        C_Timer.After(PAIR + 0.5, function()
+            if not entry.name then
+                M:Debug("kill (unknown NPC) (%s): stayed unknown, no named line within %d s", source, PAIR)
+            end
+        end)
+    end
+    c.kills[counted] = (c.kills[counted] or 0) + 1
+    c.killTotal = (c.killTotal or 0) + 1
+    if mod.OnKill then mod.OnKill(counted) end   -- level / zone / instance (Leveling.lua)
+    if mod.SessionKill then mod.SessionKill(counted, guid) end   -- Session Kill-Details (SessionKills.lua)
+    if mod.OnEncounterKill then mod.OnEncounterKill(counted) end   -- an encounter's boss (KillTypes.lua)
+    sources[source] = sources[source] + 1
+    M:Debug("kill %s (%s): %s", counted, source, mod.NpcKindText and mod.NpcKindText(counted) or "?")
+    if mod.Redraw then mod.Redraw() end
+    return true
+end
+
+-- a dead NPC whose name is readable now (a corpse under the mouse, the
+-- target, a nameplate): if it was counted as an unknown NPC, rename it
+function mod.CorpseName(guid, name)
+    guid, name = Plain(guid), Plain(name)
+    if not guid or type(name) ~= "string" or name == "" then return end
+    local t = laterNames[guid]
+    if not t then return end
+    laterNames[guid] = nil
+    if GetTime() - t > 600 then return end
+    for _, e in ipairs(kills) do if e.guid == guid then e.name = name end end
+    if RenameUnknown(name, guid) then
+        diag.renamedCorpse = diag.renamedCorpse + 1
+        M:Debug("kill %s: counted as an unknown NPC, its corpse shows the name now: renamed", name)
+    end
+end
+
 -- for KillTypes.lua (nameplate kills, encounters)
-function mod.CountKill(name, source) return Count(name, nil, source) end
+function mod.CountKill(name, source, guid) return Count(name, guid, source) end
 
 ---------------------------------------------------------------------------
 -- 1. Threat: NPCs in combat with this character that die
@@ -181,7 +245,8 @@ M:On("PLAYER_TARGET_DIED", function()
     if mod.SessionTargetDied and not Safe(UnitIsTapDenied, "target") then mod.SessionTargetDied() end
     if Safe(UnitIsTapDenied, "target") then D.tapDenied = D.tapDenied + 1 return end   -- someone else's
     local now = Plain(Safe(UnitName, "target"))
-    local name = now or targetName
+    local deadGuid = Plain(Safe(UnitGUID, "target"))
+    local name = now or targetName or (deadGuid and mod.NpcNameForGuid and mod.NpcNameForGuid(deadGuid))
     if type(name) == "string" and name ~= "" then
         if not now then M:Debug("target died: name hidden now, using %s from before", name) end
         TargetKill(name)
@@ -216,7 +281,7 @@ M:On("PLAYER_TARGET_DIED", function()
             end
             D.unknown = D.unknown + 1
             M:Debug("target died: name stayed hidden, counted as an unknown NPC")
-            Count(mod.UNKNOWN_NPC, nil, "target")
+            Count(mod.UNKNOWN_NPC, deadGuid, "target")
         end
     end
     C_Timer.After(0.5, Again)
@@ -287,6 +352,93 @@ M:On("CHAT_MSG_COMBAT_XP_GAIN", function(msg)
 end)
 
 ---------------------------------------------------------------------------
+-- 3. "Ghoul dies." / "You have slain Ghoul!" (CHAT_MSG_COMBAT_HOSTILE_DEATH):
+--    the name also for kills without experience (level 60, grey NPCs).
+--    "You have slain" is always ours; "X dies." also comes for other
+--    players' kills nearby, so it counts only inside an instance during (or
+--    right after) a fight of this character or its group, or for an NPC this
+--    character fought or had as a nameplate / target.
+---------------------------------------------------------------------------
+local function ChatPattern(fmt)
+    if type(fmt) ~= "string" then return nil end
+    local p = fmt:gsub("([%^%$%(%)%.%[%]%*%+%-%?])", "%%%1"):gsub("%%s", "(.+)", 1)
+    return "^" .. p .. "$"
+end
+local diesPattern, slainPattern
+local lastFight = 0   -- GetTime() the group was last in combat
+
+local function GroupInFight()
+    if Safe(UnitAffectingCombat, "player") then lastFight = GetTime() return true end
+    for i = 1, 4 do
+        if Safe(UnitAffectingCombat, "party" .. i) then lastFight = GetTime() return true end
+    end
+    return GetTime() - lastFight <= 3
+end
+M:On("PLAYER_REGEN_DISABLED", function() lastFight = GetTime() end)
+M:On("PLAYER_REGEN_ENABLED", function() lastFight = GetTime() end)
+
+local function Fought(name)
+    if name == targetName then return true end
+    for _, n in pairs(engaged) do if n == name then return true end end
+    return mod.PlateAlive and mod.PlateAlive(name) or false
+end
+
+M:On("CHAT_MSG_COMBAT_HOSTILE_DEATH", function(msg)
+    msg = Plain(msg)
+    if type(msg) ~= "string" or not M.db.trackKills then return end
+    diesPattern = diesPattern or ChatPattern(UNITDIESOTHER) or false
+    slainPattern = slainPattern or ChatPattern(SELFKILLOTHER) or false
+    local name = slainPattern and msg:match(slainPattern)
+    local mine = name ~= nil
+    name = name or (diesPattern and msg:match(diesPattern))
+    if not name then return end
+    diag.diesLines = diag.diesLines + 1
+    local _, _, inst = mod.CurrentZone()
+    if not mine and not Fought(name) and not (inst and GroupInFight()) then
+        diag.diesSkipped = diag.diesSkipped + 1
+        M:Debug("dies line: %s (not this group's fight, not counted)", name)
+        return
+    end
+    M:Debug("dies line: %s", name)
+    Count(name, nil, "death")   -- everybody near gets this line: no team message
+end)
+
+---------------------------------------------------------------------------
+-- 4. The group's kill event (PARTY_KILL: you or a group member landed the
+--    killing blow) and the unit's death event (UNIT_DIED). With the GUID
+--    the name comes from the names KillTypes.lua remembers per NPC; hidden
+--    ones count unknown and join a named line of the same kill. UNIT_DIED
+--    also comes for others' kills: only NPCs this character fought, or
+--    inside an instance during a fight of its group.
+---------------------------------------------------------------------------
+M:On("PARTY_KILL", function(attacker, target)
+    if not M.db.trackKills then return end
+    diag.partyKills = diag.partyKills + 1
+    local guid = Plain(target)
+    if guid == nil then
+        diag.partyHidden = diag.partyHidden + 1
+        Count(mod.UNKNOWN_NPC, nil, "party")
+        return
+    end
+    if not IsNPCGuid(guid) then return end   -- a player (duel, PvP)
+    Count(engaged[guid], guid, "party")
+end)
+
+M:On("UNIT_DIED", function(guid)
+    if not M.db.trackKills then return end
+    guid = Plain(guid)
+    if not IsNPCGuid(guid) then return end
+    diag.unitDied = diag.unitDied + 1
+    local name = engaged[guid]
+    local _, _, inst = mod.CurrentZone()
+    if not name and not (inst and GroupInFight()) then
+        diag.unitDiedSkipped = diag.unitDiedSkipped + 1
+        return
+    end
+    Count(name, guid, "died")
+end)
+
+---------------------------------------------------------------------------
 -- Deaths: who killed this character
 ---------------------------------------------------------------------------
 local function TargetsMe(unit)
@@ -337,8 +489,15 @@ function mod.TopList(scope, field, n)
 end
 
 function mod.KillReport(add)
-    add(("  kill sources: threat %d, target died %d, nameplate %d, encounter %d, team %d, xp message %d; deaths %d; xp pattern %s"):format(
-        sources.threat, sources.target, sources.nameplate, sources.encounter, sources.team, sources.xp, sources.deaths, tostring(XPPattern())))
+    add(("  kill sources (counted first by): threat %d, target died %d, nameplate %d, encounter %d, team %d, xp line %d, dies line %d, party kill %d, unit died %d; deaths %d; xp pattern %s"):format(
+        sources.threat, sources.target, sources.nameplate, sources.encounter, sources.team, sources.xp, sources.death,
+        sources.party, sources.died, sources.deaths, tostring(XPPattern())))
+    local J = diag
+    add(("  same kill from several sources: joined %d; unknown renamed: by a named line %d, by its corpse later %d; names from the NPC memory %d (NPCs known %d)"):format(
+        J.joined, J.renamedPair, J.renamedCorpse, J.guidNames, mod.NpcIdCount and mod.NpcIdCount() or 0))
+    add(("  events: dies lines %d (not this group's %d, patterns %s / %s), party kills %d (target hidden %d), unit died %d (others' %d)"):format(
+        J.diesLines, J.diesSkipped, tostring(ChatPattern(UNITDIESOTHER)), tostring(ChatPattern(SELFKILLOTHER)),
+        J.partyKills, J.partyHidden, J.unitDied, J.unitDiedSkipped))
     add(("  target died events %d: name hidden %d (read later %d, unknown %d), tapped by others %d; nameplate deaths %d (name hidden %d)"):format(
         D.targetDied, D.hiddenName, D.late, D.unknown, D.tapDenied, D.plateDead, D.plateHidden))
     if mod.KillTypesReport then mod.KillTypesReport(add) end
