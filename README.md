@@ -5,7 +5,7 @@
 # MMT - Manage My Team
 
 A lean multiboxing assistant for World of Warcraft: Forever (interface 16001).
-Version 1.4.9: core addon (MMT) plus optional modules (MMT_*).
+Version 1.4.10: core addon (MMT) plus optional modules (MMT_*).
 To install, download the repository (Code > Download ZIP) and copy the four `MMT*` folders.
 
 ## Install
@@ -602,13 +602,19 @@ team list. Closing it marks it as seen; `/mmt setup` opens it again.
   piece's cogwheel) right after the XP, on every member's bar in the Info window. The game's own XP bar is left alone. The XP is the core's turn-in XP (the
   same value as "LvlUp available"; needs MMT 1.1.0 or newer). When turning in would reach the next level the shade stops
   at the end of the bar with a bright edge, and the piece shows over 100%.
-- **Automations** (tiles: NPC Interactions, Socializing, Group-wide Interactions; camera
-  and distance window in the "Miscellaneous" side window): gossip to vendor, bank or flight map, click through dialog-only NPCs (plain
+- **Automations** (tiles: NPC Interactions, Socializing, Group-wide Interactions; distance
+  window and other automations in the "Miscellaneous" side window): gossip to vendor, bank or flight map, click through dialog-only NPCs (plain
   dialog lines; anything that could cost gold, teleport, train or start a fight stays
   manual), invites (team, friends, guild, and anyone who whispers the keyword, default
-  "mybox"), camera zoom, distance window (off by default; distance to your target, mostly for hunters
+  "mybox"), maximum camera zoom (always on, factor 2.6), distance window (off by default; distance to your target, mostly for hunters
   avoiding the dead zone; font, outline, alignment, size, width and background are in
-  "Format window", a small window beside the settings).
+  "Format Distance Window", a small window beside the settings).
+  - Other Automations: auto-open clams and sacks (on; bag items that hold loot, out of
+    combat, not at a vendor / bank / mailbox / auction house / trade, with a free bag slot;
+    quest items, locked lockboxes and Never Sell List items stay shut; MMT loots the window
+    when the game's Auto Loot is on), and "Hunter: change Tracking based on target" (off;
+    switches Track Beasts / Humanoids / ... to the target's creature type out of combat,
+    not while dead, mounted, flying, feigning death, stealthed, eating or drinking).
   - "Whisper-Relay" (side window; formerly the MMT_Whispers module by Quiding, inspired by
     EMA's Talk): whispers your alts get from players outside the team show up on the
     receiver (group leader, FTL leader, a character or everyone with a role) in the chosen

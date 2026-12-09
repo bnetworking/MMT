@@ -1600,7 +1600,7 @@ end)
 ---------------------------------------------------------------------------
 -- Automations (formerly OMT)
 ---------------------------------------------------------------------------
--- Automations > Miscellaneous: camera and distance window in a side window
+-- Automations > Miscellaneous: distance window and other automations in a side window
 local autoMisc, replayWin, whisperWin
 function ns.ToggleAutomationsMisc(window)
     if autoMisc and autoMisc:IsShown() then autoMisc:Hide() return end
@@ -1621,22 +1621,33 @@ function ns.ToggleAutomationsMisc(window)
         close:SetPoint("TOPRIGHT", -8, -8)
 
         local C = UI.Column(f, 16, -34, COL_W)
-        C:Header("Camera")
-        C:Check("Maximum camera distance", Opt("camera", "enabled"))
-        local gf, sf = Opt("camera", "factor")
-        C:Slider("Zoom factor", 1, 2.6, 0.1, gf, sf, "%.1f")
+        -- two settings / buttons per row
+        local HALF = math.floor((COL_W - 8) / 2)
+        local function Pair(a, b)
+            local l = C:Add(UI.Check(f, HALF, a[1], a[2], a[3], a[4]))
+            UI.Check(f, HALF, b[1], b[2], b[3], b[4]):SetPoint("TOPLEFT", l, "TOPLEFT", HALF + 8, 0)
+        end
 
         C:Header("Distance window")
         local gde, sde = Opt("distance", "enabled")
-        C:Check("Show window", gde, sde,
-            "Shows a small window with distance information to your target. Mostly useful for hunters that want to avoid their deadzone.")
-        C:Check("Lock (click-through)", Opt("distance", "locked"))
+        local glk, slk = Opt("distance", "locked")
+        Pair({ "Show window", gde, sde,
+                "Shows a small window with distance information to your target. Mostly useful for hunters that want to avoid their deadzone." },
+             { "Lock (click-through)", glk, slk })
         local gh, sh = Opt("distance", "hideNoTarget")
-        C:Check("Hide without target", gh, sh, "Only applies while the window is locked.")
         local gc, sc = Opt("distance", "colorize")
-        C:Check("Colour by distance", gc, sc, "Green melee, yellow up to 30, orange up to 40, red beyond.")
-        C:Button("Format window", function() ns.ToggleDistanceFormat(window, f) end)
-        C:Button("Reset window position", function() ns.ResetDistancePosition() end)
+        Pair({ "Hide without target", gh, sh, "Only applies while the window is locked." },
+             { "Colour by distance", gc, sc, "Green melee, yellow up to 30, orange up to 40, red beyond." })
+        local fmt = C:Add(UI.Button(f, HALF, "Format Distance Window", function() ns.ToggleDistanceFormat(window, f) end), UI.ROW + 2)
+        UI.Button(f, HALF, "Reset Window Position", function() ns.ResetDistancePosition() end):SetPoint("TOPLEFT", fmt, "TOPLEFT", HALF + 8, 0)
+
+        C:Header("Other Automations")
+        local gco, sco = Opt("otherAuto", "openContainers")
+        C:Check("Auto-open clams and sacks", gco, function(v) sco(v) if ns.ContainersChanged then ns.ContainersChanged() end end,
+            "Opens clams, sacks and opened lockboxes in your bags and loots them. Out of combat only, never at a vendor, bank, mailbox, auction house or trade, and only with a free bag slot. Quest items, locked lockboxes and items on the Never Sell List stay shut.")
+        local ght, sht = Opt("otherAuto", "hunterTracking")
+        C:Check("Hunter: change \"Tracking\" based on target", ght, function(v) sht(v) if ns.HunterTrackingChanged then ns.HunterTrackingChanged() end end,
+            "If enabled, MMT will automatically change the creature type tracking ability (like \"Track Humanoids\") based on the current target to support Improved Tracking-talent in the survival talent tree. Does not work during combat.")
         f:SetSize(COL_W + 32, -C.y + 12)
         f:SetScript("OnShow", function(self) for _, w in ipairs(self.widgets) do w.Refresh() end end)
         UI.CloseOnEscape(f)
@@ -1957,7 +1968,7 @@ ns.RegisterPage("automations", "Automations", function(page)
     O:Note("For automations around trading/vendoring, Looting or Quests, see the respective section in the left navigation.")
     O:Space(4)
     local misc = O:Button("Miscellaneous", function() ns.ToggleAutomationsMisc(page:GetParent()) end)
-    UI.Tooltip(misc, "Miscellaneous", "Opens a window beside this one: maximum camera distance and the distance window.")
+    UI.Tooltip(misc, "Miscellaneous", "Opens a window beside this one: the distance window, auto-opening clams and sacks, and the hunter tracking.")
     O:Space(4)
     local replay = O:Button("NPC Replay", function() ns.ToggleNPCReplayWindow(page:GetParent()) end)
     O:Space(4)

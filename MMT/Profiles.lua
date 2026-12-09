@@ -184,7 +184,8 @@ ns.defaults = {
                  acceptSummon = { team = true, friends = false, guild = false, anyone = false } },
     invites  = { friends = true, bnet = true, guild = true, team = true, whisper = true, keyword = "mybox",
                  auto = false, autoDelay = 8, retries = 1, raid = true },   -- Team Invite (TeamInvite.lua)
-    camera   = { enabled = true, factor = 2.6 },
+    camera   = { enabled = true, factor = 2.6 },   -- no longer in the settings: always on, 2.6 (Camera.lua)
+    otherAuto = { openContainers = true, hunterTracking = false },   -- Automations > Miscellaneous (OtherAutomations.lua)
     distance = {
         enabled = false, locked = false, hideNoTarget = false, colorize = false,
         font = "Friz Quadrata", size = 14, outline = "OUTLINE", align = "CENTER",
@@ -707,7 +708,7 @@ ns.PAGE_SYNC = {
     xp          = { title = "Info Window", parts = { { "xp", except = FOLLOW_KEYS }, { "ftl", keys = { "crownSide" } } } },
     alerts      = { title = "Alerts", parts = { "warn", "cc", { "xp", keys = FOLLOW_KEYS } } },
     ftl         = { title = "FTL", parts = { { "ftl", except = { "crownSide" } }, "teamWindows" } },
-    automations = { title = "Automations", parts = { "gossip", "taxi", "mount", "death", "shiftBypass", "npcReplay", "camera", "distance",
+    automations = { title = "Automations", parts = { "gossip", "taxi", "mount", "death", "shiftBypass", "npcReplay", "camera", "distance", "otherAuto",
                     { "whispers", except = { "chatFrame", "migrated" } },
                     { "invites", keys = { "friends", "bnet", "guild", "team", "whisper", "keyword" } } } },
     trade       = { title = "Trade / Mail / Vendor", parts = { "trade", "merchant", "mail", "gbank", "exclusions", "exclusionAllColumns" } },

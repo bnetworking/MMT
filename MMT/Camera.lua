@@ -12,7 +12,9 @@ local function Apply()
         waitingForCombat = true
         return
     end
+    -- no longer in the settings (MMT 1.4.10): always on at the highest factor
     local cam = ns.db.camera
+    cam.enabled, cam.factor = true, 2.6
     if cam.enabled then
         if not cam.original then cam.original = GetCV(CVAR) end
         SetCV(CVAR, tostring(cam.factor))
