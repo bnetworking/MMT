@@ -965,6 +965,22 @@ local function OrderedNames(count)
     return names
 end
 
+local LINE_QUEST = Enum and Enum.TooltipDataLineType or {}
+-- the FontString a tooltip data line was drawn into: its lineIndex (lines other
+-- addons add or leave out shift the rest), else the data position
+local function LineFS(name, line, i)
+    local li = type(line) == "table" and line.lineIndex
+    if type(li) == "number" and not ns.IsSecret(li) then return _G[name .. "TextLeft" .. li] end
+    return _G[name .. "TextLeft" .. i]
+end
+-- Questie (WoW Forever version) replaces the game's quest rows on unit
+-- tooltips: no row per member, the name follows each objective. Not in raids.
+local function QuestieOwnsQuestRows()
+    local Q = rawget(_G, "Questie")
+    local ok, on = pcall(function() return Q and Q.IsForever and Q.db.profile.enableTooltips end)
+    return ok and on and not IsInRaid() or false
+end
+
 local function MaskSecretLines(tt, data)
     if not (Active() and type(data) == "table" and type(data.lines) == "table") then return end
     if not LINE_NAME then
@@ -984,8 +1000,9 @@ local function MaskSecretLines(tt, data)
     -- members' quest lines: their names by the group order, when MMT is sure of it
     local questNames = {}
     local anySecret = false
-    for _, block in ipairs(QuestBlocks(data)) do
-        local first = block[1] and _G[name .. "TextLeft" .. block[1]]
+    local questieRows = QuestieOwnsQuestRows()
+    for _, block in ipairs(questieRows and {} or QuestBlocks(data)) do
+        local first = block[1] and LineFS(name, data.lines[block[1]], block[1])
         local t = first and first:GetText()
         if t ~= nil and ns.IsSecret(t) then
             anySecret = true
@@ -1006,9 +1023,13 @@ local function MaskSecretLines(tt, data)
         for i = math.max(j + 1, last - 1), last do lootLines[i] = true end
     end
     for i, line in ipairs(data.lines) do
-        local fs = _G[name .. "TextLeft" .. i]
+        local fs = LineFS(name, line, i)
         local text = fs and fs:GetText()
-        if text ~= nil and ns.IsSecret(text) then
+        -- Questie draws the quest rows itself (a member's row is not drawn, the
+        -- name follows each objective): its rows are left to the Questie hook below
+        local skip = questieRows and (line.type == LINE_QUEST.QuestPlayer or line.type == LINE_QUEST.QuestObjective
+            or line.type == LINE_QUEST.QuestTitle)
+        if not skip and text ~= nil and ns.IsSecret(text) then
             local kind = LINE_NAME[line.type] or tostring(line.type)
             secretTypes[kind] = (secretTypes[kind] or 0) + 1
             if questNames[i] then
@@ -1068,6 +1089,47 @@ if GameTooltip and GameTooltip.HookScript then
     end)
 end
 
+---------------------------------------------------------------------------
+-- Questie: inside instances it puts the member's name behind each quest
+-- objective, picked by the game from the (secret) name among the group's
+-- names (Forever.SelectUnitText). Its candidates carry each member's full
+-- name: the shown text becomes the privacy name (class colour kept), and
+-- the game's own name - shown when no member matched - "(team member)".
+---------------------------------------------------------------------------
+local questieHooked, questieSwaps = false, 0
+local function HookQuestie()
+    if questieHooked then return end
+    local loader = rawget(_G, "QuestieLoader")
+    if not (loader and loader.ImportModule) then return end
+    local ok, F = pcall(loader.ImportModule, loader, "Forever")
+    if not (ok and type(F) == "table" and type(F.SelectUnitText) == "function") then return end
+    questieHooked = true
+    local orig = F.SelectUnitText
+    F.SelectUnitText = function(unitName, candidates, fallback, ...)
+        if not Active() or type(candidates) ~= "table" then return orig(unitName, candidates, fallback, ...) end
+        local swapped, members, all = {}, 0, 0
+        for i, c in ipairs(candidates) do
+            all = all + 1
+            local key = type(c) == "table" and type(c.name) == "string" and not ns.IsSecret(c.name) and ns.Resolve(c.name)
+            if key and ns.db.team[key] then
+                local color = type(c.text) == "string" and not ns.IsSecret(c.text) and c.text:match("^(|c%x%x%x%x%x%x%x%x)") or ""
+                swapped[i] = { name = c.name, text = color .. AliasOf(key) .. (color ~= "" and "|r" or "") }
+                members = members + 1
+            else
+                swapped[i] = c
+            end
+        end
+        if members == 0 then return orig(unitName, candidates, fallback, ...) end
+        questieSwaps = questieSwaps + 1
+        -- a list of group members: the unmatched fallback is a member's real name
+        if members == all and fallback ~= nil then fallback = "|cffaaaaaa(team member)|r" end
+        return orig(unitName, swapped, fallback, ...)
+    end
+end
+ns.On("PLAYER_LOGIN", HookQuestie)
+ns.On("ADDON_LOADED", function(name) if name == "Questie" then HookQuestie() end end)
+C_Timer.After(0, HookQuestie)
+
 -- /mmt debug dump: how the tooltip check went
 function ns.PrivacyTooltipReport(add)
     add(("-- Privacy  active=%s  api=%s"):format(tostring(Active()), tostring(ns.PRIVACY_API)))
@@ -1089,6 +1151,8 @@ function ns.PrivacyTooltipReport(add)
     table.sort(kinds)
     add(("  secret tooltip lines by type: %s  (QuestPlayer / UnitOwner masked: %d)"):format(
         #kinds > 0 and table.concat(kinds, ", ") or "none", tipStats.masked or 0))
+    add(("  Questie: draws the quest rows=%s  name hook=%s  names swapped=%d"):format(
+        tostring(QuestieOwnsQuestRows()), tostring(questieHooked), questieSwaps))
     do
         local q = MMTDB and MMTDB.questOrder
         add(("  quest lines on tooltips (group order seen outside instances): in order %s, out of order %s; you first %s, last %s, not listed %s"):format(
