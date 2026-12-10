@@ -360,13 +360,34 @@ function ns.IsOnline(key)
     return s ~= nil and s.online and (GetTime() - s.last) < ONLINE_TIMEOUT
 end
 
--- free slots in normal bags (profession bags don't count) and total slots
+-- Is this equipped bag a plain bag? Quivers / ammo pouches, soul, herb,
+-- enchanting, mining, ... bags take only one kind of item: not counted.
+-- The game's bag family says so; the bag item itself (class Quiver, or a
+-- Container that isn't a plain Bag) too, in case the family reads 0.
+-- The reagent bag (bag 5, crafting reagents only) lies past NUM_BAG_SLOTS
+-- and isn't counted either.
+local function PlainBag(bag)
+    local _, family = C_Container.GetContainerNumFreeSlots(bag)
+    if family ~= nil and family ~= 0 then return false, "family " .. tostring(family) end
+    if bag == 0 then return true end
+    local inv = C_Container.ContainerIDToInventoryID and ns.Safe(C_Container.ContainerIDToInventoryID, bag)
+    local id = inv and ns.Safe(GetInventoryItemID, "player", inv)
+    if not id then return true end
+    local getInstant = (C_Item and C_Item.GetItemInfoInstant) or GetItemInfoInstant
+    local _, _, _, _, _, classID, subclassID = ns.Safe(getInstant, id)
+    if classID == 11 then return false, "quiver" end                         -- Enum.ItemClass.Quiver
+    if classID == 1 and subclassID and subclassID ~= 0 then return false, "special bag " .. subclassID end
+    return true
+end
+ns.PlainBag = PlainBag
+
+-- free slots in plain bags (profession / ammo / reagent bags don't count) and total slots
 local function BagSpace()
     local free, total = 0, 0
     for bag = 0, (NUM_BAG_SLOTS or 4) do
         local slots = C_Container.GetContainerNumSlots(bag) or 0
-        local f, bagType = C_Container.GetContainerNumFreeSlots(bag)
-        if slots > 0 and (bagType == nil or bagType == 0) then
+        if slots > 0 and PlainBag(bag) then
+            local f = C_Container.GetContainerNumFreeSlots(bag)
             free, total = free + (f or 0), total + slots
         end
     end

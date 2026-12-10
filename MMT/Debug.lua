@@ -108,6 +108,19 @@ function ns.BuildDebugReport()
     local own = ns.status[ns.PlayerFull() or ""] or {}
     add(("Status: money=%s free=%s/%s durability avg=%s lowest=%s"):format(tostring(own.money), tostring(own.free),
         tostring(own.slots), tostring(own.durAvg), tostring(own.durMin)))
+    do  -- every bag: free/slots, family, counted for "free" or why not
+        local parts = {}
+        for bag = 0, (NUM_TOTAL_EQUIPPED_BAG_SLOTS or ((NUM_BAG_SLOTS or 4) + 1)) do
+            local slots = C_Container.GetContainerNumSlots(bag) or 0
+            if slots > 0 then
+                local f, family = C_Container.GetContainerNumFreeSlots(bag)
+                local plain, why = ns.PlainBag(bag)
+                if bag > (NUM_BAG_SLOTS or 4) then plain, why = false, "reagent bag" end
+                parts[#parts + 1] = ("%d:%s/%d fam=%s %s"):format(bag, tostring(f), slots, tostring(family), plain and "counted" or ("not counted (" .. tostring(why) .. ")"))
+            end
+        end
+        add("  bags: " .. table.concat(parts, "; "))
+    end
     do
         local st = ns.commStats or {}
         local qa, qn, qb = 0, 0, 0

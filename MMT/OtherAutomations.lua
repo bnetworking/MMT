@@ -50,8 +50,8 @@ end
 local function FreeSlots()
     local free = 0
     for _, bag in ipairs(BAGS) do
-        local n, kind = Safe(C_Container.GetContainerNumFreeSlots, bag)
-        if n and (kind == nil or kind == 0) then free = free + n end
+        local n = Safe(C_Container.GetContainerNumFreeSlots, bag)
+        if n and (not ns.PlainBag or ns.PlainBag(bag)) then free = free + n end
     end
     return free
 end
