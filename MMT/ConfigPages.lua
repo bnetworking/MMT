@@ -1160,6 +1160,69 @@ ns.RegisterPage("xp", "Info Window", function(page)
 end)
 
 ---------------------------------------------------------------------------
+-- Hunter tracking per dungeon: side window next to Automations > Miscellaneous
+---------------------------------------------------------------------------
+local dungeonWin
+function ns.ToggleDungeonTracking(window, anchor)
+    if dungeonWin and dungeonWin:IsShown() then dungeonWin:Hide() return end
+    if dungeonWin then dungeonWin:Hide() dungeonWin = nil end   -- rebuilt: dungeons seen since are listed
+    local f = CreateFrame("Frame", nil, anchor or window)   -- scales and hides with the window beside it
+    f:SetFrameStrata(window:GetFrameStrata())
+    f:SetFrameLevel(window:GetFrameLevel() + 60)
+    f:EnableMouse(true)
+    f:SetClampedToScreen(true)
+    UI.Fill(f, 0.05, 0.05, 0.06, 0.96)
+    UI.Border(f, 0.22, 0.22, 0.24, 1)
+    f.widgets = {}
+    local title = UI.Label(f, "Hunter tracking: dungeons", "GameFontNormal")
+    title:SetPoint("TOPLEFT", 16, -14)
+    local close = UI.TextButton(f, "x", function() f:Hide() end, 20)
+    close:SetPoint("TOPRIGHT", -8, -8)
+
+    local W = 270
+    local D = ns.DungeonTrackingDB()
+    local C = UI.Column(f, 16, -34, W * 2 + 12)
+    C:Check("Use the dungeon's tracking inside instances", function() return D.enabled end,
+        function(v) D.enabled = v if ns.DungeonTrackingChanged then ns.DungeonTrackingChanged() end end,
+        "Inside instances the game hides the target's creature type. With this on, MMT switches to the tracking set below on entering a dungeon and whenever the target can't be read (out of combat).")
+    local note = UI.Label(f, "Defaults: the most common NPC type of each dungeon.", "GameFontDisableSmall")
+    C:Add(note, 16)
+
+    local list = {}
+    for _, d in ipairs(ns.DUNGEON_TRACKING) do list[#list + 1] = d[1] end
+    local extra = {}
+    for _, name in pairs(D.seen) do extra[#extra + 1] = name end
+    table.sort(extra)
+    for _, name in ipairs(extra) do list[#list + 1] = name end
+
+    local choices = { { value = 0, text = "Off" } }
+    for _, tid in ipairs(ns.TRACK_TYPES) do choices[#choices + 1] = { value = tid, text = ns.TRACK_TYPE_NAMES[tid] } end
+    local rows = math.ceil(#list / 2)
+    local top = C.y
+    for i, name in ipairs(list) do
+        local key = ns.DungeonKey(name)
+        local dd = UI.Dropdown(f, W, name, choices,
+            function() return ns.DungeonTrackingFor(name) or 0 end,
+            function(v) D.map[key] = v if ns.DungeonTrackingChanged then ns.DungeonTrackingChanged() end end)
+        local col, row = (i <= rows) and 0 or 1, (i <= rows) and (i - 1) or (i - rows - 1)
+        dd:SetPoint("TOPLEFT", 16 + col * (W + 12), top - row * UI.ROW)
+    end
+    local reset = UI.Button(f, 160, "Reset to defaults", function()
+        wipe(D.map)
+        for _, w in ipairs(f.widgets) do if w.Refresh then w.Refresh() end end
+        if ns.DungeonTrackingChanged then ns.DungeonTrackingChanged() end
+    end)
+    reset:SetPoint("TOPLEFT", 16, top - rows * UI.ROW - 6)
+    f:SetSize(W * 2 + 44, -(top - rows * UI.ROW - 6) + UI.ROW + 14)
+    f:SetScript("OnShow", function(self) for _, w in ipairs(self.widgets) do if w.Refresh then w.Refresh() end end end)
+    UI.CloseOnEscape(f)
+    f:SetPoint("TOPLEFT", anchor or window, "TOPRIGHT", 6, 0)
+    dungeonWin = f
+    f:Show()
+    for _, w in ipairs(f.widgets) do if w.Refresh then w.Refresh() end end
+end
+
+---------------------------------------------------------------------------
 -- Distance window format: small side window next to the settings window
 ---------------------------------------------------------------------------
 local distanceFormat
@@ -1646,8 +1709,13 @@ function ns.ToggleAutomationsMisc(window)
         C:Check("Auto-open clams and sacks", gco, function(v) sco(v) if ns.ContainersChanged then ns.ContainersChanged() end end,
             "Opens clams, sacks and opened lockboxes in your bags and loots them. Out of combat only, never at a vendor, bank, mailbox, auction house or trade, and only with a free bag slot. Quest items, locked lockboxes and items on the Never Sell List stay shut.")
         local ght, sht = Opt("otherAuto", "hunterTracking")
-        C:Check("Hunter: change \"Tracking\" based on target", ght, function(v) sht(v) if ns.HunterTrackingChanged then ns.HunterTrackingChanged() end end,
-            "If enabled, MMT will automatically change the creature type tracking ability (like \"Track Humanoids\") based on the current target to support Improved Tracking-talent in the survival talent tree. Does not work during combat.")
+        local hunt = C:Check("Hunter: change \"Tracking\" based on target", ght, function(v) sht(v) if ns.HunterTrackingChanged then ns.HunterTrackingChanged() end end,
+            "If enabled, MMT will automatically change the creature type tracking ability (like \"Track Humanoids\") based on the current target to support Improved Tracking-talent in the survival talent tree. Does not work during combat.\n"
+            .. "Inside instances the game hides the target's creature type: there MMT uses the tracking set per dungeon (\"Dungeons\").")
+        local dung = UI.Button(f, 72, "Dungeons", function() ns.ToggleDungeonTracking(window, f) end)
+        dung:SetPoint("TOPRIGHT", hunt, "TOPRIGHT", 0, 0)
+        dung:SetFrameLevel(hunt:GetFrameLevel() + 5)
+        UI.Tooltip(dung, "Dungeons", "The hunter tracking per dungeon, used inside instances (where the game hides the target's creature type).")
         f:SetSize(COL_W + 32, -C.y + 12)
         f:SetScript("OnShow", function(self) for _, w in ipairs(self.widgets) do w.Refresh() end end)
         UI.CloseOnEscape(f)

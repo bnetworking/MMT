@@ -185,7 +185,8 @@ ns.defaults = {
     invites  = { friends = true, bnet = true, guild = true, team = true, whisper = true, keyword = "mybox",
                  auto = false, autoDelay = 8, retries = 1, raid = true },   -- Team Invite (TeamInvite.lua)
     camera   = { enabled = true, factor = 2.6 },   -- no longer in the settings: always on, 2.6 (Camera.lua)
-    otherAuto = { openContainers = true, hunterTracking = false },   -- Automations > Miscellaneous (OtherAutomations.lua)
+    otherAuto = { openContainers = true, hunterTracking = false,
+                  dungeonTracking = { enabled = true, map = {}, seen = {} } },   -- map[dungeon key] = type ID (0 = off), seen = dungeons without a default   -- Automations > Miscellaneous (OtherAutomations.lua)
     distance = {
         enabled = false, locked = false, hideNoTarget = false, colorize = false,
         font = "Friz Quadrata", size = 14, outline = "OUTLINE", align = "CENTER",

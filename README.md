@@ -5,7 +5,7 @@
 # MMT - Manage My Team
 
 A lean multiboxing assistant for World of Warcraft: Forever (interface 16001).
-Version 1.4.11: core addon (MMT) plus optional modules (MMT_*).
+Version 1.4.12: core addon (MMT) plus optional modules (MMT_*).
 To install, download the repository (Code > Download ZIP) and copy the four `MMT*` folders.
 
 ## Install
@@ -615,6 +615,9 @@ team list. Closing it marks it as seen; `/mmt setup` opens it again.
     when the game's Auto Loot is on), and "Hunter: change Tracking based on target" (off;
     switches Track Beasts / Humanoids / ... to the target's creature type out of combat,
     not while dead, mounted, flying, feigning death, stealthed, eating or drinking).
+    Inside instances the game hides the target's type: there the tracking set per dungeon
+    is used ("Dungeons" button: one dropdown per dungeon, defaults = the most common NPC
+    type of the dungeon, dungeons without a default appear once visited).
   - "Whisper-Relay" (side window; formerly the MMT_Whispers module by Quiding, inspired by
     EMA's Talk): whispers your alts get from players outside the team show up on the
     receiver (group leader, FTL leader, a character or everyone with a role) in the chosen

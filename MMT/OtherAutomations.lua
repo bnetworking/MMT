@@ -218,7 +218,7 @@ local TRACK_SPELL = {   -- creature type ID -> tracking spell
     [7] = 19883,   -- Humanoid
 }
 local GCD_SPELL = 61304
-local H = { token = 0, blocked = false, switching = nil, switched = 0, lastSkip = nil }
+local H = { token = 0, blocked = false, switching = nil, switched = 0, lastSkip = nil, dungeon = nil }
 ns.huntTrackState = H
 
 local isHunter
@@ -307,22 +307,128 @@ local function Step(token, spellID, untilT)
     C_Timer.After(0.4, function() Step(token, spellID, untilT) end)
 end
 
+-- Inside instances the game hides the target's creature type from addons:
+-- there a tracking per dungeon is switched on instead (on entering, and when
+-- the target can't be read). Defaults: the most common NPC type of each
+-- dungeon; Automations > Miscellaneous > "Dungeons" changes them
+-- (ns.db.otherAuto.dungeonTracking: enabled, map[name] = type ID, 0 = off).
+local BEAST, DRAGONKIN, DEMON, ELEMENTAL, GIANT, UNDEAD, HUMANOID = 1, 2, 3, 4, 5, 6, 7
+ns.DUNGEON_TRACKING = {   -- in level order
+    { "Ragefire Chasm", HUMANOID },
+    { "Wailing Caverns", BEAST },
+    { "Hall of Thanes", HUMANOID },
+    { "The Deadmines", HUMANOID },
+    { "Ruins of Lordaeron", UNDEAD },
+    { "Shadowfang Keep", HUMANOID },
+    { "Blackfathom Deeps", HUMANOID },
+    { "The Stockade", HUMANOID },
+    { "Excavation Site", BEAST },
+    { "Gnomeregan", HUMANOID },
+    { "Razorfen Kraul", HUMANOID },
+    { "City of Dalaran", UNDEAD },
+    { "Scarlet Monastery", HUMANOID },
+    { "Razorfen Downs", UNDEAD },
+    { "The Drowned City", HUMANOID },
+    { "Uldaman", HUMANOID },
+    { "Krol'dok Stronghold", HUMANOID },
+    { "Zul'Farrak", HUMANOID },
+    { "Maraudon", ELEMENTAL },
+    { "Alcaz Prison", HUMANOID },
+    { "Sunken Temple", HUMANOID },
+    { "Blackrock Depths", HUMANOID },
+    { "Blackrock Spire", HUMANOID },
+    { "Dire Maul", HUMANOID },
+    { "Blackmaw Hold", HUMANOID },
+    { "Stratholme", UNDEAD },
+    { "Scholomance", UNDEAD },
+    { "Shaper's Terrace", BEAST },
+    { "Zul'Gurub", HUMANOID },
+    { "Molten Core", ELEMENTAL },
+    { "Onyxia's Lair", DRAGONKIN },
+    { "Blackwing Lair", DRAGONKIN },
+}
+ns.TRACK_TYPES = { BEAST, DRAGONKIN, DEMON, ELEMENTAL, GIANT, UNDEAD, HUMANOID }
+ns.TRACK_TYPE_NAMES = { [BEAST] = "Track Beasts", [DRAGONKIN] = "Track Dragonkin", [DEMON] = "Track Demons",
+    [ELEMENTAL] = "Track Elementals", [GIANT] = "Track Giants", [UNDEAD] = "Track Undead", [HUMANOID] = "Track Humanoids" }
+
+-- "The Temple of Atal'Hakkar", "Excavation Site: Wetlands", "The Hall of Thanes" -> one key
+local ALIASES = { ["temple of atal'hakkar"] = "sunken temple", ["stormwind stockade"] = "stockade",
+                  ["deadmines"] = "deadmines", ["shaper's terrace"] = "shaper's terrace" }
+function ns.DungeonKey(name)
+    if type(name) ~= "string" then return nil end
+    local k = name:lower():gsub(":.*$", ""):gsub("^the ", ""):gsub("%s+$", "")
+    return ALIASES[k] or k
+end
+local defaultByKey
+local function DefaultFor(key)
+    if not defaultByKey then
+        defaultByKey = {}
+        for _, d in ipairs(ns.DUNGEON_TRACKING) do defaultByKey[ns.DungeonKey(d[1])] = d[2] end
+    end
+    return defaultByKey[key]
+end
+function ns.DungeonTrackingDB()
+    local o = ns.db.otherAuto
+    o.dungeonTracking = o.dungeonTracking or { enabled = true, map = {}, seen = {} }
+    local d = o.dungeonTracking
+    d.map, d.seen = d.map or {}, d.seen or {}
+    return d
+end
+-- the type ID for this dungeon (nil: none)
+function ns.DungeonTrackingFor(name)
+    local key = ns.DungeonKey(name)
+    if not key then return nil end
+    local v = ns.DungeonTrackingDB().map[key]
+    if v == nil then v = DefaultFor(key) end
+    if v == 0 then return nil end
+    return v
+end
+
+local function CurrentDungeon()
+    local inside, kind = IsInInstance()
+    if not inside or (kind ~= "party" and kind ~= "raid") then return nil end
+    local name = Plain((GetInstanceInfo()))
+    return name
+end
+
+local function DungeonPreset(token)
+    if not TrackOn() then return end
+    local d = ns.DungeonTrackingDB()
+    if not d.enabled then return end
+    local name = CurrentDungeon()
+    if not name then return end
+    local key = ns.DungeonKey(name)
+    if DefaultFor(key) == nil and d.map[key] == nil then d.seen[key] = name end   -- listed in the settings
+    local tid = ns.DungeonTrackingFor(name)
+    if not tid then return end
+    H.dungeon = name
+    Step(token or H.token, TRACK_SPELL[tid], GetTime() + 4)
+end
+
 local function CheckTarget()
     H.token = H.token + 1
     if not TrackOn() then return end
     local token = H.token
     C_Timer.After(0.3, function()
         if token ~= H.token or not TrackOn() then return end
-        if not Safe(UnitExists, "target") or Safe(UnitIsDead, "target") or not Safe(UnitCanAttack, "player", "target") then return end
-        local tid = TypeOf("target")
+        local inDungeon = CurrentDungeon() ~= nil
+        local live = Safe(UnitExists, "target") and not Safe(UnitIsDead, "target") and Safe(UnitCanAttack, "player", "target")
+        local tid = live and TypeOf("target")
         local spellID = tid and TRACK_SPELL[tid]
-        if not spellID then return end
-        Step(token, spellID, GetTime() + 4)
+        if spellID then
+            Step(token, spellID, GetTime() + 4)
+        elseif inDungeon then
+            -- the game hides the target inside instances: the dungeon's tracking
+            DungeonPreset(token)
+        end
     end)
 end
 
 ns.On("PLAYER_TARGET_CHANGED", CheckTarget)
 ns.On("PLAYER_REGEN_ENABLED", CheckTarget)
+ns.On("PLAYER_ENTERING_WORLD", function() C_Timer.After(2, CheckTarget) end)
+ns.On("ZONE_CHANGED_NEW_AREA", function() C_Timer.After(1, CheckTarget) end)
+function ns.DungeonTrackingChanged() CheckTarget() end
 -- the game blocks a protected call without an error for pcall: this event says so
 local function Blocked(addon)
     if addon ~= "MMT" then return end
@@ -349,4 +455,10 @@ function ns.OtherAutomationsReport(add)
         (function() local t = {} for id, n in pairs(C.strikes) do t[#t + 1] = id .. "=" .. n end return #t > 0 and table.concat(t, ",") or "-" end)(),
         tostring(C.lastSkip or "-"), tostring(ns.db.otherAuto and ns.db.otherAuto.hunterTracking), tostring(isHunter),
         tostring(H.blocked), H.switched, tostring(H.lastSkip or "-")))
+    local d = ns.db.otherAuto and ns.db.otherAuto.dungeonTracking
+    local here = CurrentDungeon()
+    add(("  dungeon tracking: on=%s here=%s key=%s type=%s last dungeon=%s target type=%s"):format(
+        tostring(d == nil or d.enabled), tostring(here), tostring(here and ns.DungeonKey(here)),
+        tostring(here and ns.DungeonTrackingFor(here)), tostring(H.dungeon),
+        tostring(Safe(UnitExists, "target") and (TypeOf("target") or "hidden") or "no target")))
 end
