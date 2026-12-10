@@ -182,7 +182,7 @@ local function PlateCheck(unit)
                 local at = GetTime()
                 C_Timer.After(2, function()
                     if mod.ClaimTargetDeath and mod.ClaimTargetDeath(at) then return end
-                    mod.CountKill(mod.UNKNOWN_NPC, "nameplate")
+                    mod.CountKill(mod.UNKNOWN_NPC, "nameplate", nil, at)
                 end)
             end
             return

@@ -56,7 +56,7 @@ local PAIR = 8    -- the second line of a kill can come several seconds later
 local kills = {}  -- { t, last (newest signal), name (nil: unknown), guid, src = { [source] = true } }
 local laterNames = {}   -- [guid] = GetTime(): kills counted unknown that have a GUID: renamed when the corpse shows its name
 local diag = { joined = 0, renamedPair = 0, renamedCorpse = 0, guidNames = 0, diesLines = 0, diesSkipped = 0,
-               partyKills = 0, partyHidden = 0, unitDied = 0, unitDiedSkipped = 0 }
+               partyKills = 0, partyHidden = 0, unitDied = 0, unitDiedSkipped = 0, diesEvents = 0, unitDiedEvents = 0 }
 mod.killJoinDiag = diag
 
 -- a remembered name for the NPC of this GUID (KillTypes.lua learns them)
@@ -80,7 +80,10 @@ local function RenameUnknown(name, guid)
     return true
 end
 
-local function Count(name, guid, source)
+-- at: when the death happened, for a signal that comes later (the target's
+-- name is retried for up to 10 s, a hidden nameplate death waits 2 s)
+local KEEP = PAIR + 12
+local function Count(name, guid, source, at)
     if not M.db.trackKills then return end
     name, guid = Plain(name), Plain(guid)
     if name == "" or name == mod.UNKNOWN_NPC then name = nil end
@@ -90,13 +93,15 @@ local function Count(name, guid, source)
     local c = mod.Char()
     if not c then return end
     local now = GetTime()
-    for i = #kills, 1, -1 do if now - kills[i].last > PAIR then table.remove(kills, i) end end
+    at = at or now
+    for i = #kills, 1, -1 do if now - kills[i].last > KEEP then table.remove(kills, i) end end
+    local function Near(e, s) return math.abs(at - e.last) <= s end
 
     -- an entry of the same kill (oldest first): the same GUID; else the same
     -- name, else named <-> unknown, else (unknown) another unknown one
     local join
     for _, e in ipairs(kills) do
-        if guid and e.guid == guid then join = e break end
+        if guid and e.guid == guid and Near(e, KEEP) then join = e break end
     end
     local function Find(test)
         if join then return end
@@ -105,17 +110,17 @@ local function Count(name, guid, source)
         end
     end
     if name then
-        Find(function(e) return e.name == name and now - e.last <= WINDOW end)
-        Find(function(e) return not e.name end)
+        Find(function(e) return e.name == name and Near(e, WINDOW) end)
+        Find(function(e) return not e.name and Near(e, PAIR) end)
     else
-        Find(function(e) return e.name ~= nil end)
-        Find(function(e) return not e.name and now - e.last <= WINDOW end)
+        Find(function(e) return e.name ~= nil and Near(e, PAIR) end)
+        Find(function(e) return not e.name and Near(e, WINDOW) end)
     end
 
     if join then
         join.src[source] = true
         join.guid = join.guid or guid
-        join.last = now
+        if at > join.last then join.last = at end
         diag.joined = diag.joined + 1
         if name and not join.name then
             join.name = name
@@ -132,7 +137,7 @@ local function Count(name, guid, source)
         return false
     end
 
-    kills[#kills + 1] = { t = now, last = now, name = name, guid = guid, src = { [source] = true } }
+    kills[#kills + 1] = { t = at, last = at, name = name, guid = guid, src = { [source] = true } }
     local counted = name or mod.UNKNOWN_NPC
     if not name then
         if guid then laterNames[guid] = now end
@@ -171,7 +176,7 @@ function mod.CorpseName(guid, name)
 end
 
 -- for KillTypes.lua (nameplate kills, encounters)
-function mod.CountKill(name, source, guid) return Count(name, guid, source) end
+function mod.CountKill(name, source, guid, at) return Count(name, guid, source, at) end
 
 ---------------------------------------------------------------------------
 -- 1. Threat: NPCs in combat with this character that die
@@ -233,9 +238,9 @@ end)
 mod.killDiag = { targetDied = 0, hiddenName = 0, tapDenied = 0, late = 0, unknown = 0, plateDead = 0, plateHidden = 0 }
 local D = mod.killDiag
 
-local function TargetKill(name)
+local function TargetKill(name, at)
     if mod.LearnUnit then mod.LearnUnit("target") end
-    if Count(name, Plain(Safe(UnitGUID, "target")), "target") then TellTeam(name) end
+    if Count(name, Plain(Safe(UnitGUID, "target")), "target", at) then TellTeam(name) end
 end
 
 M:On("PLAYER_TARGET_DIED", function()
@@ -265,7 +270,7 @@ M:On("PLAYER_TARGET_DIED", function()
         if type(later) == "string" and later ~= "" and Safe(UnitIsDead, "target") then
             D.late = D.late + 1
             M:Debug("target died: name readable later: %s", later)
-            TargetKill(later)
+            TargetKill(later, diedAt)
         elseif tries < 20 and Safe(UnitExists, "target") then
             C_Timer.After(0.5, Again)
         else
@@ -276,12 +281,12 @@ M:On("PLAYER_TARGET_DIED", function()
             if boss then
                 M:Debug("target died: name hidden, but it died as the encounter %s ended: that boss%s", boss,
                     already and " (already counted)" or "")
-                if not already then Count(boss, nil, "encounter") end
+                if not already then Count(boss, nil, "encounter", diedAt) end
                 return
             end
             D.unknown = D.unknown + 1
             M:Debug("target died: name stayed hidden, counted as an unknown NPC")
-            Count(mod.UNKNOWN_NPC, deadGuid, "target")
+            Count(mod.UNKNOWN_NPC, deadGuid, "target", diedAt)
         end
     end
     C_Timer.After(0.5, Again)
@@ -383,11 +388,15 @@ local function Fought(name)
     return mod.PlateAlive and mod.PlateAlive(name) or false
 end
 
+-- this client has no UNITDIESOTHER / SELFKILLOTHER strings: the English lines then
+local DIES_TEXT = function() return UNITDIESOTHER or "%s dies." end
+local SLAIN_TEXT = function() return SELFKILLOTHER or "You have slain %s!" end
 M:On("CHAT_MSG_COMBAT_HOSTILE_DEATH", function(msg)
+    diag.diesEvents = diag.diesEvents + 1
     msg = Plain(msg)
     if type(msg) ~= "string" or not M.db.trackKills then return end
-    diesPattern = diesPattern or ChatPattern(UNITDIESOTHER) or false
-    slainPattern = slainPattern or ChatPattern(SELFKILLOTHER) or false
+    diesPattern = diesPattern or ChatPattern(DIES_TEXT()) or false
+    slainPattern = slainPattern or ChatPattern(SLAIN_TEXT()) or false
     local name = slainPattern and msg:match(slainPattern)
     local mine = name ~= nil
     name = name or (diesPattern and msg:match(diesPattern))
@@ -425,6 +434,7 @@ M:On("PARTY_KILL", function(attacker, target)
 end)
 
 M:On("UNIT_DIED", function(guid)
+    diag.unitDiedEvents = diag.unitDiedEvents + 1
     if not M.db.trackKills then return end
     guid = Plain(guid)
     if not IsNPCGuid(guid) then return end
@@ -495,9 +505,9 @@ function mod.KillReport(add)
     local J = diag
     add(("  same kill from several sources: joined %d; unknown renamed: by a named line %d, by its corpse later %d; names from the NPC memory %d (NPCs known %d)"):format(
         J.joined, J.renamedPair, J.renamedCorpse, J.guidNames, mod.NpcIdCount and mod.NpcIdCount() or 0))
-    add(("  events: dies lines %d (not this group's %d, patterns %s / %s), party kills %d (target hidden %d), unit died %d (others' %d)"):format(
-        J.diesLines, J.diesSkipped, tostring(ChatPattern(UNITDIESOTHER)), tostring(ChatPattern(SELFKILLOTHER)),
-        J.partyKills, J.partyHidden, J.unitDied, J.unitDiedSkipped))
+    add(("  events: hostile death events %d, dies lines read %d (not this group's %d, patterns %s / %s), party kills %d (target hidden %d), unit died events %d (NPC GUID readable %d, others' %d)"):format(
+        J.diesEvents, J.diesLines, J.diesSkipped, tostring(ChatPattern(DIES_TEXT())), tostring(ChatPattern(SLAIN_TEXT())),
+        J.partyKills, J.partyHidden, J.unitDiedEvents, J.unitDied, J.unitDiedSkipped))
     add(("  target died events %d: name hidden %d (read later %d, unknown %d), tapped by others %d; nameplate deaths %d (name hidden %d)"):format(
         D.targetDied, D.hiddenName, D.late, D.unknown, D.tapDenied, D.plateDead, D.plateHidden))
     if mod.KillTypesReport then mod.KillTypesReport(add) end
