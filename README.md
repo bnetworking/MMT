@@ -569,7 +569,9 @@ team list. Closing it marks it as seen; `/mmt setup` opens it again.
   have looted and can be dragged ("Show a sample loot window"). The daily Tarnished
   Undermine Real: the bosses Nova Instance Tracker lists for Forever count right at the
   kill; who already had it today (also as Nova Instance Tracker recorded it) is shown as
-  done, and characters under level 45 owe none. "Quest items on other mobs too": after
+  done, and characters under level 45 owe none. The Real is confirmed by its count: the
+  count is noted at the fight's start, and a character counts as looted only once it
+  went up (not when the corpse or a window closed "empty" says so). "Quest items on other mobs too": after
   someone loots a mob, who still needs a quest item it drops is named with the item
   (which mob drops what: the looter's loot window, a list learned from the team's loot
   windows, and Questie when loaded). Only team members with this module count.

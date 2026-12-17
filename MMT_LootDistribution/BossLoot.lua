@@ -18,6 +18,12 @@
 -- A boss nobody reported loot on (a wipe, nothing to loot) says nothing. Who left a
 -- Tarnished Undermine Real or a quest item on it is named with it (known once they
 -- opened the loot). Only encounter bosses count: a dead quest mob outside never does.
+--
+-- The Real is confirmed by its count: when a Real is expected from a boss (a Real
+-- boss, level 45+, not had today, not at the cap), MMT notes the character's Real count
+-- at the fight's start; the boss counts as looted for this character only once that
+-- count went up - whatever the corpse or the loot window said (a window that closed
+-- "empty", or a corpse the game reports as looted, without the Real arriving).
 
 local _, mod = ...
 local MMT = MMT
@@ -186,6 +192,14 @@ local function MarkDaily(enc)
     Daily()[enc] = now + left
 end
 
+-- this character's Real count (nil: can't be read)
+local function RealCount()
+    local info = C_CurrencyInfo and C_CurrencyInfo.GetCurrencyInfo and Safe(C_CurrencyInfo.GetCurrencyInfo, REAL_CURRENCY)
+    if type(info) ~= "table" or type(info.quantity) ~= "number" or MMT.IsSecret(info.quantity) then return nil end
+    return info.quantity
+end
+mod.BossLootRealCount = RealCount
+
 local function Capped()
     local info = C_CurrencyInfo and C_CurrencyInfo.GetCurrencyInfo and Safe(C_CurrencyInfo.GetCurrencyInfo, REAL_CURRENCY)
     if type(info) ~= "table" or type(info.quantity) ~= "number" or MMT.IsSecret(info.quantity) then return false end
@@ -238,18 +252,62 @@ end
 
 local OnReport   -- (below)
 
+-- the Real count before the loot: taken once per kill (the fight's start when known), and
+-- whether a Real is expected from it at all
+local function NoteBase(rec, base)
+    if rec.realBase ~= nil or not (rec.enc and REAL_BOSSES[rec.enc]) then return end
+    rec.realBase = base or RealCount() or false
+    rec.expectReal = ExpectReal(rec)
+end
+
+-- the Real's count went up since the kill: confirmed (true); expected but not there yet (false);
+-- nil: no Real expected / can't tell
+local function RealConfirmed(boss, rec)
+    NoteBase(rec)
+    if not rec.expectReal or not rec.realBase then return nil end
+    if rec.gotReal then return true end
+    local now = RealCount()
+    if not now then return nil end
+    if now > rec.realBase then
+        rec.gotReal = true
+        MarkDaily(rec.enc)
+        bls.dailies = bls.dailies + 1
+        Trace("%s: Real count %d -> %d, the Real is looted", boss, rec.realBase, now)
+        return true
+    end
+    return false
+end
+
 local function SendState(boss, rec)
     local left = LootLeft(rec)
+    -- a Real expected but its count didn't go up: still to loot, whatever the corpse says
+    local real = RealConfirmed(boss, rec)
+    if real == false then
+        if left == false or rec.looted then
+            if not rec.realWarned then
+                rec.realWarned = true
+                Trace("%s: the corpse says looted, but the Real count is still %d - not looted", boss, rec.realBase)
+            end
+        end
+        rec.looted = nil
+        left = true
+    end
     -- no corpse known (the game hid the boss, the loot window was emptied at once): a Real boss
     -- still owes me today's Real until I get it (as Nova Instance Tracker counts it)
     if left == nil and rec.enc and REAL_BOSSES[rec.enc] then left = ExpectReal(rec) end
     -- once I have looted it (the game said nothing is left for me, or I closed its loot window),
     -- it stays so: items nobody took become free for all a few minutes later and would show
     -- the whole team as not looted again
-    if left == false then rec.looted = true elseif left and rec.looted then left = false end
+    if real == false then
+        -- (the Real decides above)
+    elseif left == false then rec.looted = true elseif left and rec.looted then left = false end
     if left == nil then return end
     local flags = rec.flags                       -- (what my loot window showed)
-    if flags == nil then flags = ExpectReal(rec) and "R" or "" end   -- (not opened yet: a Real boss gives me one)
+    if flags == nil or real == false then
+        -- (not opened yet, or the Real not arrived: a Real boss gives me one)
+        flags = (flags or ""):gsub("R", "")
+        if real == false or ExpectReal(rec) then flags = "R" .. flags end
+    end
     if rec.gotReal then flags = flags:gsub("R", "") end
     if not left then flags = "" end
     -- D: a Real boss whose Real I already had today
@@ -398,6 +456,7 @@ local function OnEncounterEnd(encID, name, _, _, success)
     Remember("target")
     Remember("mouseover")
     local guids = encounter.guids
+    local realBase = encounter.realBase
     encounter = nil
     if not name then return end
     local won = success == 1 or success == true
@@ -410,6 +469,7 @@ local function OnEncounterEnd(encID, name, _, _, success)
         elseif mine[name] then
             mine[name].enc = mine[name].enc or encID
         end
+        if won and mine[name] then NoteBase(mine[name], realBase) end
         Trace("%s (encounter %s) %s, no corpse known yet%s", name, tostring(encID), won and "killed" or "not killed",
             won and (REAL_BOSSES[encID or 0] and " - a Real boss: counted without one" or " - waiting for a loot window") or "")
         if won then C_Timer.After(2, CheckMine) end
@@ -424,6 +484,7 @@ local function OnEncounterEnd(encID, name, _, _, success)
         bls.kills = bls.kills + 1
     end
     mine[name].enc = mine[name].enc or encID
+    if won then NoteBase(mine[name], realBase) end
     Trace("%s (encounter %s) ended, watching its corpse", name, tostring(encID))
     -- (sending works again a moment after the fight)
     C_Timer.After(2, CheckMine)
@@ -455,7 +516,7 @@ end
 M:On("ENCOUNTER_START", function(_, name)
     if not Active() or not InInstance() then return end
     name = type(name) == "string" and not MMT.IsSecret(name) and name or nil
-    encounter = { name = name, guids = {} }
+    encounter = { name = name, guids = {}, realBase = RealCount() }   -- (the Real count before the fight)
 end)
 M:On("ENCOUNTER_END", function(...) local ok, err = pcall(OnEncounterEnd, ...) if not ok then mod.BossLootTrace("error: %s", tostring(err)) end end)
 M:On("INSTANCE_ENCOUNTER_ENGAGE_UNIT", function() for i = 1, 5 do Remember("boss" .. i) end end)
@@ -657,6 +718,13 @@ function mod.BossLootReport(add)
     for _ in pairs(mine) do n = n + 1 end
     add(("boss loot: on=%s kills=%d watching=%d sent=%d got=%d shown=%d reals=%d quests=%d guidsGot=%d adopted=%d dailyReals=%d showsHere=%s encounter=%s CanLootUnit=%s"):format(tostring(Active()), bls.kills, n, bls.sent, bls.got,
         bls.shown, bls.reals, bls.quests, bls.guidsGot, bls.adopted, (function() local c = 0 for _ in pairs(Daily()) do c = c + 1 end return c end)(), tostring(ShowsHere()), encounter and tostring(encounter.name) or "-", tostring(type(CanLootUnit) == "function")))
+    add(("  Real count now: %s"):format(tostring(RealCount())))
+    for boss, rec in pairs(mine) do
+        if rec.enc and REAL_BOSSES[rec.enc] then
+            add(("  my %s: Real expected=%s count before=%s got=%s looted=%s"):format(boss, tostring(rec.expectReal),
+                tostring(rec.realBase), tostring(rec.gotReal or false), tostring(rec.looted or false)))
+        end
+    end
     for boss, k in pairs(kills) do
         local list = mod.BossLootLeft(boss)
         for i, key in ipairs(list) do
