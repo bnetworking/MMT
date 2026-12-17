@@ -23,7 +23,7 @@ local M = MMT.NewModule({
     title = "Quest Tracker",
     description = "Team quest tracker (zone, quest, objective, progress per team member) and quest automation.",
     sync = true,   -- /mmt sync <module> and the Sync button share M.db with the team
-    syncExclude = { "movedFromCore" },   -- internal migration flag stays on each client
+    syncExclude = { "movedFromCore", "height650" },   -- internal migration flags stay on each client
     positions = { "point", "sharePoint", "warnPoint" },   -- also sent with the core profile sync
     defaults = {
         -- automation (the first five were in Core > Automations > Quests)
@@ -75,7 +75,7 @@ local M = MMT.NewModule({
         useQuestie    = true,     -- distances from Questie when it is loaded
         hufCategories = true,     -- HUF's own quest categories as sections (when HUF is loaded)
         width         = 260,
-        maxHeight     = 450,
+        maxHeight     = 650,
         scale         = 1,
         indent        = 10,
         align         = "LEFT",     -- LEFT | RIGHT (the whole tracker mirrored); an old CENTER shows as LEFT
@@ -116,8 +116,17 @@ local function MigrateCoreSettings()
     M.db.movedFromCore = true
 end
 
+-- 1.4.15: the default height went from 450 to 650; a profile still at the old default
+-- (never changed) gets the new one, once
+local function MigrateHeight()
+    if M.db.height650 then return end
+    if M.db.maxHeight == 450 then M.db.maxHeight = 650 M:Debug("maximum height: old default 450 -> 650") end
+    M.db.height650 = true
+end
+
 function M.OnEnable()
     MigrateCoreSettings()
+    MigrateHeight()
     if mod.OnEnableData then mod.OnEnableData() end
     if mod.OnEnableTracker then mod.OnEnableTracker() end
     if mod.OnEnableQuestXP then mod.OnEnableQuestXP() end
@@ -132,6 +141,7 @@ end
 
 function M.OnProfileChanged()
     MigrateCoreSettings()
+    MigrateHeight()
     if mod.Layout then mod.Layout() end
     if mod.UpdateBlizzardTracker then mod.UpdateBlizzardTracker() end
 end
