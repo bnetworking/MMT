@@ -1680,13 +1680,16 @@ local function Plan(needOf)
             planned[key] = (planned[key] or 0) + 1
             if not MMT.IsSelf(key) then NoteGiven(key, link) end
         end
-        local function HandOut()
+        -- asLoot: a quest item nobody needs any more counts as ordinary loot (round robin, the
+        -- normal bag reserve), not as a quest item
+        local function HandOut(asLoot)
+            local questFlag = isQuestItem and not asLoot
             if bind == BOP then
                 -- only to a role that lists the item (bopRoles), else by hand; never looted.
                 -- Recipes (patterns, plans, ...) always by hand: the master looter decides who learns it
                 local key, index, role
                 local recipe = select(12, MMT.ItemInfo(link)) == RECIPE
-                if cfg.bopRoles and not recipe then key, index, role = Choose(slot, link, planned, isQuestItem, true) end
+                if cfg.bopRoles and not recipe then key, index, role = Choose(slot, link, planned, questFlag, true) end
                 if recipe and cfg.bopRoles then role = "a recipe: the master looter assigns it" end
                 if key then
                     M:Debug("BOP %s: on the item list of %s -> %s", link, tostring(role), MMT.Repr(key))
@@ -1698,9 +1701,9 @@ local function Plan(needOf)
             elseif bind == nil then
                 M:Debug("left %s: item data not loaded yet, can't rule out Bind on Pickup", link)
             else
-                local key, index, role, rr = ChooseByHook(slot, link, planned, isQuestItem)
+                local key, index, role, rr = ChooseByHook(slot, link, planned, questFlag)
                 local fromHook = key ~= nil
-                if not key then key, index, role, rr = Choose(slot, link, planned, isQuestItem) end
+                if not key then key, index, role, rr = Choose(slot, link, planned, questFlag) end
                 if key then
                     Give(key, index, role, rr, fromHook)
                 else
@@ -1738,7 +1741,7 @@ local function Plan(needOf)
             -- the game files it under "Quest", but a role lists this very item and nobody
             -- needs it for a quest: the role gets it (quest round robin only when someone needs it)
             M:Debug("quest item %s: on a role's item list and no team member needs it for a quest - by roles", link)
-            HandOut()
+            HandOut(true)
         elseif slotType == ITEM_SLOT and link and not locked and isQuestItem and cfg.questRR and bind ~= BOP then
             local key, index = NextQuestReceiver(slot, link, planned, needOf)
             if key then
@@ -1750,7 +1753,7 @@ local function Plan(needOf)
                 -- nobody's objective needs it (all done, e.g. Un'Goro Soil collected): it is
                 -- still loot - roles and round robin decide, like any other item
                 M:Debug("quest item %s: no team member needs it for a quest - handed out like other loot", link)
-                HandOut()
+                HandOut(true)
             else
                 M:Debug("left quest item %s: no team member needs or can receive it", link)
             end
