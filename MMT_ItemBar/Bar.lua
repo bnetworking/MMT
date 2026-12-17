@@ -4,6 +4,7 @@
 --
 -- Mouse on a slot:
 --   drop an item       put it in this slot (every character)
+--   drop a macro       the same: every character uses its own macro of that name
 --   left click         use the item here
 --   right click        use the item here too
 --   Ctrl-click         remove it (every character)
@@ -46,6 +47,16 @@ local function ItemIcon(id)
     return (C_Item and C_Item.GetItemIconByID and C_Item.GetItemIconByID(id)) or (GetItemIcon and GetItemIcon(id))
 end
 
+-- this character's macro of that name: index, icon, body (index nil: none)
+local function Macro(name)
+    if not name or type(GetMacroIndexByName) ~= "function" then return nil end
+    local index = GetMacroIndexByName(name)
+    if not index or index == 0 then return nil end
+    local _, icon, body = GetMacroInfo(index)
+    return index, icon, body
+end
+mod.Macro = Macro
+
 ---------------------------------------------------------------------------
 -- Slots
 ---------------------------------------------------------------------------
@@ -54,11 +65,13 @@ local pendingAttributes = false
 
 local function ApplyAttributes(b)
     if InCombatLockdown() then pendingAttributes = true return end
-    local id = mod.Items()[b.slot]
-    local item = id and ("item:" .. id) or nil
-    b:SetAttribute("type1", id and "item" or nil)
-    b:SetAttribute("type2", id and "item" or nil)
-    b:SetAttribute("item", item)
+    local value = mod.Items()[b.slot]
+    local id, macro = mod.ItemID(value), mod.MacroName(value)
+    local kind = (id and "item") or (macro and Macro(macro) and "macro") or nil
+    b:SetAttribute("type1", kind)
+    b:SetAttribute("type2", kind)
+    b:SetAttribute("item", id and ("item:" .. id) or nil)
+    b:SetAttribute("macro", kind == "macro" and macro or nil)
     -- modified clicks are MMT's own (remove, settings, move)
     for _, m in ipairs({ "shift-", "ctrl-" }) do
         b:SetAttribute(m .. "type1", "none")
@@ -68,19 +81,40 @@ end
 
 local function DropOn(b)
     local kind, id = GetCursorInfo()
-    if kind ~= "item" or not id then return false end
+    if not id or (kind ~= "item" and kind ~= "macro") then return false end
     if InCombatLockdown() then MMT.Print("Item Bar: not in combat.") return true end
+    local value = id
+    if kind == "macro" then
+        local name = GetMacroInfo(id)
+        if not name or name == "" then return false end
+        value = "m:" .. name
+    end
     ClearCursor()
-    mod.SetSlot(b.slot, id)
+    mod.SetSlot(b.slot, value)
     return true
 end
 
 local function Tooltip(b)
-    local id = mod.Items()[b.slot]
+    local value = mod.Items()[b.slot]
+    local id, macro = mod.ItemID(value), mod.MacroName(value)
     GameTooltip:SetOwner(b, "ANCHOR_TOP")
-    if not id then
+    if macro then
+        GameTooltip:SetText("Macro: " .. macro)
+        local index, _, body = Macro(macro)
+        if index then
+            local lines = 0
+            for line in (body or ""):gmatch("[^\n]+") do
+                lines = lines + 1
+                if lines > 6 then GameTooltip:AddLine("...", 0.7, 0.7, 0.7) break end
+                GameTooltip:AddLine(line, 0.8, 0.8, 0.8)
+            end
+        else
+            GameTooltip:AddLine("This character has no macro named \"" .. macro .. "\".", 1, 0.4, 0.4, true)
+        end
+        GameTooltip:AddLine("Every character uses its own macro of this name (a character or a general macro).", 0.7, 0.7, 0.7, true)
+    elseif not id then
         GameTooltip:SetText("Empty slot " .. b.slot)
-        GameTooltip:AddLine("Drop an item from your bags here: it appears on every team member's bar.", 1, 1, 1, true)
+        GameTooltip:AddLine("Drop an item from your bags or a macro here: it appears on every team member's bar.", 1, 1, 1, true)
     else
         GameTooltip:SetItemByID(id)
         GameTooltip:AddLine(" ")
@@ -102,7 +136,8 @@ local function Tooltip(b)
         end
     end
     GameTooltip:AddLine(" ")
-    GameTooltip:AddLine("Click: use (on the team: the slot's key with key broadcasting)", 0.5, 0.5, 0.5)
+    GameTooltip:AddLine(macro and "Click: run the macro (on the team: the slot's key with key broadcasting)"
+        or "Click: use (on the team: the slot's key with key broadcasting)", 0.5, 0.5, 0.5)
     GameTooltip:AddLine("Ctrl-click: remove   Shift-drag: move   Shift-right-click: settings", 0.5, 0.5, 0.5)
     GameTooltip:Show()
 end
@@ -136,7 +171,8 @@ local function Button(slot)
 
     -- an item on the cursor goes into the slot instead of using the old one
     b:SetScript("PreClick", function(self, _, down)
-        if ActivePhase(down) and GetCursorInfo() == "item" and not InCombatLockdown() then
+        local cursor = GetCursorInfo()
+        if ActivePhase(down) and (cursor == "item" or cursor == "macro") and not InCombatLockdown() then
             self:SetAttribute("type1", nil) self:SetAttribute("type2", nil)
         end
     end)
@@ -181,8 +217,8 @@ end
 f.refresh = Small("Interface\\Buttons\\UI-RefreshButton", "Refresh",
     "Sends this bar to every team member and asks for their counts.", function() mod.SendBar() end)
 f.clear = Small("Interface\\Buttons\\UI-GroupLoot-Pass-Up", "Clear",
-    "Removes every item from the bar, on every team member.", function()
-        UI.Confirm("Remove every item from the Item Bar, on every team member?", "Clear", function() mod.ClearAll() end, "Cancel")
+    "Removes every item and macro from the bar, on every team member.", function()
+        UI.Confirm("Remove every item and macro from the Item Bar, on every team member?", "Clear", function() mod.ClearAll() end, "Cancel")
     end)
 
 ---------------------------------------------------------------------------
@@ -192,8 +228,15 @@ f.clear = Small("Interface\\Buttons\\UI-GroupLoot-Pass-Up", "Clear",
 local function UpdateIcons(n)
     for slot = 1, n do
         local b = buttons[slot]
-        local id = mod.Items()[slot]
-        if id then
+        local value = mod.Items()[slot]
+        local id, macro = mod.ItemID(value), mod.MacroName(value)
+        if macro then
+            local index, icon = Macro(macro)
+            b.icon:SetTexture(index and icon or "Interface\\Icons\\INV_Misc_QuestionMark")
+            b.icon:SetDesaturated(not index)   -- grey: this character has no macro of that name
+            b.count:SetText("")
+            b.icon:Show()
+        elseif id then
             b.icon:SetTexture(ItemIcon(id))
             local have = (C_Item and C_Item.GetItemCount and C_Item.GetItemCount(id)) or (GetItemCount and GetItemCount(id)) or 0
             local shown = mod.ShownCount and mod.ShownCount(id) or have

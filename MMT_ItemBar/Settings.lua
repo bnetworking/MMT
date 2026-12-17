@@ -14,7 +14,7 @@ end
 
 M.Page = function(_, page)
     local Tile, TILE_W, X2 = H.Tile, H.TILE_W, H.TILE_W + H.TILE_GAP
-    local TOP = H.Intro(page, "Item slots that are the same on every team member. Drop an item from your bags on a slot: it appears there on every character, also on those that don't have it.")
+    local TOP = H.Intro(page, "Item slots that are the same on every team member. Drop an item from your bags or a macro on a slot: it appears there on every character, also on those that don't have it.")
     local TOP_H, BOTTOM_H = 214, 186
     local Y2 = TOP - TOP_H - 8
 
@@ -46,7 +46,7 @@ M.Page = function(_, page)
 
     -- Mouse (top right) -----------------------------------------------------------------------
     local _, R = Tile(page, X2, TOP, TILE_W, TOP_H, "Mouse", "Interface\\Icons\\INV_Misc_Spyglass_02")
-    R:Note("Drop an item on a slot: it is added on every character.\nClick: use the item on this character.\nCtrl-click: remove it from every character.\nShift + drag: move the bar.\nShift-right-click: these settings.\nTooltip: every character's count in bags and bank.")
+    R:Note("Drop an item or a macro on a slot: it is added on every character (a macro by its name: each character runs its own macro of that name).\nClick: use the item / run the macro on this character.\nCtrl-click: remove it from every character.\nShift + drag: move the bar.\nShift-right-click: these settings.\nTooltip: every character's count in bags and bank.")
 
     -- Using Items on the Team (bottom right) ----------------------------------------------------
     _, R = Tile(page, X2, Y2, TILE_W, BOTTOM_H, "Using Items on the Team", "Interface\\Icons\\Spell_Holy_PrayerOfFortitude")

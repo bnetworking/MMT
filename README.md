@@ -256,7 +256,9 @@ team list. Closing it marks it as seen; `/mmt setup` opens it again.
 - **Item Bar** (module, off by default): item slots that are the same on every team
   member (2 to 8, horizontal or vertical, scale 80-200%). Drop an item from your bags on
   a slot and it appears there on every character, also on those that don't have it;
-  Ctrl-click removes it everywhere. The tooltip shows every character's count ("Name -
+  Ctrl-click removes it everywhere. A macro can go on a slot too: it is shared by its
+  name, and every character runs its own macro of that name (a question mark where a
+  character has none; the tooltip shows the macro's lines). The tooltip shows every character's count ("Name -
   bag: X / bank: Y", privacy names; optionally the guild bank). A click uses the item on
   this character (WoW lets an addon use an item only on a click or key press on that
   client, so there is no "use on the team" click). Every slot has a key binding (Esc > Options > Keybindings > MMT (Manage My Team) >
