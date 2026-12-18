@@ -787,12 +787,15 @@ local function Choose(slot, link, planned, isQuest, bopOnly)
     for _, key in ipairs(order) do
         local index = CandidateIndex(slot, key)
         local room, free = HasRoom(key, link, planned, reserve)
-        if index and room then
+        -- the game refused this item to them a moment ago (e.g. a unique item they already
+        -- carry): the next role member, else like a role whose members have no room
+        local isBlocked = IsBlocked(link, key)
+        if index and room and not isBlocked then
             if cfg.multiRole == "RR" and #keys > 1 then M.store.roleRR[group] = key end
             return key, index, roles[key]
         end
-        M:Debug("skip %s for %s: candidate=%s free=%s reserve=%d", MMT.Repr(key), link,
-            tostring(index), tostring(free), reserve)
+        M:Debug("skip %s for %s: candidate=%s free=%s reserve=%d%s", MMT.Repr(key), link,
+            tostring(index), tostring(free), reserve, isBlocked and " - the game refused it to them" or "")
     end
     if bopOnly then return nil, nil, (#keys == 0) and "no role lists it" or "no space" end
     if #keys == 0 and cfg.unassigned == "SELF" then
