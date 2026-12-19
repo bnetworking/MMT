@@ -133,6 +133,13 @@ local function IsQuestLoot(slot, link)
     return name and mod.IsObjectiveItem and mod.IsObjectiveItem(name) or false
 end
 local ITEM_SLOT = (Enum and Enum.LootSlotType and Enum.LootSlotType.Item) or 1
+mod.ITEM_SLOT = ITEM_SLOT   -- (debug report)
+-- an item slot: the game says so, or the slot holds an item link (a client patch changed
+-- the slot type numbers once, and every item was silently left in the window)
+local function SlotType(slot, link)
+    if type(link) == "string" and link:find("|Hitem:", 1, true) then return ITEM_SLOT end
+    return GetLootSlotType and GetLootSlotType(slot) or ITEM_SLOT
+end
 
 ---------------------------------------------------------------------------
 -- Loot method API (classic globals or C_PartyInfo, whichever exists)
@@ -1669,8 +1676,8 @@ local function Plan(needOf)
     local threshold = mod.GetThreshold() or cfg.threshold
     local plan, planned = {}, {}
     for slot = 1, GetNumLootItems() do
-        local slotType = GetLootSlotType and GetLootSlotType(slot) or ITEM_SLOT
         local link = GetLootSlotLink(slot)
+        local slotType = SlotType(slot, link)
         local _, _, count, _, quality, locked = GetLootSlotInfo(slot)
         local isQuestItem = link and IsQuestLoot(slot, link)
         local bind = link and select(14, MMT.ItemInfo(link))
@@ -1763,6 +1770,9 @@ local function Plan(needOf)
         elseif slotType == ITEM_SLOT and link and not locked and (cfg.byRoles or cfg.unassigned == "RR")
             and (isQuestItem or (quality or 0) >= threshold) then
             HandOut()
+        elseif link then
+            M:Debug("left %s: not handled (slot type %s, locked=%s, quality %s, threshold %s)", link,
+                tostring(slotType), tostring(locked), tostring(quality), tostring(threshold))
         end
     end
     if next(skipped) then C_Timer.After(0.2, CloseAssignWindow) end
@@ -1805,7 +1815,7 @@ local function Distribute()
         local bind = link and select(14, MMT.ItemInfo(link))
         M:Debug("loot slot %d: %s x%s quality=%s locked=%s questFlag=%s class=%s type=%s bind=%s master=%s", slot, tostring(link or name),
             tostring(qty), tostring(quality), tostring(locked), tostring(isQuestItem), tostring(classID),
-            tostring(GetLootSlotType and GetLootSlotType(slot)), tostring(bind), tostring(link and MasterLootSlot(slot)))
+            tostring(GetLootSlotType and GetLootSlotType(slot)) .. "/" .. tostring(ITEM_SLOT), tostring(bind), tostring(link and MasterLootSlot(slot)))
     end
     -- quest items in this corpse? ask the team first who still needs them
     local names, seen = {}, {}
