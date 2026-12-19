@@ -752,6 +752,7 @@ mod.AskStackRoom, mod.CanStack = AskStackRoom, function(key, link) return CanSta
 
 -- bopOnly: a Bind on Pickup item - only members whose role lists this very
 -- item (not a quality, item group or class rule), and nobody else if they can't
+local IsBlocked   -- (defined with the refusal memory below)
 local function Choose(slot, link, planned, isQuest, bopOnly)
     local cfg = M.db
     -- quest items only need one free slot, whatever the reserve
@@ -1316,7 +1317,7 @@ local closing = {}   -- pending of the window that just closed
 
 local function ItemID(link) return tonumber(link:match("item:(%d+)")) or link end
 
-local function IsBlocked(link, key)
+IsBlocked = function(link, key)
     local t = blocked[ItemID(link)] and blocked[ItemID(link)][key]
     return t and (GetTime() - t) < BLOCK_TIME
 end
