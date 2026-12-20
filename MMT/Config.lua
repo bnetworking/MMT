@@ -58,6 +58,8 @@ function ns.RefreshConfig()
         RefreshPage(pages[current])
         RefreshNav()
     end
+    -- the same pages hosted in /mmtnext (Next/Window.lua)
+    if ns.Next and ns.Next.RefreshLegacy then ns.Next.RefreshLegacy() end
 end
 ns.OnRefresh(ns.RefreshConfig)
 ns.Listen("TEAM_CHANGED", function() ns.RefreshConfig() end)

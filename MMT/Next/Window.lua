@@ -103,6 +103,7 @@ end
 local function RefreshShownLegacy()
     for _, host in ipairs(legacyHosts) do if host:IsVisible() then RefreshLegacy(host) end end
 end
+Next.RefreshLegacy = RefreshShownLegacy   -- ns.RefreshConfig (Config.lua): a page asks to redraw
 ns.Listen("REFRESH", RefreshShownLegacy)
 ns.Listen("TEAM_CHANGED", RefreshShownLegacy)
 ns.Listen("ROLES_CHANGED", RefreshShownLegacy)
