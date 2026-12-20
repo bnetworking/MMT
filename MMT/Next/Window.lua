@@ -69,6 +69,7 @@ local function SlideIn(frame)
     frame.slide:Stop()
     frame.slide:Play()
 end
+Next.SlideIn = SlideIn
 
 ---------------------------------------------------------------------------
 -- Pages (placeholders for now)

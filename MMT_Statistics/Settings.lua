@@ -1214,6 +1214,12 @@ M.Page = function(_, page)
     SL:Check("Track professions", function() return M.db.trackProfessions ~= false end,
         function(v) M.db.trackProfessions = v if v then mod.CheckProfessions() end end,
         "Records every skill-up of the primary and secondary professions: when (by the hour), the character level, the profession and its skill, and the gold at the time. For the Professions tab and the export. This account only, not sent to the team.")
+    SL:Check("Track craft cooldowns", function() return M.db.trackCraftCD ~= false end,
+        function(v) M.db.trackCraftCD = v if v then mod.ReadCraftCooldowns(true) end end,
+        "Transmute (Alchemy), Mooncloth (Tailoring) and the Salt Shaker (Leatherworking): read after login, every hour and after using one, and shared with the team, with the date and time each is ready again. Only the professions a character has are looked at.")
+    SL:Check("Alert when a craft cooldown is ready", function() return M.db.craftCDAlert end,
+        function(v) M.db.craftCDAlert = v if v and mod.CheckCraftCDAlerts then mod.CheckCraftCDAlerts() end end,
+        "A chat line and a raid warning: \"Transmute is ready on <name>\", once each time a cooldown is ready. Shown by the FTL leader's client for the whole team; without an FTL leader, each client for its own character.")
     SL:Check("Ask if a re-entered instance is the same", function() return M.db.askSameInstance ~= false end,
         function(v) M.db.askSameInstance = v end,
         "Entering an instance you left within the last 3 hours (no reset since) asks whether it is the same instance as before; \"Same instance\" adds the visit to the earlier row. Off: every entry is a new row. (The game hides the instance ID from addons.)")

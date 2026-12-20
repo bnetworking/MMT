@@ -50,6 +50,8 @@ local M = MMT.NewModule({
         zoneView    = "ZONES",  -- ZONES | INSTANCES
         instJunk    = true,     -- Instances: Money includes the vendor trash looted
         trackProfessions = true, -- profession skill-ups (Professions.lua), this account only
+        trackCraftCD = true,    -- craft cooldowns: Transmute, Mooncloth, Salt Shaker (CraftCD.lua), shared with the team
+        craftCDAlert = false,   -- "<type> is ready on <name>"
         profScope   = "CHAR",   -- Professions tab: CHAR | ACCOUNT | char:<key>
         profFilter  = "ALL",    -- Professions tab: ALL | profession name
         liveTracker = false,    -- the MMT Live Statistics window (LiveTracker.lua)
@@ -426,7 +428,8 @@ function mod.SendSummary()
         local m = mail[key]
         chars[key] = { c = c.c, g = c.g, s = c.s, m = m and m.n, ma = m and m.at }
     end
-    local summary = { id = a.id, chars = chars, days = a.days, flow = a.flow, gb = a.guilds }
+    local summary = { id = a.id, chars = chars, days = a.days, flow = a.flow, gb = a.guilds,
+        cc = mod.OwnCraftCD and mod.OwnCraftCD() or nil }
     MMT.SendLong("STA:" .. MMT.Pack(MMT.Serialize(summary)))
 end
 
@@ -546,6 +549,7 @@ M:Listen("TEAM_MESSAGE", function(key, sender, text)
         flow = type(t.flow) == "table" and t.flow or nil,
         guilds = type(t.gb) == "table" and t.gb or nil,
     }
+    if mod.MergeCraftCD then mod.MergeCraftCD(t.cc) end
     if mod.Redraw then mod.Redraw() end
 end)
 
@@ -614,6 +618,7 @@ M.Report = function(_, add)
     end
     if mod.KillReport then mod.KillReport(add) end
     if M.QuestReport then M.QuestReport(add) end
+    if mod.CraftCDReport then mod.CraftCDReport(add) end
     if mod.InstancesLastHour then
         add(("  instances entered in the last hour (account): %d"):format(#mod.InstancesLastHour()))
     end
@@ -647,6 +652,8 @@ MMT.StatsDashboard = {
         end
         return out
     end,
+    -- craft cooldowns of every known character: { { key, type, readyAt (0 = ready), t }, ... }
+    CraftCooldowns = function() return mod.CraftCooldowns and mod.CraftCooldowns() or {} end,
     -- earned / spent per day, all accounts, the last `days` days: { {date, earned, spent}, ... }
     Flow = function(days)
         local list = mod.Days()

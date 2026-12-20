@@ -1,8 +1,10 @@
 -- MMT next: the Dashboard page.
 --   * tiles: total gold (all characters of all known accounts), mails in the inbox
---     (as counted at each character's last mailbox visit), craft cooldowns (not yet)
+--     (as counted at each character's last mailbox visit), craft cooldowns ready
 --   * a small chart: gold earned / spent per day over the last 7 days (all accounts)
--- Gold and earned / spent come from the Statistics module (MMT.StatsDashboard);
+-- Clicking the craft cooldown tile opens a list below the tiles: Character |
+-- Cooldown type | Remaining | Available (date and time).
+-- Gold, craft cooldowns and earned / spent come from the Statistics module (MMT.StatsDashboard);
 -- without it those show a dash and a hint.
 
 local _, ns = ...
@@ -55,6 +57,10 @@ local function Tile(parent, i, label)
     t.label = UI.Label(t, label)
     t.label:SetPoint("TOP", t.number, "BOTTOM", 0, -3)
     t.label:SetTextColor(0.6, 0.6, 0.6)
+    t.border = CreateFrame("Frame", nil, t)   -- accent frame while its list is open
+    t.border:SetAllPoints()
+    UI.Border(t.border, ns.UI.ACCENT[1], ns.UI.ACCENT[2], ns.UI.ACCENT[3], 0.9)
+    t.border:Hide()
     t:EnableMouse(true)
     t:SetScript("OnEnter", function(self)
         if not self.tip then return end
@@ -129,12 +135,102 @@ local function FillMail(t)
     end
 end
 
-local function FillCrafts(t)
-    Value(t, "-", 0.5, 0.5, 0.5)
+local function Remaining(sec)
+    if sec <= 0 then return "Ready" end
+    local d, h, m = math.floor(sec / 86400), math.floor(sec % 86400 / 3600), math.floor(sec % 3600 / 60)
+    if d > 0 then return ("%dd %dh"):format(d, h) end
+    if h > 0 then return ("%dh %dm"):format(h, m) end
+    return ("%dm"):format(math.max(1, m))
+end
+
+local function FillCrafts(t, open)
+    local S = Stats()
+    local list = S and S.CraftCooldowns and S.CraftCooldowns() or nil
+    local ready = 0
+    for _, e in ipairs(list or {}) do if e.readyAt == 0 then ready = ready + 1 end end
+    if not list then
+        Value(t, "-", 0.5, 0.5, 0.5)
+    elseif #list == 0 then
+        Value(t, "0", 0.5, 0.5, 0.5)
+    else
+        Value(t, ("%d|cff888888 / %d|r"):format(ready, #list), ready > 0 and 0.4 or 1, ready > 0 and 0.85 or 1, ready > 0 and 0.4 or 1)
+    end
+    t.border:SetShown(open)
     t.tip = function(tt)
         tt:SetText("Craft cooldowns available", 1, 1, 1)
-        tt:AddLine("Not built yet.", 0.6, 0.6, 0.6)
+        if not list then
+            tt:AddLine("Needs the Statistics module (it reads and shares the cooldowns).", 0.9, 0.9, 0.9, true)
+        elseif #list == 0 then
+            tt:AddLine("None known yet: Transmute, Mooncloth and the Salt Shaker are read after login and shared by every team member with Statistics.", 0.9, 0.9, 0.9, true)
+        else
+            tt:AddLine(("%d of %d ready."):format(ready, #list), 0.9, 0.9, 0.9)
+            tt:AddLine(open and "Click to hide the list." or "Click for the list.", 0.31, 0.7, 1)
+        end
     end
+    return list
+end
+
+-- the list below the tiles: Character | Cooldown type | Remaining | Available
+local ROW_H, MAX_ROWS = 20, 12
+local COLS = { 0, 220, 380, 520 }
+local function CraftTable(parent, width)
+    local f = CreateFrame("Frame", nil, parent)
+    f:SetWidth(width)
+    UI.Fill(f, 1, 1, 1, 0.02)
+    UI.Border(f, 1, 1, 1, 0.06)
+    local heads = { "Character", "Cooldown type", "Remaining", "Available" }
+    for i, text in ipairs(heads) do
+        local l = UI.Label(f, text, "GameFontNormal")
+        l:SetPoint("TOPLEFT", COLS[i] + 10, -6)
+        l:SetTextColor(ns.UI.ACCENT[1], ns.UI.ACCENT[2], ns.UI.ACCENT[3])
+    end
+    f.rows = {}
+    for r = 1, MAX_ROWS do
+        local row = CreateFrame("Frame", nil, f)
+        row:SetSize(width - 2, ROW_H)
+        row:SetPoint("TOPLEFT", 1, -6 - ROW_H * r)
+        if r % 2 == 0 then UI.Fill(row, 1, 1, 1, 0.025) end
+        row.cells = {}
+        for c = 1, 4 do
+            local l = UI.Label(row, "")
+            l:SetPoint("LEFT", COLS[c] + 9, 0)
+            row.cells[c] = l
+        end
+        f.rows[r] = row
+    end
+    f.more = UI.Label(f, "")
+    f.more:SetTextColor(0.55, 0.55, 0.55)
+    function f:Fill(list)
+        local now, n = time(), math.min(#list, MAX_ROWS)
+        for r, row in ipairs(self.rows) do
+            local e = list[r]
+            row:SetShown(e ~= nil and r <= MAX_ROWS)
+            if e then
+                local left = e.readyAt > 0 and e.readyAt - now or 0
+                row.cells[1]:SetText(ns.ShownName(e.key))
+                row.cells[2]:SetText(e.type)
+                row.cells[3]:SetText(Remaining(left))
+                row.cells[4]:SetText(left > 0 and date("%Y-%m-%d %H:%M", e.readyAt) or "now")
+                for c = 1, 4 do
+                    if left > 0 then row.cells[c]:SetTextColor(0.8, 0.8, 0.8) else row.cells[c]:SetTextColor(0.4, 0.85, 0.4) end
+                end
+                row.cells[1]:SetTextColor(1, 1, 1)
+            end
+        end
+        if #list == 0 then
+            self.more:SetText("No craft cooldowns known yet.")
+        elseif #list > MAX_ROWS then
+            self.more:SetText(("+ %d more"):format(#list - MAX_ROWS))
+        else
+            self.more:SetText("")
+        end
+        local shown = math.max(n, #list == 0 and 1 or 0)
+        self.more:ClearAllPoints()
+        self.more:SetPoint("TOPLEFT", 10, -6 - ROW_H * (shown + (#list == 0 and 0 or 1)) - 2)
+        local extra = (#list == 0 or #list > MAX_ROWS) and ROW_H or 0
+        self:SetHeight(12 + ROW_H * (n + 1) + extra)
+    end
+    return f
 end
 
 ---------------------------------------------------------------------------
@@ -247,9 +343,19 @@ Next.RegisterPage("dashboard", function(body)
     local mail = Tile(tiles, 2, "Mails in inbox")
     local crafts = Tile(tiles, 3, "Craft cooldowns available")
 
+    -- the craft cooldown list (click the tile), between the tiles and the chart
+    local crafts_open = false
+    local list = CraftTable(body, width)
+    list:SetPoint("TOPLEFT", tiles, "BOTTOMLEFT", 0, -12)
+    list:Hide()
+
     local head = UI.Label(body, "Earned and spent, last 7 days", "GameFontNormal")
-    head:SetPoint("TOPLEFT", tiles, "BOTTOMLEFT", 0, -24)
     head:SetTextColor(ns.UI.ACCENT[1], ns.UI.ACCENT[2], ns.UI.ACCENT[3])
+    local function Place()
+        head:ClearAllPoints()
+        if crafts_open then head:SetPoint("TOPLEFT", list, "BOTTOMLEFT", 0, -20)
+        else head:SetPoint("TOPLEFT", tiles, "BOTTOMLEFT", 0, -24) end
+    end
     local sums = UI.Label(body, "")
     sums:SetPoint("TOPLEFT", head, "BOTTOMLEFT", 0, -6)
     local chart = Chart(body, width)
@@ -258,10 +364,27 @@ Next.RegisterPage("dashboard", function(body)
     noStats:SetPoint("CENTER", chart)
     noStats:SetTextColor(0.5, 0.5, 0.5)
 
+    local function RefreshCrafts()
+        local l = FillCrafts(crafts, crafts_open)
+        if crafts_open and l then list:Fill(l) end
+        list:SetShown(crafts_open and l ~= nil)
+        Place()
+    end
+    crafts:SetScript("OnMouseUp", function(self)
+        if not (Stats() and Stats().CraftCooldowns) then return end
+        crafts_open = not crafts_open
+        RefreshCrafts()
+        if crafts_open then
+            if list.slide then list.slide:Stop() end
+            ns.Next.SlideIn(list)
+        end
+        if GameTooltip:IsOwned(self) then self:GetScript("OnEnter")(self) end
+    end)
+
     body.Refresh = function()
         FillGold(gold)
         FillMail(mail)
-        FillCrafts(crafts)
+        RefreshCrafts()
         local S = Stats()
         chart:SetShown(S ~= nil)
         noStats:SetShown(S == nil)
