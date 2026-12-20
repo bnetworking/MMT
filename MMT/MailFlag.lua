@@ -51,3 +51,26 @@ ns.On("UPDATE_PENDING_MAIL", function()
     pending = true
     C_Timer.After(1, SendIfChanged)
 end)
+
+---------------------------------------------------------------------------
+-- Mails in the inbox, per character of this account (MMTDB.mailCount). The game
+-- only tells the count while a mailbox is open: it is noted then (and again when
+-- mails are taken or deleted). Between visits only "new mail waiting" is known.
+-- Statistics shares the counts with the other accounts of the team.
+---------------------------------------------------------------------------
+local function NoteInbox()
+    if not (ns.ready and GetInboxNumItems) then return end
+    local ok, shown, total = pcall(GetInboxNumItems)
+    if not ok or ns.IsSecret(shown) or type(shown) ~= "number" then return end
+    local key = ns.PlayerFull()
+    if not key then return end
+    MMTDB.mailCount = MMTDB.mailCount or {}
+    MMTDB.mailCount[key] = { n = math.max(shown, tonumber(total) or 0), at = time() }
+end
+ns.On("MAIL_INBOX_UPDATE", NoteInbox)
+ns.On("MAIL_CLOSED", NoteInbox)
+
+-- { [key] = { n = mails, at = when counted } } of this account's characters
+function ns.MailCounts()
+    return MMTDB.mailCount or {}
+end

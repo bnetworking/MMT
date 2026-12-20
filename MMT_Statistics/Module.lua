@@ -421,7 +421,11 @@ function mod.SendSummary()
     local a = mod.OwnAccount()
     -- gold only: kills, quests, levels and zones stay on this account
     local chars = {}
-    for key, c in pairs(a.chars) do chars[key] = { c = c.c, g = c.g, s = c.s } end
+    local mail = MMT.MailCounts and MMT.MailCounts() or {}
+    for key, c in pairs(a.chars) do
+        local m = mail[key]
+        chars[key] = { c = c.c, g = c.g, s = c.s, m = m and m.n, ma = m and m.at }
+    end
     local summary = { id = a.id, chars = chars, days = a.days, flow = a.flow, gb = a.guilds }
     MMT.SendLong("STA:" .. MMT.Pack(MMT.Serialize(summary)))
 end
@@ -614,3 +618,45 @@ M.Report = function(_, add)
         add(("  instances entered in the last hour (account): %d"):format(#mod.InstancesLastHour()))
     end
 end
+
+---------------------------------------------------------------------------
+-- For the MMT next Dashboard (core): totals over every known account
+---------------------------------------------------------------------------
+MMT.StatsDashboard = {
+    -- gold of all characters of all known accounts (copper), and the number of characters
+    Gold = function()
+        local total, n = 0, 0
+        for _, id in ipairs(mod.AccountIds()) do
+            local a = mod.Account(id)
+            for _, c in pairs(a and a.chars or {}) do
+                if tonumber(c.g) then total = total + c.g; n = n + 1 end
+            end
+        end
+        return total, n
+    end,
+    -- mails of the other accounts' characters: { [key] = { n, at } } (this account: MMT.MailCounts)
+    OtherMail = function()
+        local out = {}
+        for _, id in ipairs(mod.AccountIds()) do
+            if id ~= mod.AccountId() then
+                local a = mod.Account(id)
+                for key, c in pairs(a and a.chars or {}) do
+                    if tonumber(c.m) then out[key] = { n = c.m, at = c.ma } end
+                end
+            end
+        end
+        return out
+    end,
+    -- earned / spent per day, all accounts, the last `days` days: { {date, earned, spent}, ... }
+    Flow = function(days)
+        local list = mod.Days()
+        local f = mod.FlowSummary("ALL")
+        local out = {}
+        for i = math.max(1, #list - days + 1), #list do
+            local d = f.days[i] or {}
+            out[#out + 1] = { list[i], d.e or 0, d.s or 0 }
+        end
+        return out
+    end,
+    Money = function(copper) return mod.Money(copper) end,
+}

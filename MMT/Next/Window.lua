@@ -14,14 +14,16 @@ local Next = {}
 ns.Next = Next
 
 local WIDTH, HEIGHT = 1012, 713          -- /mmt is 880 x 620: +15% each way
-local NAV, NAV_ROW, NAV_HEAD, NAV_TOP = 170, 30, 24, -64
+local NAV, NAV_ROW, NAV_GAP, NAV_HEAD, NAV_TOP = 170, 26, 1, 22, -64
 local PAD = 20
+Next.PAGE_W = WIDTH - NAV - 2 * PAD   -- width of a page
+local BODY_TOP = -46   -- page content starts below the title and its description
 -- the page sliding in: how far it comes from (left) and how long it takes
 local SLIDE_FROM, SLIDE_TIME = 40, 0.22
 
 -- CORE navigation, in this order; tabs = sub-pages shown as tabs at the top of the page
 local CORE = {
-    { key = "dashboard",   title = "Dashboard" },
+    { key = "dashboard",   title = "Dashboard", desc = "Everything you need to know about all your current teams." },
     { key = "team",        title = "My Team", tabs = { { key = "team", title = "Team" }, { key = "roles", title = "Roles" } } },
     { key = "automations", title = "Automations" },
     { key = "trade",       title = "Vendor/Trade/Mail" },
@@ -33,6 +35,9 @@ local CORE = {
 
 local window, current
 local pages = {}   -- [key] = { def, frame }
+Next.builders = {}  -- [page key] = function(body): fills a page (Next/<Page>.lua); body.Refresh is called on show
+
+function Next.RegisterPage(key, build) Next.builders[key] = build end
 
 ---------------------------------------------------------------------------
 -- The page sliding in: a moment out of sight to the left, then moving right
@@ -78,8 +83,8 @@ end
 local function BuildTabs(page, frame)
     local def = page.def
     local bar = CreateFrame("Frame", nil, frame)
-    bar:SetPoint("TOPLEFT", 0, -36)
-    bar:SetPoint("TOPRIGHT", 0, -36)
+    bar:SetPoint("TOPLEFT", 0, BODY_TOP)
+    bar:SetPoint("TOPRIGHT", 0, BODY_TOP)
     bar:SetHeight(26)
     local line = bar:CreateTexture(nil, "ARTWORK")
     line:SetColorTexture(1, 1, 1, 0.08)
@@ -130,13 +135,23 @@ local function BuildPage(page)
     local title = UI.Label(frame, page.def.title, "GameFontNormalLarge")
     title:SetPoint("TOPLEFT", 0, 0)
     title:SetTextColor(1, 1, 1)
+    -- the description row below the title (slightly smaller)
+    local desc = UI.Label(frame, page.def.desc or "", "GameFontHighlight")
+    desc:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -6)
+    desc:SetTextColor(0.6, 0.6, 0.6)
     if page.def.tabs then
         BuildTabs(page, frame)
     else
         local body = CreateFrame("Frame", nil, frame)
-        body:SetPoint("TOPLEFT", 0, -36)
+        body:SetPoint("TOPLEFT", 0, BODY_TOP - 8)
         body:SetPoint("BOTTOMRIGHT")
-        Placeholder(body, "Not built yet.")
+        local build = Next.builders[page.def.key]
+        if build then
+            build(body)
+            page.refresh = body.Refresh
+        else
+            Placeholder(body, "Not built yet.")
+        end
     end
     page.frame = frame
     return frame
@@ -177,6 +192,7 @@ function Next.Select(key, quiet)
         if page.frame then page.frame:SetShown(k == key) end
     end
     for _, b in ipairs(window.nav) do b.Update() end
+    if pages[key].refresh then pcall(pages[key].refresh) end
     if changed and not quiet then SlideIn(pages[key].frame) end
 end
 
@@ -231,7 +247,7 @@ local function Build()
         pages[def.key] = { def = def }
         local b = NavItem(nav, def)
         b:SetPoint("TOPLEFT", 8, y)
-        y = y - NAV_ROW - 2
+        y = y - NAV_ROW - NAV_GAP
         w.nav[#w.nav + 1] = b
     end
 
@@ -258,7 +274,13 @@ end
 
 function Next.Toggle()
     if not window then Build() end
-    if window:IsShown() then window:Hide() else window:Show() end
+    if window:IsShown() then
+        window:Hide()
+    else
+        window:Show()
+        local page = pages[current]
+        if page and page.refresh then pcall(page.refresh) end
+    end
 end
 
 SLASH_MMTNEXT1 = "/mmtnext"
