@@ -24,7 +24,7 @@ local SLIDE_FROM, SLIDE_TIME = 40, 0.22
 -- CORE navigation, in this order; tabs = sub-pages shown as tabs at the top of the page
 local CORE = {
     { key = "dashboard",   title = "Dashboard", desc = "Everything you need to know about all your current teams." },
-    { key = "team",        title = "My Team", tabs = { { key = "team", title = "Team" }, { key = "roles", title = "Roles" } } },
+    { key = "team",        title = "My Team", tabs = { { key = "team", title = "Team", legacy = "team" }, { key = "roles", title = "Roles", legacy = "roles" } } },
     { key = "automations", title = "Automations" },
     { key = "trade",       title = "Vendor/Trade/Mail" },
     { key = "alerts",      title = "Alerts" },
@@ -72,6 +72,42 @@ end
 Next.SlideIn = SlideIn
 
 ---------------------------------------------------------------------------
+-- Legacy pages: an /mmt page built as it is (its own 698 x 564 layout) inside a
+-- page or tab of this window, until it gets its new design. Same settings, same
+-- widgets: changes show in both windows.
+---------------------------------------------------------------------------
+local legacyHosts = {}
+local function RefreshLegacy(host)
+    for _, w in ipairs(host.widgets) do pcall(w.Refresh) end
+    if host.OnRefresh then pcall(host.OnRefresh) end
+end
+function Next.Legacy(parent, key)
+    local page = ns.configPages and ns.configPages[key]
+    if not page then return nil end
+    local host = CreateFrame("Frame", nil, parent)
+    host:SetPoint("TOPLEFT")
+    host:SetSize(698, 564)
+    host.widgets = {}
+    local ok, err = pcall(page.build, host)
+    if not ok then
+        local l = UI.Label(host, "This page could not be built: " .. tostring(err))
+        l:SetPoint("TOPLEFT")
+        l:SetTextColor(1, 0.4, 0.4)
+    end
+    host:HookScript("OnShow", function() RefreshLegacy(host) end)
+    legacyHosts[#legacyHosts + 1] = host
+    RefreshLegacy(host)
+    return host
+end
+-- settings, team or roles changed (here or in /mmt): the shown legacy pages redraw
+local function RefreshShownLegacy()
+    for _, host in ipairs(legacyHosts) do if host:IsVisible() then RefreshLegacy(host) end end
+end
+ns.Listen("REFRESH", RefreshShownLegacy)
+ns.Listen("TEAM_CHANGED", RefreshShownLegacy)
+ns.Listen("ROLES_CHANGED", RefreshShownLegacy)
+
+---------------------------------------------------------------------------
 -- Pages (placeholders for now)
 ---------------------------------------------------------------------------
 local function Placeholder(parent, text)
@@ -114,7 +150,9 @@ local function BuildTabs(page, frame)
         local content = CreateFrame("Frame", nil, frame)
         content:SetPoint("TOPLEFT", bar, "BOTTOMLEFT", 0, -12)
         content:SetPoint("BOTTOMRIGHT")
-        Placeholder(content, t.title .. ": not built yet.")
+        if not (t.legacy and Next.Legacy(content, t.legacy)) then
+            Placeholder(content, t.title .. ": not built yet.")
+        end
         content:Hide()
         page.tabFrames[t.key] = content
         b:SetScript("OnClick", function() Next.SelectTab(page, t.key) end)
