@@ -381,6 +381,19 @@ Next.RegisterPage("dashboard", function(body)
         if GameTooltip:IsOwned(self) then self:GetScript("OnEnter")(self) end
     end)
 
+    -- live: a craft cooldown read here or received from the team redraws the tile (and the
+    -- list); the remaining times count down every 30 seconds while the Dashboard is shown
+    ns.Listen("CRAFT_CD_CHANGED", function()
+        if body:IsVisible() then RefreshCrafts() end
+    end)
+    local tick = 0
+    body:SetScript("OnUpdate", function(_, elapsed)
+        tick = tick + elapsed
+        if tick < 30 then return end
+        tick = 0
+        RefreshCrafts()
+    end)
+
     body.Refresh = function()
         FillGold(gold)
         FillMail(mail)

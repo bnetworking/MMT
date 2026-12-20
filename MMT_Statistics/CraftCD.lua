@@ -42,13 +42,21 @@ local function Store()
     return s
 end
 local function On() return M.enabled and M.db.trackCraftCD ~= false end
+-- something changed (own read, a team member's, an account summary): the Dashboard redraws
+local function Changed() if MMT.Fire then MMT.Fire("CRAFT_CD_CHANGED") end end
 
 -- seconds left of a cooldown (start, duration from the game), nil when unreadable
+-- A long cooldown that started before this login can come with its start time
+-- wrapped by 2^32 milliseconds (it then lies in the future): seen on Mooncloth,
+-- 51 days instead of 1 day 17 hours. Such a start is moved back by that much.
+local WRAP = 2 ^ 32 / 1000
 local function Left(start, duration)
     start, duration = tonumber(Plain(start)), tonumber(Plain(duration))
     if not start or not duration then return nil end
     if start <= 0 or duration <= MIN_CD then return 0 end
-    return math.max(0, start + duration - GetTime())
+    local now = GetTime()
+    while start > now + 1 do start = start - WRAP end
+    return math.min(duration, math.max(0, start + duration - now))
 end
 
 local function SpellLeft(id)
@@ -156,7 +164,7 @@ function mod.ReadCraftCooldowns(share)
     if not (cd and key) then return end
     Store().craftcd[key] = { t = time(), cd = cd }
     Send(share)
-    if mod.OnCraftCD then mod.OnCraftCD() end
+    Changed()
 end
 
 -- after login, then every hour
@@ -208,7 +216,7 @@ M:Listen("TEAM_MESSAGE", function(key, _, text)
     local old = Store().craftcd[key]
     if old and (old.t or 0) > tonumber(t) then return end
     Store().craftcd[key] = { t = tonumber(t), cd = cd }
-    if mod.OnCraftCD then mod.OnCraftCD() end
+    Changed()
 end)
 
 -- account summaries: this account's characters go along (field cc); theirs are kept if newer
@@ -221,12 +229,13 @@ function mod.OwnCraftCD()
 end
 function mod.MergeCraftCD(cc)
     if type(cc) ~= "table" then return end
-    local s = Store().craftcd
+    local s, any = Store().craftcd, false
     for key, e in pairs(cc) do
         if type(key) == "string" and type(e) == "table" and type(e.cd) == "table" and tonumber(e.t) then
-            if not s[key] or (s[key].t or 0) < e.t then s[key] = { t = e.t, cd = e.cd } end
+            if not s[key] or (s[key].t or 0) < e.t then s[key] = { t = e.t, cd = e.cd }; any = true end
         end
     end
+    if any then Changed() end
 end
 
 -- every known cooldown: { { key, type, readyAt (0 = ready), t = read }, ... }, ready first, then soonest
