@@ -4,7 +4,7 @@
 local ADDON, ns = ...
 _G.MMT = ns
 ns.title = "MMT"
-ns.version = "1.4.27"
+ns.version = "1.4.28"
 ns.prefix = "MMT"
 ns.LOGO = "Interface\\AddOns\\MMT\\Media\\Logo"   -- the MMT mark (Media/Logo.tga)
 ns.ICON = "Interface\\AddOns\\MMT\\Media\\Icon"   -- the mark on a dark tile (Media/Icon.tga)
@@ -369,8 +369,54 @@ function ns.NameFor(key, mode)
         end
         if slot then return "Slot " .. slot end   -- class not known yet
     end
-    if not m and (mode == "CLASS" or mode == "SLOT") then return ns.RealName(key) end   -- not in the team
+    if not m and (mode == "CLASS" or mode == "SLOT") then return ns.OutsideName(key, mode) end   -- not in this team
     return ns.RealFirst(key)
+end
+
+-- the profiles a character is in (names, sorted; the active one included)
+function ns.ProfilesOf(key)
+    local out = {}
+    for name, p in pairs(MMTDB and MMTDB.profiles or {}) do
+        if type(p) == "table" and type(p.team) == "table" and p.team[key] then out[#out + 1] = name end
+    end
+    table.sort(out)
+    return out
+end
+
+-- "Class X" / "Slot X" for a character outside the active team: its class and
+-- slot in another profile's team, with that profile's name ("Priest 1 (MageTeam)");
+-- in no profile, its class from the status or Statistics ("Priest (alt)").
+-- Never the real name, like the team members.
+function ns.OutsideName(key, mode)
+    for _, name in ipairs(ns.ProfilesOf(key)) do
+        local team = name ~= ns.profileName and MMTDB.profiles[name].team
+        if team then
+            local order = {}
+            for k in pairs(team) do order[#order + 1] = k end
+            table.sort(order, function(a, b)
+                local oa, ob = team[a].order or 999, team[b].order or 999
+                if oa ~= ob then return oa < ob end
+                return a < b
+            end)
+            local class = team[key].class
+            local label
+            if mode == "CLASS" and type(class) == "string" and class ~= "" then
+                local n = 0
+                for _, k in ipairs(order) do
+                    if team[k].class == class then n = n + 1 end
+                    if k == key then break end
+                end
+                label = ClassLabel(class) .. " " .. n
+            else
+                for i, k in ipairs(order) do if k == key then label = "Slot " .. i end end
+            end
+            if label then return ("%s (%s)"):format(label, name) end
+        end
+    end
+    local class = ClassOf(key)
+    if not class and MMT and MMT.StatsDashboard and MMT.StatsDashboard.ClassOf then class = MMT.StatsDashboard.ClassOf(key) end
+    if type(class) == "string" and class ~= "" and not ns.IsSecret(class) then return ClassLabel(class) .. " (alt)" end
+    return "Character (alt)"
 end
 
 function ns.ShownName(key) return ns.NameFor(key) end

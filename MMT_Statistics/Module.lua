@@ -298,10 +298,56 @@ function mod.AccountIds()
     return ids
 end
 
-function mod.AccountLabel(id)
-    if id == mod.AccountId() then return "This account" end
+---------------------------------------------------------------------------
+-- Account names: "WoW1", "WoW2", ... like the game licenses of a Battle.net
+-- account. Each account takes the lowest free one and sends it with its summary
+-- (nm), so the others know it is taken; the user can rename it (nmc = renamed,
+-- never moves). Two accounts with the same automatic name: the lower id keeps it.
+---------------------------------------------------------------------------
+local NAME_MAX = 16
+local function NameTaken(name)
+    local own = mod.AccountId()
+    for id, a in pairs(Store().accounts) do
+        if id ~= own and type(a.nm) == "string" and a.nm:lower() == name:lower() and (a.nmc or id < own) then return true end
+    end
+    return false
+end
+function mod.OwnAccountName()
+    local s = Store()
+    if type(s.accountNameCustom) == "string" and s.accountNameCustom ~= "" then return s.accountNameCustom, true end
+    local name = s.accountName
+    if type(name) ~= "string" or NameTaken(name) then
+        local n = 1
+        while NameTaken("WoW" .. n) do n = n + 1 end
+        name = "WoW" .. n
+        if s.accountName and s.accountName ~= name then
+            M:Debug("account name %s is taken: now %s", tostring(s.accountName), name)
+            if mod.SendSoon then mod.SendSoon() end
+        end
+        s.accountName = name
+    end
+    return name, false
+end
+-- rename this account ("" = back to the automatic name)
+function mod.SetAccountName(text)
+    text = type(text) == "string" and text:gsub("|", ""):match("^%s*(.-)%s*$") or ""
+    if #text > NAME_MAX then text = text:sub(1, NAME_MAX) end
+    Store().accountNameCustom = text ~= "" and text or nil
+    if mod.SendNow then mod.SendNow() end
+    if mod.Redraw then mod.Redraw() end
+    if MMT.Fire then MMT.Fire("DASHBOARD_CHANGED") end
+end
+-- the plain name of an account ("WoW2"; older versions without names: "Account of <name>")
+function mod.AccountName(id)
+    if id == mod.AccountId() then return (mod.OwnAccountName()) end
     local a = Store().accounts[id]
+    if a and type(a.nm) == "string" and a.nm ~= "" then return a.nm end
     return "Account of " .. ((a and a.owner) and MMT.ShownName(a.owner) or "?")
+end
+
+function mod.AccountLabel(id)
+    if id == mod.AccountId() then return mod.AccountName(id) .. " (this account)" end
+    return mod.AccountName(id)
 end
 
 -- accounts of a scope: TEAM | ACCOUNT | ALL | acc:<id>
@@ -365,6 +411,9 @@ function mod.CharName(key, class)
     if MMT.db.team[key] or MMT.IsSelf(key) then return MMT.ShownName(key) end
     local mode = MMT.db.privacy and MMT.db.privacy.nameMode or "FIRST"
     if mode == "CLASS" or mode == "SLOT" then
+        -- its class / slot in another profile, else its class (core: ns.OutsideName)
+        local name = MMT.OutsideName and MMT.OutsideName(key, mode)
+        if name and name ~= "Character (alt)" then return name end
         local label = class and LOCALIZED_CLASS_NAMES_MALE and LOCALIZED_CLASS_NAMES_MALE[class] or "Character"
         return label .. " (alt)"
     end
@@ -428,8 +477,9 @@ function mod.SendSummary()
         local m = mail[key]
         chars[key] = { c = c.c, g = c.g, s = c.s, m = m and m.n, ma = m and m.at }
     end
+    local name, custom = mod.OwnAccountName()
     local summary = { id = a.id, chars = chars, days = a.days, flow = a.flow, gb = a.guilds,
-        cc = mod.OwnCraftCD and mod.OwnCraftCD() or nil }
+        cc = mod.OwnCraftCD and mod.OwnCraftCD() or nil, nm = name, nmc = custom or nil }
     MMT.SendLong("STA:" .. MMT.Pack(MMT.Serialize(summary)))
 end
 
@@ -548,7 +598,9 @@ M:Listen("TEAM_MESSAGE", function(key, sender, text)
         deaths = type(t.deaths) == "table" and t.deaths or {},
         flow = type(t.flow) == "table" and t.flow or nil,
         guilds = type(t.gb) == "table" and t.gb or nil,
+        nm = type(t.nm) == "string" and t.nm:sub(1, NAME_MAX) or nil, nmc = t.nmc and true or nil,
     }
+    mod.OwnAccountName()   -- our automatic name may have to move (sent soon when it does)
     if mod.MergeCraftCD then mod.MergeCraftCD(t.cc) end
     if mod.Redraw then mod.Redraw() end
 end)
@@ -681,18 +733,35 @@ MMT.StatsDashboard = {
         table.sort(list, function(a, b) return a.enter < b.enter end)
         return mod.INSTANCES_PER_HOUR or 5, list
     end,
-    -- gold of every known character: { { key, g, own = this account }, ... } richest first
+    -- gold of every known character: { { key, g, class, own = this account, account = name }, ... }
+    -- by account (this one first), then richest first
     GoldByChar = function()
         local out, own = {}, mod.AccountId()
-        for _, id in ipairs(mod.AccountIds()) do
+        for i, id in ipairs(mod.AccountIds()) do
             local a = mod.Account(id)
             for key, c in pairs(a and a.chars or {}) do
-                if tonumber(c.g) then out[#out + 1] = { key = key, g = c.g, own = id == own } end
+                if tonumber(c.g) then
+                    out[#out + 1] = { key = key, g = c.g, class = c.c, own = id == own, account = mod.AccountName(id), order = i }
+                end
             end
         end
-        table.sort(out, function(a, b) return a.g > b.g end)
+        table.sort(out, function(a, b)
+            if a.order ~= b.order then return a.order < b.order end
+            return a.g > b.g
+        end)
         return out
     end,
+    -- class of a character of any known account (privacy names of characters outside the team)
+    ClassOf = function(key)
+        for _, id in ipairs(mod.AccountIds()) do
+            local a = mod.Account(id)
+            local c = a and a.chars and a.chars[key]
+            if c and type(c.c) == "string" and c.c ~= "" then return c.c end
+        end
+    end,
+    -- this account's name ("WoW1"), whether it was renamed, and renaming it ("" = automatic)
+    AccountName = function() return mod.OwnAccountName() end,
+    SetAccountName = function(text) mod.SetAccountName(text) end,
     -- quick settings: Statistics options
     Get = function(key) return M.db[key] end,
     Set = function(key, v) M.db[key] = v end,

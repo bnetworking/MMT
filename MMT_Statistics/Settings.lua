@@ -1232,6 +1232,30 @@ M.Page = function(_, page)
         "Sends this account's gold (per character and per day) to the team and keeps theirs, for the Gold tab. Kills, quests, levels and zones stay on this account. Never in combat, at most as often as set below, and with the lowest priority.")
     SL:Slider("Send at most every (minutes)", 1, 30, 1, function() return M.db.sendEvery or 5 end,
         function(v) M.db.sendEvery = v end)
+    -- this account's name ("WoW1", shared with the team; rename to match your game licenses)
+    do
+        local row = CreateFrame("Frame", nil, s)
+        row:SetSize(COL_W, UI.ROW)
+        local label = UI.Label(row, "Account name")
+        label:SetPoint("LEFT")
+        local box = UI.EditBox(row, 120, "", function(text, b) mod.SetAccountName(text) b:ClearFocus() end)
+        box:SetPoint("LEFT", 110, 0)
+        local hint = UI.Label(row, "")
+        hint:SetPoint("LEFT", box, "RIGHT", 8, 0)
+        hint:SetTextColor(0.55, 0.55, 0.55)
+        UI.Tooltip(box, "Account name", "How this game account is named for the team: WoW1, WoW2, ... (the lowest free one, like the licenses in your Battle.net account). Type a name of your own (up to 16 characters) and press Enter; empty it and press Enter for the automatic name again. Shared with the team.")
+        row.Refresh = function()
+            local name, custom = mod.OwnAccountName()
+            if not box:HasFocus() then box:SetText(custom and name or "") end
+            hint:SetText(custom and "(renamed)" or ("automatic: " .. name))
+            box.UpdatePlaceholder()
+        end
+        -- redrawn with the page's other settings
+        local page = s
+        while page and type(rawget(page, "widgets")) ~= "table" do page = page:GetParent() end
+        if page then table.insert(page.widgets, row) end
+        SL:Add(row, UI.ROW + 2)
+    end
     SL:Check("Share live statistics with the team", function() return M.db.liveShare ~= false end,
         function(v) M.db.liveShare = v end,
         "Sends this character's session events (loot, coins, experience, reputation, quests turned in) to the team, so MMT Live Statistics and Session Details can show the whole team. Out of combat, every 15 seconds at most, lowest priority. Every client keeps the team's events for 30 days.")

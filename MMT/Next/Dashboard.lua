@@ -7,6 +7,8 @@
 -- 7 days. The cogwheel (top right) chooses which tiles are shown and their order.
 --
 -- Tiles: Gold, Craft cooldowns, Instances, Quests (shown by default), Mail.
+-- Character names follow the privacy setting, also of characters outside the
+-- active profile (ns.OutsideName: their class / slot in their own profile).
 -- Data: Statistics (MMT.StatsDashboard: gold, craft cooldowns, instances, earned /
 -- spent, mail of other accounts), Quest Tracker (MMT.QuestDashboard), the core
 -- (mail counts of this account). A tile whose module is off shows a dash.
@@ -326,20 +328,39 @@ Def({ key = "gold", label = "Total gold", needs = "Statistics",
         end
     end,
     Panel = function(parent)
+        local S = Stats()
         local p = Panel(parent, "Gold per character")
-        local tbl = Table(p, Next.PAGE_W, { { "Character", 0 }, { "Gold", 260 }, { "Account", 460 } }, 8)
-        tbl:SetPoint("TOPLEFT", 0, p.top)
-        local flow = FlowBlock(p)
-        flow:SetPoint("TOPLEFT", tbl, "BOTTOMLEFT", 0, -16)
+        -- this account's name (WoW1, WoW2, ...: shared with the team), renamable
+        local nameRow = CreateFrame("Frame", nil, p)
+        nameRow:SetSize(Next.PAGE_W, 22)
+        nameRow:SetPoint("TOPLEFT", 0, p.top)
+        local nl = UI.Label(nameRow, "This account's name")
+        nl:SetPoint("LEFT")
+        local box = UI.EditBox(nameRow, 120, "", function(text, b) if S then S.SetAccountName(text) end b:ClearFocus() end)
+        box:SetPoint("LEFT", 130, 0)
+        local hint = UI.Label(nameRow, "")
+        hint:SetPoint("LEFT", box, "RIGHT", 8, 0)
+        hint:SetTextColor(0.55, 0.55, 0.55)
+        UI.Tooltip(box, "Account name", "WoW1, WoW2, ...: the lowest name no other account of the team uses, like the licenses in your Battle.net account. Type your own (up to 16 characters) and press Enter to match your licenses; empty it and press Enter for the automatic name. Shared with the team.")
+        nameRow:SetShown(S ~= nil)
+        local top = p.top - (S and 30 or 0)
+        local tbl = Table(p, Next.PAGE_W, { { "Character", 0 }, { "Gold", 220 }, { "Account", 380 }, { "Profiles", 540 } }, 16)
+        tbl:SetPoint("TOPLEFT", 0, top)
         function p:Refresh()
-            local S = Stats()
             local rows = {}
             for _, e in ipairs(S and S.GoldByChar() or {}) do
-                rows[#rows + 1] = { ns.ShownName(e.key), Money(e.g), e.own and "this account" or "other account", first = { 1, 1, 1 } }
+                local profiles = ns.ProfilesOf(e.key)
+                rows[#rows + 1] = { ns.ShownName(e.key), Money(e.g), e.account .. (e.own and "  |cff888888(this)|r" or ""),
+                    #profiles > 0 and table.concat(profiles, ", ") or "|cff888888-|r", first = { 1, 1, 1 } }
+            end
+            if S then
+                local name, custom = S.AccountName()
+                if not box:HasFocus() then box:SetText(custom and name or "") end
+                box.UpdatePlaceholder()
+                hint:SetText(custom and "(renamed)" or ("automatic: " .. name))
             end
             tbl:Fill(rows, S and "No gold recorded yet." or "Needs the Statistics module.")
-            flow:Refresh()
-            p:SetHeight(-p.top + tbl:GetHeight() + 16 + flow:GetHeight())
+            p:SetHeight(-top + tbl:GetHeight())
         end
         return p
     end,
