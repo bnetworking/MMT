@@ -25,7 +25,6 @@ local MAX_TILES, TILE_GAP, TILE_H = 4, 10, 58
 local TILE_W = math.floor((Next.PAGE_W - (MAX_TILES - 1) * TILE_GAP) / MAX_TILES)
 local CHART_H, DAYS = 190, 7
 local ROW_H = 20
-local GOLD_ICON = "|TInterface\\MoneyFrame\\UI-GoldIcon:0:0:2:0|t"
 local EARN, SPEND = { 0.4, 0.85, 0.4 }, { 0.93, 0.4, 0.4 }
 local GREEN, AMBER, RED, GREY = { 0.4, 0.85, 0.4 }, { 1, 0.8, 0.2 }, { 1, 0.4, 0.4 }, { 0.5, 0.5, 0.5 }
 
@@ -62,6 +61,13 @@ local function Remaining(sec)
     return ("%dm"):format(math.max(1, m))
 end
 local function When(at) return date("%Y-%m-%d %H:%M", at) end
+-- "WoW2", "WoW1 (this)", or "-" when the account isn't known (Statistics)
+local function AccountCell(key)
+    local S = Stats()
+    local name, own = S and S.AccountOfChar and S.AccountOfChar(key)
+    if not name then return "|cff888888-|r", "" end
+    return name .. (own and "  |cff888888(this)|r" or ""), name
+end
 
 local function InList(list, v)
     for _, x in ipairs(list) do if x == v then return true end end
@@ -126,10 +132,20 @@ local function Tile(parent, label)
         GameTooltip:Show()
     end)
     t:SetScript("OnLeave", function() GameTooltip:Hide() end)
-    function t:Value(text, c)
+    -- an icon next to the number is a texture of its own: an icon inside the text
+    -- (|T...|t) doesn't fade in with the page's slide-in animation
+    t.icon = t:CreateTexture(nil, "ARTWORK")
+    t.icon:SetSize(20, 20)
+    t.icon:SetPoint("LEFT", t.number, "RIGHT", 5, 0)
+    t.icon:Hide()
+    function t:Value(text, c, icon)
         self.number:SetText(text)
         c = c or { 1, 1, 1 }
         self.number:SetTextColor(c[1], c[2], c[3])
+        self.icon:SetShown(icon ~= nil)
+        if icon then self.icon:SetTexture(icon) end
+        self.number:ClearAllPoints()
+        self.number:SetPoint("TOP", icon and -12 or 0, -9)   -- number and icon centered together
     end
     return t
 end
@@ -430,7 +446,7 @@ Def({ key = "gold", label = "Total gold", needs = "Statistics",
             return
         end
         local copper, chars = S.Gold()
-        t:Value(Group(math.floor(copper / 10000)) .. " " .. GOLD_ICON, { 1, 0.82, 0 })
+        t:Value(Group(math.floor(copper / 10000)), { 1, 0.82, 0 }, "Interface\\MoneyFrame\\UI-GoldIcon")
         t.tip = function(tt)
             tt:SetText("Total gold", 1, 1, 1)
             tt:AddLine(("%s on %d characters of all your accounts (as Statistics last saw them)."):format(Money(copper), chars), 0.9, 0.9, 0.9, true)
@@ -562,13 +578,13 @@ Def({ key = "crafts", label = "Craft cooldowns available", needs = "Statistics",
             { "Alert when ready", function() return S.Get("craftCDAlert") end, function(v) S.Set("craftCDAlert", v) end,
               "A chat line and a raid warning once a cooldown is ready (by the FTL leader's client for the team)." },
         })
-        local tbl = Table(p, Next.PAGE_W, { { "Character", 0 }, { "Cooldown type", 220 }, { "Remaining", 380 }, { "Available", 520 } }, 12)
+        local tbl = Table(p, Next.PAGE_W, { { "Character", 0 }, { "Account", 200 }, { "Cooldown type", 340 }, { "Remaining", 490 }, { "Available", 620 } }, 12)
         tbl:SetPoint("TOPLEFT", 0, p.top)
         function p:Refresh()
             local now, rows = time(), {}
             for _, e in ipairs(S and S.CraftCooldowns() or {}) do
                 local left = e.readyAt > 0 and e.readyAt - now or 0
-                rows[#rows + 1] = { ns.ShownName(e.key), e.type, Remaining(left), left > 0 and When(e.readyAt) or "now",
+                rows[#rows + 1] = { ns.ShownName(e.key), (AccountCell(e.key)), e.type, Remaining(left), left > 0 and When(e.readyAt) or "now",
                     color = left > 0 and { 0.8, 0.8, 0.8 } or GREEN, first = { 1, 1, 1 }, reveal = e.key }
             end
             tbl:Fill(rows, S and "No craft cooldowns known yet." or "Needs the Statistics module.")
@@ -604,7 +620,7 @@ Def({ key = "instances", label = "Instances this hour", needs = "Statistics",
             { "Ask if a re-entered instance is the same", function() return S.Get("askSameInstance") ~= false end, function(v) S.Set("askSameInstance", v) end,
               "On entering an instance: new or the same one, its visit number, and how many instances this account entered in the last hour." },
         })
-        local tbl = Table(p, Next.PAGE_W, { { "Entered", 0 }, { "Instance", 120 }, { "Character", 400 }, { "Frees up at", 600 } }, 10)
+        local tbl = Table(p, Next.PAGE_W, { { "Entered", 0 }, { "Instance", 100 }, { "Character", 360 }, { "Account", 540 }, { "Frees up at", 680 } }, 10)
         tbl:SetPoint("TOPLEFT", 0, p.top)
         local note = UI.Label(p, "The limit is per account: these are this account's entries. Your other accounts each have their own.")
         note:SetPoint("TOPLEFT", tbl, "BOTTOMLEFT", 0, -8)
@@ -618,7 +634,7 @@ Def({ key = "instances", label = "Instances this hour", needs = "Statistics",
             for _, e in ipairs(list) do
                 -- an entry takes up its slot until an hour after it
                 rows[#rows + 1] = { date("%H:%M", e.enter), e.name or "(removed from the list)", e.key and ns.ShownName(e.key) or "",
-                    date("%H:%M", e.enter + 3600), first = { 1, 1, 1 }, reveal = e.key, revealCol = 3 }
+                    e.key and (AccountCell(e.key)) or "", date("%H:%M", e.enter + 3600), first = { 1, 1, 1 }, reveal = e.key, revealCol = 3 }
             end
             local n = #list
             p.summary:SetText(S and (("%d of %d used%s"):format(n, cap,
@@ -658,7 +674,7 @@ Def({ key = "quests", label = "Quests ready to turn in", needs = "Quest Tracker"
                 Opt("Share new quests", "autoShare", "Share newly accepted quests with the group.") }
         end
         local p = Panel(parent, "Quests of the team", quick)
-        local members = Table(p, Next.PAGE_W, { { "Character", 0 }, { "Ready", 200 }, { "Quests", 280 }, { "Ready to turn in", 360 } }, 6)
+        local members = Table(p, Next.PAGE_W, { { "Character", 0 }, { "Account", 170 }, { "Ready", 300 }, { "Quests", 370 }, { "Ready to turn in", 440 } }, 6)
         members:SetPoint("TOPLEFT", 0, p.top)
         local head = UI.Label(p, "Not everyone has", "GameFontNormal")
         head:SetPoint("TOPLEFT", members, "BOTTOMLEFT", 0, -14)
@@ -669,7 +685,7 @@ Def({ key = "quests", label = "Quests ready to turn in", needs = "Quest Tracker"
             local rows, rows2 = {}, {}
             if Q then
                 for _, e in ipairs(Q.Members()) do
-                    rows[#rows + 1] = { ns.ShownName(e.key), e.known and tostring(e.ready) or "-", e.known and tostring(e.total) or "-",
+                    rows[#rows + 1] = { ns.ShownName(e.key), (AccountCell(e.key)), e.known and tostring(e.ready) or "-", e.known and tostring(e.total) or "-",
                         e.known and table.concat(e.readyTitles, ", ") or "not synced yet",
                         color = e.ready > 0 and GREEN or nil, first = { 1, 1, 1 }, reveal = e.key }
                 end
@@ -716,13 +732,13 @@ Def({ key = "mail", label = "Mails in inbox",
     end,
     Panel = function(parent)
         local p = Panel(parent, "Mails per character")
-        local tbl = Table(p, Next.PAGE_W, { { "Character", 0 }, { "Mails", 260 }, { "Counted", 360 }, { "New mail", 560 } }, 12)
+        local tbl = Table(p, Next.PAGE_W, { { "Character", 0 }, { "Account", 220 }, { "Mails", 380 }, { "Counted", 470 }, { "New mail", 640 } }, 12)
         tbl:SetPoint("TOPLEFT", 0, p.top)
         function p:Refresh()
             local list, waiting = MailList()
             local rows = {}
             for _, e in ipairs(list) do
-                rows[#rows + 1] = { ns.ShownName(e[1]), tostring(e[2] or 0), Ago(e[3]), waiting[e[1]] and "|cff4fb3ffyes|r" or "",
+                rows[#rows + 1] = { ns.ShownName(e[1]), (AccountCell(e[1])), tostring(e[2] or 0), Ago(e[3]), waiting[e[1]] and "|cff4fb3ffyes|r" or "",
                     first = { 1, 1, 1 }, reveal = e[1] }
             end
             tbl:Fill(rows, "No counts yet: open a mailbox once on each character.")

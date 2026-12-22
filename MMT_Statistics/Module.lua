@@ -783,6 +783,16 @@ MMT.StatsDashboard = {
             if c and type(c.c) == "string" and c.c ~= "" then return c.c end
         end
     end,
+    -- the account a character is on: name ("WoW2") and whether it is this one; nil = unknown
+    AccountOfChar = function(key)
+        local own = mod.AccountId()
+        if MMT.IsSelf(key) or (Store().chars[key]) then return mod.AccountName(own), true end
+        for id, a in pairs(Store().accounts) do
+            if a.chars and a.chars[key] then return mod.AccountName(id), id == own end
+        end
+        local id = Store().memberAccount[key]
+        if id and Store().accounts[id] then return mod.AccountName(id), id == own end
+    end,
     -- this account's name ("WoW1"), whether it was renamed, and renaming it ("" = automatic)
     AccountName = function() return mod.OwnAccountName() end,
     SetAccountName = function(text) mod.SetAccountName(text) end,
