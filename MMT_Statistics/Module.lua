@@ -352,7 +352,8 @@ end
 function mod.OwnAccount()
     local chars = {}
     for key, c in pairs(Store().chars) do
-        chars[key] = { c = c.class, g = c.gold, r = c.reals, k = c.killTotal or 0, d = c.deathTotal or 0, s = c.seen,
+        local we, ws = mod.CharWeek and mod.CharWeek(c)
+        chars[key] = { c = c.class, g = c.gold, r = c.reals, we = we, ws = ws, k = c.killTotal or 0, d = c.deathTotal or 0, s = c.seen,
             lv = mod.CompactLevels and mod.CompactLevels(c) or nil }
     end
     return {
@@ -587,7 +588,7 @@ function mod.SendSummary()
     local mail = MMT.MailCounts and MMT.MailCounts() or {}
     for key, c in pairs(a.chars) do
         local m = mail[key]
-        chars[key] = { c = c.c, g = c.g, r = c.r, s = c.s, m = m and m.n, ma = m and m.at }
+        chars[key] = { c = c.c, g = c.g, r = c.r, we = c.we, ws = c.ws, s = c.s, m = m and m.n, ma = m and m.at }
     end
     local name, custom = mod.OwnAccountName()
     local summary = { id = a.id, chars = chars, days = a.days, flow = a.flow, gb = a.guilds,
@@ -867,7 +868,8 @@ MMT.StatsDashboard = {
             local a = mod.Account(id)
             for key, c in pairs(a and a.chars or {}) do
                 if tonumber(c.g) then
-                    out[#out + 1] = { key = key, g = c.g, r = tonumber(c.r), class = c.c, own = id == own, account = mod.AccountName(id), order = i }
+                    out[#out + 1] = { key = key, g = c.g, r = tonumber(c.r), we = tonumber(c.we), ws = tonumber(c.ws), class = c.c,
+                        own = id == own, account = mod.AccountName(id), id = id, order = i }
                 end
             end
         end
@@ -876,6 +878,17 @@ MMT.StatsDashboard = {
             return a.g > b.g
         end)
         return out
+    end,
+    -- an account's gold earned / spent over the last `days` days (its whole flow, also older versions)
+    AccountFlow = function(id, days)
+        local a = mod.Account(id)
+        local f = a and a.flow
+        local list, e, sp = mod.Days(), 0, 0
+        for i = math.max(1, #list - days + 1), #list do
+            local t = f and f.days and f.days[list[i]]
+            if t then e, sp = e + (t.e or 0), sp + (t.s or 0) end
+        end
+        return e, sp
     end,
     -- class of a character of any known account (privacy names of characters outside the team)
     ClassOf = function(key)

@@ -199,6 +199,21 @@ function mod.FlowSummary(scope)
     return out
 end
 
+-- a character's gold earned / spent over the last 7 days (shared per character: the
+-- Dashboard adds them up per profile)
+function mod.CharWeek(c)
+    local list = mod.Days()
+    local first = list[#list - 6]
+    local e, s = 0, 0
+    for day, d in pairs(c.flow or {}) do
+        if day >= first then
+            for _, n in pairs(d.e or {}) do e = e + n end
+            for _, n in pairs(d.s or {}) do s = s + n end
+        end
+    end
+    return e, s
+end
+
 -- this account's today / last 7 days by category (part of what is sent to the team)
 function mod.OwnFlowRecent()
     local list = mod.Days()
