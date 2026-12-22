@@ -75,6 +75,7 @@ local function RenameUnknown(name, guid)
     c.kills[name] = (c.kills[name] or 0) + 1
     if mod.RenameKill then mod.RenameKill(mod.UNKNOWN_NPC, name) end   -- level / zone lists (Leveling.lua)
     if mod.SessionRename then mod.SessionRename(mod.UNKNOWN_NPC, name, guid) end   -- live statistics (LiveData.lua)
+    if MMT.Fire then MMT.Fire("STAT_KILL_NAMED", name, guid) end   -- the MMT next ledger
     if mod.OnEncounterKill then mod.OnEncounterKill(name) end
     if mod.Redraw then mod.Redraw() end
     return true
@@ -153,6 +154,14 @@ local function Count(name, guid, source, at)
     if mod.OnKill then mod.OnKill(counted) end   -- level / zone / instance (Leveling.lua)
     if mod.SessionKill then mod.SessionKill(counted, guid) end   -- live statistics (LiveData.lua)
     if mod.OnEncounterKill then mod.OnEncounterKill(counted) end   -- an encounter's boss (KillTypes.lua)
+    -- the MMT next ledger (core, Next/Ledger.lua): the kill and the NPC's kind
+    if MMT.Fire then
+        local k = mod.NpcKinds and mod.NpcKinds(counted) or {}
+        local cl = mod.NpcClassification and mod.NpcClassification(counted)
+        local kind = (k.dboss and "dungeon boss") or (k.big and "boss") or (k.rare and "rare") or (k.critter and "critter")
+            or ((cl == "elite" or cl == "rareelite") and "elite") or "normal"
+        MMT.Fire("STAT_KILL", counted, guid, kind)
+    end
     sources[source] = sources[source] + 1
     M:Debug("kill %s (%s): %s", counted, source, mod.NpcKindText and mod.NpcKindText(counted) or "?")
     if mod.Redraw then mod.Redraw() end
@@ -469,6 +478,7 @@ M:On("PLAYER_DEAD", function()
     local name = Plain(Killer())
     -- every death counts for the level / zone; the killer only when an NPC is known
     if mod.OnDeath then mod.OnDeath(name) end
+    if MMT.Fire then MMT.Fire("STAT_DEATH", name) end   -- the MMT next ledger: who killed you
     if not name then return end   -- fell, drowned, a player, or unknown: no killer
     local c = mod.Char()
     if not c then return end

@@ -1,0 +1,747 @@
+-- MMT next: the ledger - one detailed record of everything a character gains or
+-- loses, running in the background next to the old Statistics (which stay as
+-- they are). The MMT next statistics will be built on it.
+--
+-- Saved separately (MMTLedgerDB, per WoW account):
+--   ev    = { [date] = { packed event, ... } }  oldest first, kept 60 days
+--           (one text line per event, its fields tab-separated in FIELDS order; the
+--           character as a number into chars - small saved files, quick logins)
+--   chars = { team key, ... }
+--   daily = { [date] = { [char key] = day record } }  added up from the events, kept 180 days
+--   runs  = { run, ... }  instance visits, kept 180 days
+--   zones = { [zone key] = name }
+--   acc   = this account's id (the same as Statistics', when it is loaded)
+--
+-- An event - the same fields for every kind, the ones that don't apply stay empty:
+--   t   time (unix)              c   character (team key)     z   zone key ("z:<uiMap>", "i:<instance map>", "n:<name>")
+--   lv  character level          k   kind (below)             st  source type (below)
+--   s   source (NPC ID, quest ID, item ID, currency ID, rank, ...)
+--   n   name (NPC, quest, item, faction, currency, profession, killer, ...)
+--   a   amount (negative = lost / spent)
+--   r   rewards (quests: item links, "|"-separated)
+--   q   item quality             v   worth: vendor price per item (copper)
+--   rb  rested bonus (xp)        gb  group bonus (xp)       i   instance run id
+--   The account is the ledger's (acc); events of other accounts will carry it (later).
+-- Kinds and source types:
+--   xp     kill | quest | explore | other (the rest of what the game added)
+--   money  loot | quest | vendor | repair | flight | training | auction | mail | trade | guildbank | other
+--   rep    kill | quest | other                         cur    the game's source number, or "other"
+--   level  level                                         prof   the profession (n), s = rank reached
+--   kill   normal | elite | rare | boss | dungeon boss | critter (from Statistics)
+--   death  npc | other                                   quest  turnin | accept | abandon
+--   loot   loot | quest | create | vendor | mail | trade | auction | other
+--
+-- Day record: { [kind] = { [source type] = amount }, n = { [kind] = events },
+--               sec = seconds online, z = { [zone key] = { sec = seconds, [kind] = amount } } }
+-- Run: { id, c, map, n = name, ty = instance type, s = start, e = end (nil while inside),
+--        seg = { { s, e }, ... } (time inside), lvS, lvE, xpS, xpE, reset = true,
+--        sum = { xp, money, kills, deaths, quests, loot = value, sec } (when it ends) }
+--   The run's events carry its id (i); re-entering the same instance within 30 minutes
+--   (and no reset) continues it.
+
+local _, ns = ...
+local Next = ns.Next
+
+local EVENT_DAYS, DAILY_DAYS = 60, 180
+local REENTER = 30 * 60
+local TICK = 10
+
+local Ledger = {}
+ns.Ledger = Ledger
+
+local function Plain(v) if v == nil or ns.IsSecret(v) then return nil end return v end
+local function Safe(f, ...) if not f then return nil end return ns.Safe(f, ...) end
+-- the n-th value of f(...) (ns.Safe gives only 7)
+local function Nth(n, f, ...)
+    if type(f) ~= "function" then return nil end
+    local r = { pcall(f, ...) }
+    if not r[1] then return nil end
+    return Plain(r[n + 1])
+end
+
+local function DB()
+    MMTLedgerDB = MMTLedgerDB or {}
+    local d = MMTLedgerDB
+    d.v = d.v or 1
+    if type(d.ev) ~= "table" or d.ev[1] then d.ev = {} end
+    d.chars = d.chars or {}
+    d.daily = d.daily or {}
+    d.runs = d.runs or {}
+    d.zones = d.zones or {}
+    d.runSeq = d.runSeq or 0
+    if not d.acc then
+        local S = MMT and MMT.StatsDashboard
+        d.acc = (S and S.AccountId and S.AccountId()) or ("%08x"):format(math.random(0, 0x7fffffff))
+    end
+    return d
+end
+
+local function Me() return ns.PlayerFull() end
+local function Level() return Plain(Safe(UnitLevel, "player")) end
+local function Today(t) return date("%Y-%m-%d", t or time()) end
+
+---------------------------------------------------------------------------
+-- Zone: the instance, else the main zone of the map (Goldshire -> Elwynn Forest)
+---------------------------------------------------------------------------
+local function Zone()
+    local inInstance, kind = Safe(IsInInstance)
+    if inInstance and kind ~= "none" and GetInstanceInfo then
+        local name, mapID = Nth(1, GetInstanceInfo), Nth(8, GetInstanceInfo)
+        if mapID then
+            local key = "i:" .. mapID
+            if name then DB().zones[key] = name end
+            return key
+        end
+    end
+    local map = C_Map and C_Map.GetBestMapForUnit and Plain(Safe(C_Map.GetBestMapForUnit, "player"))
+    local zoneType = Enum and Enum.UIMapType and Enum.UIMapType.Zone or 3
+    local guard = 0
+    while map and guard < 10 do
+        local info = Safe(C_Map.GetMapInfo, map)
+        if type(info) ~= "table" then break end
+        if info.mapType == zoneType or not info.parentMapID or info.parentMapID == 0 then
+            local key = "z:" .. map
+            if Plain(info.name) then DB().zones[key] = info.name end
+            return key
+        end
+        map, guard = info.parentMapID, guard + 1
+    end
+    local name = Plain(Safe(GetRealZoneText))
+    if name and name ~= "" then
+        local key = "n:" .. name
+        DB().zones[key] = name
+        return key
+    end
+end
+
+---------------------------------------------------------------------------
+-- Adding an event (and its day record)
+---------------------------------------------------------------------------
+local run   -- the instance run going on now (below)
+local listeners = {}
+
+-- packing: one line per event
+local FIELDS = { "t", "c", "z", "lv", "k", "st", "s", "n", "a", "r", "q", "v", "rb", "gb", "i" }
+local NUMERIC = { t = true, lv = true, a = true, q = true, v = true, rb = true, gb = true, i = true }
+local charIndex
+local function CharNo(key)
+    local d = DB()
+    if not charIndex then
+        charIndex = {}
+        for i, k in ipairs(d.chars) do charIndex[k] = i end
+    end
+    if not charIndex[key] then
+        d.chars[#d.chars + 1] = key
+        charIndex[key] = #d.chars
+    end
+    return charIndex[key]
+end
+local function Pack(e)
+    local out = {}
+    for i, f in ipairs(FIELDS) do
+        local v = e[f]
+        if f == "c" then v = CharNo(v) end
+        out[i] = v == nil and "" or tostring(v):gsub("[\t\n]", " ")
+    end
+    return (table.concat(out, "\t"):gsub("\t+$", ""))
+end
+local function Unpack(line)
+    local e, i = {}, 1
+    for v in (line .. "\t"):gmatch("([^\t]*)\t") do
+        local f = FIELDS[i]
+        if not f then break end
+        if v ~= "" then
+            if f == "c" then e.c = DB().chars[tonumber(v)]
+            elseif NUMERIC[f] then e[f] = tonumber(v)
+            else e[f] = tonumber(v) or v end
+        end
+        i = i + 1
+    end
+    if e.st then e.st = tostring(e.st) end
+    if e.n then e.n = tostring(e.n) end
+    return e
+end
+-- an event changed after it was added (a later name, a quest's rewards)
+local function Save(e)
+    local list = e._day and DB().ev[e._day]
+    if list and list[e._idx] then list[e._idx] = Pack(e) end
+end
+
+local function AddDaily(e)
+    local d = DB().daily
+    local day = Today(e.t)
+    d[day] = d[day] or {}
+    local r = d[day][e.c]
+    if not r then r = { n = {}, z = {}, sec = 0 } d[day][e.c] = r end
+    r[e.k] = r[e.k] or {}
+    local st = e.st or "other"
+    r[e.k][st] = (r[e.k][st] or 0) + (e.a or 0)
+    r.n[e.k] = (r.n[e.k] or 0) + 1
+    if e.z then
+        local z = r.z[e.z] or { sec = 0 }
+        r.z[e.z] = z
+        z[e.k] = (z[e.k] or 0) + (e.a or 0)
+    end
+end
+
+-- e = { k = kind, st, s, n, a, r, q, v, rb, gb } (time, character, zone, level, run are added)
+function Ledger.Add(e)
+    local me = Me()
+    if not me or type(e) ~= "table" or not e.k then return nil end
+    e.t = e.t or time()
+    e.c = e.c or me
+    e.z = e.z or Zone()
+    e.lv = e.lv or Level()
+    if run and not run.e and e.c == me then e.i = run.id end
+    local d = DB()
+    local day = Today(e.t)
+    d.ev[day] = d.ev[day] or {}
+    local list = d.ev[day]
+    list[#list + 1] = Pack(e)
+    e._day, e._idx = day, #list
+    AddDaily(e)
+    for _, fn in ipairs(listeners) do pcall(fn, e) end
+    return e
+end
+function Ledger.Listen(fn) listeners[#listeners + 1] = fn end
+
+-- old events / days / runs go
+local function Prune()
+    local d = DB()
+    local firstEventDay = Today(time() - EVENT_DAYS * 86400)
+    for day in pairs(d.ev) do if day < firstEventDay then d.ev[day] = nil end end
+    local firstDay = Today(time() - DAILY_DAYS * 86400)
+    for day in pairs(d.daily) do if day < firstDay then d.daily[day] = nil end end
+    local runCut = time() - DAILY_DAYS * 86400
+    for j = #d.runs, 1, -1 do if (d.runs[j].e or d.runs[j].s or 0) < runCut then table.remove(d.runs, j) end end
+end
+
+---------------------------------------------------------------------------
+-- What is open: the source of money and items
+---------------------------------------------------------------------------
+local open, closedAt = {}, {}
+local LATE = 3
+local hint, hintAt
+local function Recent(ctx) return open[ctx] or (closedAt[ctx] and GetTime() - closedAt[ctx] < LATE) end
+local function Hint(what) hint, hintAt = what, GetTime() end
+local function Track(ctx, showEvent, hideEvent)
+    ns.On(showEvent, function() open[ctx] = true end)
+    ns.On(hideEvent, function() open[ctx] = nil closedAt[ctx] = GetTime() end)
+end
+Track("vendor", "MERCHANT_SHOW", "MERCHANT_CLOSED")
+Track("flight", "TAXIMAP_OPENED", "TAXIMAP_CLOSED")
+Track("mail", "MAIL_SHOW", "MAIL_CLOSED")
+Track("auction", "AUCTION_HOUSE_SHOW", "AUCTION_HOUSE_CLOSED")
+Track("trade", "TRADE_SHOW", "TRADE_CLOSED")
+Track("training", "TRAINER_SHOW", "TRAINER_CLOSED")
+Track("guildbank", "GUILDBANKFRAME_OPENED", "GUILDBANKFRAME_CLOSED")
+Track("loot", "LOOT_OPENED", "LOOT_CLOSED")
+Track("quest", "QUEST_COMPLETE", "QUEST_FINISHED")
+local INTERACTION = {}
+if Enum and Enum.PlayerInteractionType then
+    local E = Enum.PlayerInteractionType
+    for name, ctx in pairs({ Merchant = "vendor", TaxiNode = "flight", MailInfo = "mail", Auctioneer = "auction",
+        TradePartner = "trade", Trainer = "training", GuildBanker = "guildbank" }) do
+        if E[name] then INTERACTION[E[name]] = ctx end
+    end
+end
+ns.On("PLAYER_INTERACTION_MANAGER_FRAME_SHOW", function(kind) local ctx = INTERACTION[kind] if ctx then open[ctx] = true end end)
+ns.On("PLAYER_INTERACTION_MANAGER_FRAME_HIDE", function(kind)
+    local ctx = INTERACTION[kind]
+    if ctx then open[ctx] = nil closedAt[ctx] = GetTime() end
+end)
+if RepairAllItems then hooksecurefunc("RepairAllItems", function() Hint("repair") end) end
+
+local function MoneySource(delta)
+    local earned = delta > 0
+    if hint and GetTime() - hintAt < LATE then
+        local h = hint
+        if (h == "loot" or h == "quest") and earned then hint = nil return h end
+        if h == "repair" and not earned then hint = nil return h end
+    end
+    for _, ctx in ipairs({ "trade", "auction", "guildbank", "mail", "vendor" }) do
+        if Recent(ctx) then return ctx end
+    end
+    if Recent("flight") and not earned then return "flight" end
+    if Recent("training") and not earned then return "training" end
+    if Recent("loot") and earned then return "loot" end
+    if Recent("quest") and earned then return "quest" end
+    return "other"
+end
+
+-- the loot window's source: a dead NPC (target / mouseover), else an object (gathering, chest)
+local lootFrom
+ns.On("LOOT_OPENED", function()
+    lootFrom = nil
+    for _, unit in ipairs({ "target", "mouseover" }) do
+        if Plain(Safe(UnitIsDead, unit)) and not Plain(Safe(UnitIsPlayer, unit)) then
+            local guid = Plain(Safe(UnitGUID, unit))
+            lootFrom = { n = Plain(Safe(UnitName, unit)), s = guid and tonumber(guid:match("^%a+%-%d+%-%d+%-%d+%-%d+%-(%d+)%-")) }
+            return
+        end
+    end
+end)
+
+---------------------------------------------------------------------------
+-- Money
+---------------------------------------------------------------------------
+local lastMoney
+local function Money()
+    local m = Plain(Safe(GetMoney))
+    return tonumber(m)
+end
+ns.On("PLAYER_MONEY", function()
+    local m = Money()
+    if not m then return end
+    if lastMoney and m ~= lastMoney then
+        local delta = m - lastMoney
+        local st = MoneySource(delta)
+        Ledger.Add({ k = "money", st = st, a = delta,
+            n = st == "loot" and lootFrom and lootFrom.n or nil, s = st == "loot" and lootFrom and lootFrom.s or nil })
+    end
+    lastMoney = m
+end)
+
+---------------------------------------------------------------------------
+-- Experience: the messages tell kills, quests and exploring; what the game added
+-- beyond them in the same moment is "other" (so the day adds up)
+---------------------------------------------------------------------------
+local lastXP, lastMax, lastLevel
+local observed, explained = 0, 0
+local reconcile
+local function ReadXP()
+    return tonumber(Plain(Safe(UnitXP, "player"))), tonumber(Plain(Safe(UnitXPMax, "player"))), Level()
+end
+local Reconcile
+local function Later()
+    if reconcile then reconcile:Cancel() end
+    reconcile = C_Timer.NewTimer(2, Reconcile)
+end
+local function Explain(amount) explained = explained + (amount or 0) Later() end
+function Reconcile()
+    reconcile = nil
+    local rest = observed - explained
+    if rest > 0 then Ledger.Add({ k = "xp", st = "other", a = rest }) end
+    observed, explained = 0, 0
+end
+ns.On("PLAYER_XP_UPDATE", function(unit)
+    if unit and unit ~= "player" then return end
+    local xp, max, lv = ReadXP()
+    if not (xp and max and lv) then return end
+    if lastXP and lastLevel then
+        local gained
+        if lv == lastLevel then gained = xp - lastXP
+        elseif lv > lastLevel and lastMax then gained = (lastMax - lastXP) + xp end
+        if gained and gained > 0 then
+            observed = observed + gained
+            Later()
+        end
+    end
+    lastXP, lastMax, lastLevel = xp, max, lv
+end)
+
+-- "Kobold dies, you gain 120 experience. (+60 exp Rested bonus, +12 group bonus)"
+local xpPat
+local function XPPattern()
+    if xpPat == nil then
+        local fmt = COMBATLOG_XPGAIN_FIRSTPERSON
+        xpPat = type(fmt) == "string" and ("^" .. fmt:gsub("[%^%$%(%)%.%[%]%*%+%-%?]", "%%%0")
+            :gsub("%%%d?%$?s", "(.-)"):gsub("%%%d?%$?d", "(%%d+)")) or "^(.-) dies, you gain (%d+) experience"
+        xpPat = xpPat:gsub("%%%.$", "")   -- the bonus part may follow the full stop
+    end
+    return xpPat
+end
+local lastKill   -- { n, s, t }: the latest kill (reputation / experience go with it)
+ns.On("CHAT_MSG_COMBAT_XP_GAIN", function(text)
+    text = Plain(text)
+    if type(text) ~= "string" then return end
+    local name, xp = text:match(XPPattern())
+    xp = tonumber(xp)
+    if not (name and xp) then
+        xp = tonumber(text:match("(%d+)"))   -- "You gain 120 experience." (unnamed)
+        if not xp then return end
+    end
+    local rb = tonumber(text:match("%+(%d+) exp [Rr]ested")) or tonumber(text:match("%+(%d+)[^,%)]*[Rr]ested"))
+    local gb = tonumber(text:match("%+(%d+) [Gg]roup")) or tonumber(text:match("%+(%d+)[^,%)]*[Gg]roup"))
+    local s = lastKill and name and lastKill.n == name and GetTime() - lastKill.t < 3 and lastKill.s or nil
+    Explain(xp)
+    Ledger.Add({ k = "xp", st = name and "kill" or "other", n = name, s = s, a = xp, rb = rb, gb = gb })
+end)
+
+-- exploring: "Discovered Goldshire: 120 experience gained"
+local explorePat
+ns.On("CHAT_MSG_SYSTEM", function(text)
+    text = Plain(text)
+    if type(text) ~= "string" then return end
+    if explorePat == nil then
+        local fmt = ERR_ZONE_EXPLORED_XP
+        explorePat = type(fmt) == "string" and ("^" .. fmt:gsub("[%^%$%(%)%.%[%]%*%+%-%?]", "%%%0")
+            :gsub("%%%d?%$?s", "(.-)"):gsub("%%%d?%$?d", "(%%d+)")) or false
+    end
+    if explorePat then
+        local place, xp = text:match(explorePat)
+        xp = tonumber(xp)
+        if xp and xp > 0 then
+            Explain(xp)
+            Ledger.Add({ k = "xp", st = "explore", n = place, a = xp })
+            return
+        end
+    end
+    -- "Blackrock Depths has been reset.": its runs can't be continued
+    local reset = INSTANCE_RESET_SUCCESS and text:match("^" .. INSTANCE_RESET_SUCCESS:gsub("[%^%$%(%)%.%[%]%*%+%-%?]", "%%%0"):gsub("%%%d?%$?s", "(.-)") .. "$")
+    if reset then
+        for _, r in ipairs(DB().runs) do if r.n == reset then r.reset = true end end
+    end
+end)
+
+---------------------------------------------------------------------------
+-- Level, professions, quests
+---------------------------------------------------------------------------
+ns.On("PLAYER_LEVEL_UP", function(level)
+    level = tonumber(Plain(level))
+    if level then Ledger.Add({ k = "level", st = "level", n = "Level " .. level, s = level, a = 1, lv = level }) end
+end)
+
+-- "Your skill in Mining has increased to 248."
+local skillPat
+ns.On("CHAT_MSG_SKILL", function(text)
+    text = Plain(text)
+    if type(text) ~= "string" then return end
+    if skillPat == nil then
+        local fmt = ERR_SKILL_UP_SI
+        skillPat = type(fmt) == "string" and ("^" .. fmt:gsub("[%^%$%(%)%.%[%]%*%+%-%?]", "%%%0")
+            :gsub("%%%d?%$?s", "(.-)"):gsub("%%%d?%$?d", "(%%d+)")) or false
+    end
+    if not skillPat then return end
+    local prof, rank = text:match(skillPat)
+    rank = tonumber(rank)
+    if prof and rank then
+        local d = DB()
+        d.ranks = d.ranks or {}
+        local key = Me() .. "|" .. prof
+        local before = d.ranks[key]
+        d.ranks[key] = rank
+        Ledger.Add({ k = "prof", st = prof, n = prof, s = rank, a = before and math.max(1, rank - before) or 1 })
+    end
+end)
+
+local lastQuest   -- { e = the quest event, t }: rewards and reputation that follow belong to it
+local function QuestTitle(id)
+    local t = C_QuestLog and C_QuestLog.GetTitleForQuestID and Plain(Safe(C_QuestLog.GetTitleForQuestID, id))
+    return t
+end
+ns.On("QUEST_TURNED_IN", function(questID, xp, money)
+    questID, xp, money = tonumber(Plain(questID)), tonumber(Plain(xp)), tonumber(Plain(money))
+    if not questID then return end
+    Hint("quest")
+    local e = Ledger.Add({ k = "quest", st = "turnin", s = questID, n = QuestTitle(questID), a = 1 })
+    lastQuest = { e = e, t = GetTime() }
+    if xp and xp > 0 then
+        Explain(xp)
+        Ledger.Add({ k = "xp", st = "quest", s = questID, n = e and e.n, a = xp })
+    end
+end)
+ns.On("QUEST_ACCEPTED", function(a, b)
+    local questID = tonumber(Plain(b)) or tonumber(Plain(a))   -- (logIndex, questID) on older clients
+    if questID then Ledger.Add({ k = "quest", st = "accept", s = questID, n = QuestTitle(questID), a = 0 }) end
+end)
+-- abandoned: removed from the log without being turned in
+local turnedIn = {}
+ns.On("QUEST_TURNED_IN", function(questID) questID = tonumber(Plain(questID)) if questID then turnedIn[questID] = GetTime() end end)
+ns.On("QUEST_REMOVED", function(questID)
+    questID = tonumber(Plain(questID))
+    if not questID then return end
+    C_Timer.After(1, function()
+        if turnedIn[questID] and GetTime() - turnedIn[questID] < 5 then return end
+        local done = C_QuestLog and C_QuestLog.IsQuestFlaggedCompleted and Plain(Safe(C_QuestLog.IsQuestFlaggedCompleted, questID))
+        if not done then Ledger.Add({ k = "quest", st = "abandon", s = questID, n = QuestTitle(questID), a = 0 }) end
+    end)
+end)
+
+---------------------------------------------------------------------------
+-- Reputation and currencies
+---------------------------------------------------------------------------
+local repPats
+ns.On("CHAT_MSG_COMBAT_FACTION_CHANGE", function(text)
+    text = Plain(text)
+    if type(text) ~= "string" then return end
+    if not repPats then
+        repPats = {}
+        for _, g in ipairs({ { "FACTION_STANDING_INCREASED", 1 }, { "FACTION_STANDING_DECREASED", -1 },
+            { "FACTION_STANDING_INCREASED_GENERIC", 1 }, { "FACTION_STANDING_DECREASED_GENERIC", -1 } }) do
+            local fmt = _G[g[1]]
+            if type(fmt) == "string" then
+                repPats[#repPats + 1] = { "^" .. fmt:gsub("[%^%$%(%)%.%[%]%*%+%-%?]", "%%%0")
+                    :gsub("%%%d?%$?s", "(.-)"):gsub("%%%d?%$?d", "(%%d+)") .. "$", g[2] }
+            end
+        end
+    end
+    for _, p in ipairs(repPats) do
+        local faction, amount = text:match(p[1])
+        if faction then
+            amount = (tonumber(amount) or 0) * p[2]
+            local now = GetTime()
+            local st, src = "other", nil
+            if lastQuest and now - lastQuest.t < 3 then st, src = "quest", lastQuest.e and lastQuest.e.s
+            elseif lastKill and now - lastKill.t < 3 then st, src = "kill", lastKill.s end
+            Ledger.Add({ k = "rep", st = st, s = src, n = faction, a = amount })
+            return
+        end
+    end
+end)
+
+ns.On("CURRENCY_DISPLAY_UPDATE", function(id, quantity, change, gainSource)
+    id, change = tonumber(Plain(id)), tonumber(Plain(change))
+    if not (id and change and change ~= 0) then return end
+    local info = C_CurrencyInfo and C_CurrencyInfo.GetCurrencyInfo and Safe(C_CurrencyInfo.GetCurrencyInfo, id)
+    local name = type(info) == "table" and Plain(info.name) or nil
+    gainSource = Plain(gainSource)
+    Ledger.Add({ k = "cur", st = gainSource and tostring(gainSource) or "other", s = id, n = name, a = change,
+        q = type(info) == "table" and Plain(info.quality) or nil })
+end)
+
+---------------------------------------------------------------------------
+-- Items: "You receive loot: [Linen Cloth]x2." / "You receive item: ..." / "You create: ..."
+---------------------------------------------------------------------------
+local lootPats
+local function LootPatterns()
+    if lootPats then return lootPats end
+    lootPats = {}
+    for _, g in ipairs({ { "LOOT_ITEM_SELF_MULTIPLE", "loot" }, { "LOOT_ITEM_SELF", "loot" },
+        { "LOOT_ITEM_PUSHED_SELF_MULTIPLE", "pushed" }, { "LOOT_ITEM_PUSHED_SELF", "pushed" },
+        { "LOOT_ITEM_CREATED_SELF_MULTIPLE", "create" }, { "LOOT_ITEM_CREATED_SELF", "create" } }) do
+        local fmt = _G[g[1]]
+        if type(fmt) == "string" then
+            lootPats[#lootPats + 1] = { "^" .. fmt:gsub("[%^%$%(%)%.%[%]%*%+%-%?]", "%%%0")
+                :gsub("%%%d?%$?s", "(.+)"):gsub("%%%d?%$?d", "(%%d+)") .. "$", g[2] }
+        end
+    end
+    return lootPats
+end
+ns.On("CHAT_MSG_LOOT", function(text)
+    text = Plain(text)
+    if type(text) ~= "string" then return end
+    for _, p in ipairs(LootPatterns()) do
+        local link, count = text:match(p[1])
+        if link then
+            count = tonumber(count) or 1
+            local id = tonumber(link:match("item:(%d+)"))
+            local name = link:match("%[(.-)%]")
+            local quality, value
+            if id and C_Item and C_Item.GetItemQualityByID then quality = Plain(Safe(C_Item.GetItemQualityByID, id)) end
+            value = Nth(11, GetItemInfo, link)
+            local st = p[2]
+            local now = GetTime()
+            local fromQuest = lastQuest and now - lastQuest.t < 3
+            if st == "pushed" or st == "loot" then
+                if fromQuest then st = "quest"
+                elseif st == "loot" or Recent("loot") then st = "loot"
+                elseif Recent("vendor") then st = "vendor"
+                elseif Recent("mail") then st = "mail"
+                elseif Recent("trade") then st = "trade"
+                elseif Recent("auction") then st = "auction"
+                else st = "other" end
+            end
+            Ledger.Add({ k = "loot", st = st, s = id, n = name, a = count, q = quality, v = tonumber(Plain(value)),
+                r = st == "loot" and lootFrom and lootFrom.n or nil })
+            -- a quest's reward: noted on the quest too
+            if st == "quest" and lastQuest.e then
+                lastQuest.e.r = lastQuest.e.r and (lastQuest.e.r .. "|" .. link) or link
+                Save(lastQuest.e)
+            end
+            return
+        end
+    end
+end)
+
+---------------------------------------------------------------------------
+-- Kills and deaths (counted by Statistics: it knows how, despite the hidden names)
+---------------------------------------------------------------------------
+local function NpcID(guid)
+    guid = Plain(guid)
+    return type(guid) == "string" and tonumber(guid:match("^%a+%-%d+%-%d+%-%d+%-%d+%-(%d+)%-")) or nil
+end
+local recentKills = {}
+ns.Listen("STAT_KILL", function(name, guid, kind)
+    local e = Ledger.Add({ k = "kill", st = kind or "normal", n = name, s = NpcID(guid), a = 1 })
+    lastKill = { n = name, s = e and e.s, t = GetTime(), e = e }
+    if e then
+        recentKills[#recentKills + 1] = e
+        if #recentKills > 20 then table.remove(recentKills, 1) end
+    end
+end)
+-- an unknown kill got its name: the latest unknown kill of the last seconds
+ns.Listen("STAT_KILL_NAMED", function(name, guid)
+    local now = time()
+    for i = #recentKills, 1, -1 do
+        local e = recentKills[i]
+        if now - e.t > 15 then break end
+        if e.n == nil or e.n == "(unknown NPC)" then
+            e.n, e.s = name, e.s or NpcID(guid)
+            Save(e)
+            return
+        end
+    end
+end)
+local killer
+ns.Listen("STAT_DEATH", function(name) killer = Plain(name) end)
+ns.On("PLAYER_DEAD", function()
+    killer = nil
+    C_Timer.After(0.3, function()
+        Ledger.Add({ k = "death", st = killer and "npc" or "other", n = killer, a = 1 })
+    end)
+end)
+
+---------------------------------------------------------------------------
+-- Instance runs
+---------------------------------------------------------------------------
+local function CloseRun()
+    if not run or run.e then return end
+    local now = time()
+    local seg = run.seg[#run.seg]
+    if seg and not seg[2] then seg[2] = now end
+    run.e = now
+    local xp, max, lv = ReadXP()
+    run.lvE, run.xpE = lv, xp
+    -- what happened in it, from its events
+    local sum = { xp = 0, money = 0, kills = 0, deaths = 0, quests = 0, loot = 0, sec = 0 }
+    for _, s in ipairs(run.seg) do sum.sec = sum.sec + math.max(0, (s[2] or now) - s[1]) end
+    for _, e in ipairs(Ledger.Events(function(e) return e.i == run.id end, run.s - 5)) do
+        do
+            if e.k == "xp" then sum.xp = sum.xp + (e.a or 0)
+            elseif e.k == "money" then sum.money = sum.money + (e.a or 0)
+            elseif e.k == "kill" then sum.kills = sum.kills + 1
+            elseif e.k == "death" then sum.deaths = sum.deaths + 1
+            elseif e.k == "quest" and e.st == "turnin" then sum.quests = sum.quests + 1
+            elseif e.k == "loot" then sum.loot = sum.loot + (e.v or 0) * (e.a or 1) end
+        end
+    end
+    run.sum = sum
+    run = nil
+end
+
+local function CheckRun()
+    local me = Me()
+    if not me then return end
+    local inInstance, kind = Safe(IsInInstance)
+    if not (inInstance and (kind == "party" or kind == "raid")) then CloseRun() return end
+    local name, mapID = Nth(1, GetInstanceInfo), tonumber(Nth(8, GetInstanceInfo))
+    if not mapID then return end
+    if run and run.map == mapID and run.c == me then return end
+    CloseRun()
+    local now = time()
+    -- the same instance again soon after leaving it (and no reset): its run continues
+    local runs = DB().runs
+    for i = #runs, math.max(1, #runs - 10), -1 do
+        local r = runs[i]
+        if r.c == me and r.map == mapID and r.e and now - r.e < REENTER and not r.reset then
+            r.e, r.sum = nil, nil
+            r.seg[#r.seg + 1] = { now }
+            run = r
+            return
+        end
+    end
+    local d = DB()
+    d.runSeq = d.runSeq + 1
+    local xp, _, lv = ReadXP()
+    run = { id = d.runSeq, c = me, map = mapID, n = name, ty = kind, s = now, seg = { { now } }, lvS = lv, xpS = xp }
+    runs[#runs + 1] = run
+end
+ns.On("PLAYER_ENTERING_WORLD", function() C_Timer.After(1, CheckRun) end)
+ns.On("ZONE_CHANGED_NEW_AREA", function() C_Timer.After(1, CheckRun) end)
+
+---------------------------------------------------------------------------
+-- Time online per day and zone (for "per hour")
+---------------------------------------------------------------------------
+local lastTick
+C_Timer.NewTicker(TICK, function()
+    local me = Me()
+    if not (ns.ready and me) then return end
+    local now = time()
+    local step = lastTick and math.min(now - lastTick, 3 * TICK) or 0
+    lastTick = now
+    if step <= 0 then return end
+    local d = DB().daily
+    local day = Today(now)
+    d[day] = d[day] or {}
+    local r = d[day][me]
+    if not r then r = { n = {}, z = {}, sec = 0 } d[day][me] = r end
+    r.sec = (r.sec or 0) + step
+    local z = Zone()
+    if z then
+        r.z[z] = r.z[z] or { sec = 0 }
+        r.z[z].sec = (r.z[z].sec or 0) + step
+    end
+end)
+
+ns.On("PLAYER_LOGIN", function()
+    DB()
+    C_Timer.After(5, function()
+        Prune()
+        lastMoney = Money()
+        -- the same account id as Statistics (it may have made its own first)
+        local S = MMT and MMT.StatsDashboard
+        local id = S and S.AccountId and S.AccountId()
+        if id then DB().acc = id end
+        lastXP, lastMax, lastLevel = ReadXP()
+    end)
+end)
+ns.On("PLAYER_LOGOUT", function() CloseRun() end)
+
+---------------------------------------------------------------------------
+-- Reading (for the MMT next statistics)
+---------------------------------------------------------------------------
+-- events (oldest first) that `match(e)` accepts, since `since` (unix time); the
+-- account is filled in for this account's events
+function Ledger.Events(match, since)
+    local d = DB()
+    local days = {}
+    local first = since and Today(since)
+    for day in pairs(d.ev) do if not first or day >= first then days[#days + 1] = day end end
+    table.sort(days)
+    local out = {}
+    for _, day in ipairs(days) do
+        for idx, line in ipairs(d.ev[day]) do
+            local e = Unpack(line)
+            if (not since or (e.t or 0) >= since) and (not match or match(e)) then
+                e.acct, e._day, e._idx = d.acc, day, idx
+                out[#out + 1] = e
+            end
+        end
+    end
+    return out
+end
+function Ledger.Daily() return DB().daily end
+function Ledger.Runs() return DB().runs end
+function Ledger.ZoneName(key) return key and DB().zones[key] or nil end
+function Ledger.Account() return DB().acc end
+
+-- /mmt debug dump
+function ns.LedgerReport(add)
+    local d = DB()
+    local kinds, total, bytes = {}, 0, 0
+    for _, list in pairs(d.ev) do
+        total = total + #list
+        for _, line in ipairs(list) do bytes = bytes + #line end
+    end
+    local recent = Ledger.Events(nil, time() - 86400)
+    for _, e in ipairs(recent) do kinds[e.k] = (kinds[e.k] or 0) + 1 end
+    local parts = {}
+    for k, n in pairs(kinds) do parts[#parts + 1] = k .. "=" .. n end
+    table.sort(parts)
+    local days = 0
+    for _ in pairs(d.daily) do days = days + 1 end
+    add(("-- Ledger (mmtnext)  events=%d (%d KB)  last 24 h: %s  days=%d  runs=%d%s  account=%s"):format(total, math.floor(bytes / 1024),
+        #parts > 0 and table.concat(parts, " ") or "none", days, #d.runs, run and (" (in run " .. run.id .. ")") or "", tostring(d.acc)))
+    for i = math.max(1, #recent - 11), #recent do
+        local e = recent[i]
+        add(("  %s %s %s/%s %s n=%s s=%s a=%s%s%s z=%s lv=%s%s"):format(date("%H:%M:%S", e.t), ns.Repr(e.c), e.k, tostring(e.st),
+            "", ns.Repr(e.n), tostring(e.s), tostring(e.a), e.q and (" q=" .. e.q) or "", e.v and (" v=" .. e.v) or "",
+            tostring(e.z), tostring(e.lv), e.i and (" run=" .. e.i) or ""))
+    end
+    local r = d.runs[#d.runs]
+    if r then
+        add(("  last run %d: %s %s %s-%s lv %s-%s%s"):format(r.id, ns.Repr(r.c), tostring(r.n), date("%H:%M", r.s), r.e and date("%H:%M", r.e) or "now",
+            tostring(r.lvS), tostring(r.lvE), r.sum and (" xp=%d money=%d kills=%d quests=%d loot=%d sec=%d"):format(r.sum.xp, r.sum.money, r.sum.kills, r.sum.quests, r.sum.loot, r.sum.sec) or ""))
+    end
+end

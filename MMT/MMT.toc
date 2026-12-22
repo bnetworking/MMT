@@ -1,11 +1,11 @@
 ## Interface: 16001
 ## Title: MMT - Manage My Team
 ## Notes: Multiboxing assistant: team, roles, team Info window with rested XP, layer and phasing, trade rules and vendor/invite automations. Modules (MMT_*) add more. Type /mmt for settings.
-## Version: 1.4.37
+## Version: 1.4.38
 ## Author: bnetworking
 ## X-Repository: https://github.com/bnetworking/MMT
 ## X-License: GPL-3.0
-## SavedVariables: MMTDB
+## SavedVariables: MMTDB, MMTLedgerDB
 ## IconTexture: Interface\AddOns\MMT\Media\Icon
 
 Core.lua
@@ -52,5 +52,6 @@ Search.lua
 Help.lua
 Next\Window.lua
 Next\Dashboard.lua
+Next\Ledger.lua
 Minimap.lua
 QuickSetup.lua
