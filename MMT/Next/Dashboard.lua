@@ -200,13 +200,24 @@ local function Table(parent, width, columns, maxRows, sortable)
         end)
         row.hit:SetScript("OnLeave", function() GameTooltip:Hide() end)
         row.hit:Hide()
+        -- an action at the row's end (e.g. delete), when the row has one
+        row.act = UI.TextButton(row, "x", function() if row.action then row.action() end end, 20)
+        row.act:SetPoint("RIGHT", -4, 0)
+        row.act:HookScript("OnEnter", function(self)
+            if not row.actionTip then return end
+            GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+            GameTooltip:SetText(row.actionTip, 1, 1, 1)
+            GameTooltip:Show()
+        end)
+        row.act:HookScript("OnLeave", function() GameTooltip:Hide() end)
+        row.act:Hide()
         for c, col in ipairs(columns) do
             local l = UI.Label(row, "")
             -- the privacy filter leaves these alone: they hold privacy names already, or a name
             -- revealed on purpose (it would put the privacy name back, or "(team member)")
             l.mmtShowsReal = true
             l:SetPoint("LEFT", col[2] + 9, 0)
-            local nextX = columns[c + 1] and columns[c + 1][2] or width
+            local nextX = columns[c + 1] and columns[c + 1][2] or (width - 24)   -- room for the row action
             l:SetWidth(nextX - col[2] - 14)
             l:SetJustifyH("LEFT")
             l:SetWordWrap(false)
@@ -247,6 +258,8 @@ local function Table(parent, width, columns, maxRows, sortable)
             row:SetShown(e ~= nil)
             row.key = e and e.reveal
             row.hit:SetShown(row.key ~= nil and r <= maxRows)
+            row.action, row.actionTip = e and e.action, e and e.actionTip
+            row.act:SetShown(row.action ~= nil)
             if e then
                 local rc = e.revealCol or 1
                 for c, cell in ipairs(row.cells) do
@@ -532,6 +545,18 @@ Def({ key = "gold", label = "Total gold", needs = "Statistics",
                         #profiles > 0 and table.concat(profiles, ", ") or "|cff888888-|r",
                         sort = { slot and (profileIndex * 1000 + slot) or 99999, ns.ShownName(e.key), e.g, e.account, profiles[1] },
                         reveal = e.key, revealCol = 2 }
+                    -- characters that no longer exist can be deleted (not ones in a profile, not you)
+                    if S.DeleteChar and not S.CannotDelete(e.key) then
+                        local key, shown = e.key, ns.ShownName(e.key)
+                        row.actionTip = "Delete this character from MMT's statistics"
+                        row.action = function()
+                            UI.Confirm(("Delete %s (%s) from MMT's statistics?\n\nFor a character that no longer exists: its gold, craft cooldowns and mail count go on every client of the team. If it logs in again, it comes back."):format(shown, e.account),
+                                "Delete", function()
+                                    local ok, why = S.DeleteChar(key)
+                                    if not ok then ns.Print("%s", why or "Could not delete it.") end
+                                end, "Cancel")
+                        end
+                    end
                     -- default order: the active profile's team in slot order, then each other profile's
                     -- team (by name) in slot order, then characters in no profile by account and gold
                     row.order = slot and (profileIndex * 1000 + slot) or (100000 + i)

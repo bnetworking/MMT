@@ -231,7 +231,9 @@ function mod.MergeCraftCD(cc)
     if type(cc) ~= "table" then return end
     local s, any = Store().craftcd, false
     for key, e in pairs(cc) do
-        if type(key) == "string" and type(e) == "table" and type(e.cd) == "table" and tonumber(e.t) then
+        local deleted = mod.Store().deletedChars and mod.Store().deletedChars[key]
+        if deleted and tonumber(e.t) and e.t > deleted then deleted = nil end   -- read after the deletion: it exists
+        if not deleted and type(key) == "string" and type(e) == "table" and type(e.cd) == "table" and tonumber(e.t) then
             if not s[key] or (s[key].t or 0) < e.t then s[key] = { t = e.t, cd = e.cd }; any = true end
         end
     end

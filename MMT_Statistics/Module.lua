@@ -142,6 +142,81 @@ function mod.CleanChars()
     return n
 end
 
+---------------------------------------------------------------------------
+-- Deleting a character that no longer exists (Dashboard). Its statistics go on
+-- every client: the deletion is sent to the team (SCX) and goes along with the
+-- account summaries (del), so the account it is on drops it too, also when that
+-- account was offline. Characters that log in again come back: a summary
+-- that saw them after the deletion revives them.
+-- Store().deletedChars[key] = time of the deletion (kept 60 days)
+---------------------------------------------------------------------------
+local DELETE_KEEP = 60 * 86400
+local function Deleted()
+    local s = Store()
+    s.deletedChars = s.deletedChars or {}
+    local old = time() - DELETE_KEEP
+    for k, t in pairs(s.deletedChars) do if t < old then s.deletedChars[k] = nil end end
+    return s.deletedChars
+end
+-- remove everything this client keeps of a character (statistics, craft cooldowns, mail count)
+local function Drop(key)
+    local s = Store()
+    if key ~= MMT.PlayerFull() then s.chars[key] = nil end
+    for _, a in pairs(s.accounts) do if a.chars then a.chars[key] = nil end end
+    if s.craftcd then s.craftcd[key] = nil end
+    s.memberAccount[key] = nil
+    if MMTDB and MMTDB.mailCount then MMTDB.mailCount[key] = nil end
+end
+local function Changed()
+    if mod.Redraw then mod.Redraw() end
+    if MMT.Fire then MMT.Fire("DASHBOARD_CHANGED") end
+end
+-- why a character can't be deleted, or nil
+function mod.CannotDelete(key)
+    if MMT.IsSelf(key) then return "This is the character you are playing." end
+    if MMT.ProfilesOf and #MMT.ProfilesOf(key) > 0 then return "It is in a profile: remove it from the team first." end
+end
+function mod.DeleteChar(key)
+    local why = mod.CannotDelete(key)
+    if why then return false, why end
+    local at = time()
+    Deleted()[key] = at
+    Drop(key)
+    MMT.SendToTeam(("SCX:%d:%s"):format(at, key), true, "NORMAL")
+    if mod.SendSoon then mod.SendSoon() end
+    Changed()
+    M:Debug("character %s deleted", MMT.Repr(key))
+    return true
+end
+-- deletions from the team: { [key] = time }
+function mod.ApplyDeletions(list)
+    if type(list) ~= "table" then return end
+    local d, any = Deleted(), false
+    for key, at in pairs(list) do
+        at = tonumber(at)
+        if type(key) == "string" and at and key ~= MMT.PlayerFull() and (d[key] or 0) < at then
+            local c = Store().chars[key]
+            if not (c and (c.seen or 0) > at) then   -- seen here after the deletion: it exists
+                d[key] = at
+                Drop(key)
+                any = true
+            end
+        end
+    end
+    if any then Changed() end
+end
+-- a summary's characters: drop the deleted ones, unless seen after the deletion (then revived)
+local function FilterDeleted(chars)
+    local d = Deleted()
+    for key, c in pairs(chars) do
+        local at = d[key]
+        if at then
+            if (tonumber(c.s) or 0) > at then d[key] = nil else chars[key] = nil end
+        end
+    end
+    return chars
+end
+
 local function Prune(days, first)
     for d in pairs(days) do if d < first then days[d] = nil end end
 end
@@ -160,6 +235,7 @@ function mod.RecordGold()
     c.class = class or c.class
     c.gold = money
     c.seen = time()
+    if Store().deletedChars then Store().deletedChars[key] = nil end
     c.days[mod.Today()] = money
     Prune(c.days, mod.Days()[1])
 end
@@ -503,7 +579,8 @@ function mod.SendSummary()
     end
     local name, custom = mod.OwnAccountName()
     local summary = { id = a.id, chars = chars, days = a.days, flow = a.flow, gb = a.guilds,
-        cc = mod.OwnCraftCD and mod.OwnCraftCD() or nil, nm = name, nmc = custom or nil }
+        cc = mod.OwnCraftCD and mod.OwnCraftCD() or nil, nm = name, nmc = custom or nil,
+        del = next(Deleted()) and Deleted() or nil }
     MMT.SendLong("STA:" .. MMT.Pack(MMT.Serialize(summary)))
 end
 
@@ -587,6 +664,8 @@ end)
 M:Listen("TEAM_MESSAGE", function(key, sender, text)
     if not M.db.share then return end
     if text == "STQ" then mod.SendSoon(true) return end
+    local delAt, delKey = text:match("^SCX:(%d+):(.+)$")
+    if delAt then mod.ApplyDeletions({ [delKey] = tonumber(delAt) }) return end
     local body = text:match("^STA:(.*)$")
     if not body then return end
     local plain = MMT.Unpack(body)
@@ -613,10 +692,11 @@ M:Listen("TEAM_MESSAGE", function(key, sender, text)
         end
         return
     end
+    mod.ApplyDeletions(t.del)
     s.memberAccount[key] = t.id
     s.accounts[t.id] = {
         id = t.id, owner = key, at = time(),
-        chars = type(t.chars) == "table" and t.chars or {},
+        chars = type(t.chars) == "table" and FilterDeleted(t.chars) or {},
         days = type(t.days) == "table" and t.days or {},
         kills = type(t.kills) == "table" and t.kills or {},
         deaths = type(t.deaths) == "table" and t.deaths or {},
@@ -783,6 +863,9 @@ MMT.StatsDashboard = {
             if c and type(c.c) == "string" and c.c ~= "" then return c.c end
         end
     end,
+    -- delete a character that no longer exists (true, or false and why); why it can't be (nil = it can)
+    DeleteChar = function(key) return mod.DeleteChar(key) end,
+    CannotDelete = function(key) return mod.CannotDelete(key) end,
     -- the account a character is on: name ("WoW2") and whether it is this one; nil = unknown
     AccountOfChar = function(key)
         local own = mod.AccountId()
