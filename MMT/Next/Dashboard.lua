@@ -956,18 +956,85 @@ Def({ key = "crafts", label = "Craft cooldowns ready", needs = "Statistics",
             { "Alert when ready", function() return S.Get("craftCDAlert") end, function(v) S.Set("craftCDAlert", v) end,
               "A chat line and a raid warning once a cooldown is ready (by the FTL leader's client for the team)." },
         })
-        local tbl = Table(p, Next.PAGE_W, { { "Character", 0 }, { "Account", 200 }, { "Cooldown type", 340 }, { "Remaining", 490 }, { "Available", 620 } }, 12)
+        local tbl = Table(p, Next.PAGE_W, { { "Character", 0 }, { "Account", 170 }, { "Cooldown type", 290 }, { "Made", 410 }, { "Remaining", 560 }, { "Available", 650 } }, 7, true, true)
         tbl:SetPoint("TOPLEFT", 0, p.top)
+
+        -- history: every use, filtered by account, cooldown type or what was made
+        local head = UI.Label(p, "History", "GameFontNormal")
+        head:SetTextColor(A[1], A[2], A[3])
+        local summary = UI.Label(p, "")
+        summary:SetPoint("LEFT", head, "RIGHT", 12, 0)
+        summary:SetTextColor(0.75, 0.75, 0.75)
+        local filter = "ALL"
+        local function Choices()
+            local l = { { value = "ALL", text = "All" } }
+            local accounts, types, made, seenA, seenT, seenM = {}, {}, {}, {}, {}, {}
+            for _, e in ipairs(S and S.CraftHistory() or {}) do
+                if e.account and not seenA[e.account] then seenA[e.account] = true accounts[#accounts + 1] = e.account end
+                if not seenT[e.type] then seenT[e.type] = true types[#types + 1] = e.type end
+                if e.made and not seenM[e.made] then seenM[e.made] = true made[#made + 1] = e.made end
+            end
+            table.sort(accounts) table.sort(types) table.sort(made)
+            local function Section(title, list, prefix)
+                if #list == 0 then return end
+                l[#l + 1] = { header = true, text = title }
+                for _, v in ipairs(list) do l[#l + 1] = { value = prefix .. v, text = v } end
+            end
+            Section("Account", accounts, "acc:")
+            Section("Cooldown type", types, "type:")
+            Section("Created", made, "made:")
+            return l
+        end
+        local dd = UI.Dropdown(p, 260, "Show", Choices, function() return filter end, function(v) filter = v p:Refresh() end)
+        local hist = Table(p, Next.PAGE_W, { { "Date", 0 }, { "Character", 130 }, { "Account", 300 }, { "Cooldown type", 420 }, { "Created", 560 } }, 9, true, true)
+        local function Match(e)
+            if filter == "ALL" then return true end
+            local kind, v = filter:match("^(%a+):(.*)$")
+            return (kind == "acc" and e.account == v) or (kind == "type" and e.type == v) or (kind == "made" and e.made == v)
+        end
+
         function p:Refresh()
             local now, rows = time(), {}
             for _, e in ipairs(S and S.CraftCooldowns() or {}) do
                 local left = e.readyAt > 0 and e.readyAt - now or 0
-                rows[#rows + 1] = { ns.ShownName(e.key), (AccountCell(e.key)), e.type, Remaining(left), left > 0 and When(e.readyAt) or "now",
-                    color = left > 0 and { 0.8, 0.8, 0.8 } or GREEN, first = { 1, 1, 1 }, reveal = e.key }
+                rows[#rows + 1] = { ns.ShownName(e.key), (AccountCell(e.key)), e.type, e.made or "|cff888888-|r", Remaining(left),
+                    left > 0 and When(e.readyAt) or "now",
+                    color = left > 0 and { 0.8, 0.8, 0.8 } or GREEN, first = { 1, 1, 1 }, reveal = e.key,
+                    sort = { ns.ShownName(e.key), AccountCell(e.key), e.type, e.made, left, e.readyAt } }
             end
             tbl:Fill(rows, S and "No craft cooldowns known yet." or "Needs the Statistics module.")
             for _, c in ipairs(p.checks) do c.Refresh() end
-            p:SetHeight(-p.top + tbl:GetHeight())
+
+            -- the history below the list
+            head:ClearAllPoints()
+            head:SetPoint("TOPLEFT", tbl, "BOTTOMLEFT", 0, -22)
+            dd:ClearAllPoints()
+            dd:SetPoint("RIGHT", p, "RIGHT", 0, 0)
+            dd:SetPoint("TOP", head, "TOP", 0, 4)
+            hist:ClearAllPoints()
+            hist:SetPoint("TOPLEFT", head, "BOTTOMLEFT", 0, -10)
+            local hrows, count, byMade = {}, 0, {}
+            for _, e in ipairs(S and S.CraftHistory() or {}) do
+                if Match(e) then
+                    count = count + 1
+                    local m = e.made or e.type
+                    byMade[m] = (byMade[m] or 0) + 1
+                    hrows[#hrows + 1] = { date("%Y-%m-%d %H:%M", e.t), ns.ShownName(e.key),
+                        e.account and (e.account .. (e.own and "  |cff888888(this)|r" or "")) or "|cff888888-|r",
+                        e.type, e.made or "|cff888888-|r", first = { 1, 1, 1 }, reveal = e.key, revealCol = 2,
+                        sort = { e.t, ns.ShownName(e.key), e.account, e.type, e.made } }
+                end
+            end
+            -- aggregated: how many of what
+            local parts = {}
+            for m, n in pairs(byMade) do parts[#parts + 1] = { m, n } end
+            table.sort(parts, function(a, b) return a[2] > b[2] or (a[2] == b[2] and a[1] < b[1]) end)
+            local txt = {}
+            for i = 1, math.min(4, #parts) do txt[#txt + 1] = ("%s %d"):format(parts[i][1], parts[i][2]) end
+            summary:SetText(count > 0 and (("%d used: %s%s"):format(count, table.concat(txt, ", "), #parts > 4 and ", ..." or "")) or "")
+            hist:Fill(hrows, S and "No use recorded yet: from now on every Transmute, Mooncloth and Salt Shaker is kept here." or "Needs the Statistics module.")
+            if S then dd.Refresh() end
+            p:SetHeight(-p.top + tbl:GetHeight() + 22 + 20 + 10 + hist:GetHeight())
         end
         return p
     end,

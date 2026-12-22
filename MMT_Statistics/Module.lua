@@ -593,6 +593,7 @@ function mod.SendSummary()
     local name, custom = mod.OwnAccountName()
     local summary = { id = a.id, chars = chars, days = a.days, flow = a.flow, gb = a.guilds,
         cc = mod.OwnCraftCD and mod.OwnCraftCD() or nil, nm = name, nmc = custom or nil,
+        ch = mod.OwnCraftHistory and mod.OwnCraftHistory() or nil,
         del = next(Deleted()) and Deleted() or nil }
     MMT.SendLong("STA:" .. MMT.Pack(MMT.Serialize(summary)))
 end
@@ -719,6 +720,7 @@ M:Listen("TEAM_MESSAGE", function(key, sender, text)
     }
     mod.OwnAccountName()   -- our automatic name may have to move (sent soon when it does)
     if mod.MergeCraftCD then mod.MergeCraftCD(t.cc) end
+    if mod.MergeCraftHistory then mod.MergeCraftHistory(t.ch, t.id) end
     if mod.Redraw then mod.Redraw() end
 end)
 
@@ -831,6 +833,8 @@ MMT.StatsDashboard = {
         end
         return out
     end,
+    -- every use of a craft cooldown, newest first: { { t, key, type, made, account, own }, ... }
+    CraftHistory = function() return mod.CraftHistory and mod.CraftHistory() or {} end,
     -- craft cooldowns of every known character: { { key, type, readyAt (0 = ready), t }, ... }
     CraftCooldowns = function() return mod.CraftCooldowns and mod.CraftCooldowns() or {} end,
     -- earned / spent per day, all accounts, the last `days` days: { {date, earned, spent}, ... }
