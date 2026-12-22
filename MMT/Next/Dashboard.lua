@@ -154,8 +154,9 @@ end
 -- columns: { { title, x }, ... }; Fill(rows): row = { "cell", ..., color = {r,g,b}, first = {r,g,b},
 -- sort = { value per column } }. sortable: clicking a heading sorts by it, ascending,
 -- then descending, then back to the order the rows came in.
-local function Table(parent, width, columns, maxRows, sortable)
+local function Table(parent, width, columns, maxRows, sortable, scroll)
     local f = CreateFrame("Frame", nil, parent)
+    f.offset = 0
     f:SetWidth(width)
     UI.Fill(f, 1, 1, 1, 0.02)
     UI.Border(f, 1, 1, 1, 0.06)
@@ -173,6 +174,7 @@ local function Table(parent, width, columns, maxRows, sortable)
             local hl = h:CreateTexture(nil, "HIGHLIGHT")
             hl:SetAllPoints(); hl:SetColorTexture(1, 1, 1, 0.04)
             h:SetScript("OnClick", function()
+                f.offset = 0   -- a new order starts at the top
                 if f.sortCol ~= c then f.sortCol, f.sortDesc = c, false
                 elseif not f.sortDesc then f.sortDesc = true
                 else f.sortCol, f.sortDesc = nil, false end
@@ -240,7 +242,37 @@ local function Table(parent, width, columns, maxRows, sortable)
     f.more = UI.Label(f, "")
     f.more:SetTextColor(0.55, 0.55, 0.55)
     revealTables[#revealTables + 1] = f
-    function f:Fill(list, emptyText)
+    -- scrolling: more rows than fit -> mouse wheel, or the arrows at the top / bottom center
+    if scroll then
+        local function Arrow(up)
+            local b = CreateFrame("Button", nil, f)
+            b:SetSize(28, 14)
+            b:SetFrameLevel(f:GetFrameLevel() + 5)
+            local t = b:CreateTexture(nil, "OVERLAY")
+            t:SetSize(14, 14)
+            t:SetPoint("CENTER")
+            t:SetTexture(up and "Interface\\Buttons\\Arrow-Up-Up" or "Interface\\Buttons\\Arrow-Down-Up")
+            t:SetVertexColor(A[1], A[2], A[3])
+            if up then t:SetPoint("CENTER", 0, -2) else t:SetPoint("CENTER", 0, 2) end
+            b:SetScript("OnClick", function() f:Scroll(up and -1 or 1) end)
+            b:Hide()
+            return b
+        end
+        f.up, f.down = Arrow(true), Arrow(false)
+        -- just outside the table, so they cover neither the headings nor the last row
+        f.up:SetPoint("BOTTOM", f, "TOP", 0, 0)
+        f.down:SetPoint("TOP", f, "BOTTOM", 0, 0)
+        f:EnableMouseWheel(true)
+        f:SetScript("OnMouseWheel", function(_, delta) f:Scroll(delta > 0 and -1 or 1) end)
+        function f:Scroll(step)
+            local list = self.lastList
+            if not list then return end
+            local maxOff = math.max(0, #list - maxRows)
+            local off = math.max(0, math.min(maxOff, self.offset + step))
+            if off ~= self.offset then self.offset = off self:Fill(list, self.lastEmpty, true) end
+        end
+    end
+    function f:Fill(list, emptyText, scrolled)
         self.lastList, self.lastEmpty = list, emptyText
         for c, h in ipairs(self.heads) do
             h.label:SetText(columns[c][1] .. (self.sortCol == c and (self.sortDesc and "  v" or "  ^") or ""))
@@ -265,8 +297,14 @@ local function Table(parent, width, columns, maxRows, sortable)
             list = sorted
         end
         local n = math.min(#list, maxRows)
+        local off = 0
+        if scroll then
+            self.offset = math.max(0, math.min(self.offset, #list - maxRows))
+            off = self.offset
+            self.sortedList = list
+        end
         for r, row in ipairs(self.rows) do
-            local e = list[r]
+            local e = list[off + r]
             row:SetShown(e ~= nil)
             row.key = e and e.reveal
             row.onClick, row.onDouble, row.clickTip = e and e.onClick, e and e.onDouble, e and e.clickTip
@@ -298,7 +336,11 @@ local function Table(parent, width, columns, maxRows, sortable)
                 end
             end
         end
-        local note = (#list == 0 and (emptyText or "Nothing to show.")) or (#list > maxRows and ("+ %d more"):format(#list - maxRows)) or ""
+        local note = (#list == 0 and (emptyText or "Nothing to show.")) or (not scroll and #list > maxRows and ("+ %d more"):format(#list - maxRows)) or ""
+        if scroll then
+            self.up:SetShown(off > 0)
+            self.down:SetShown(off + maxRows < #list)
+        end
         self.more:SetText(note)
         self.more:ClearAllPoints()
         self.more:SetPoint("TOPLEFT", 10, -6 - ROW_H * (n + 1) - 2)
@@ -666,7 +708,7 @@ Def({ key = "gold", label = "Total gold", needs = "Statistics",
         dd:SetPoint("RIGHT", 0, 0)
         dd:SetShown(S ~= nil)
         local top = p.top - (S and 30 or 0)
-        local tbl = Table(p, Next.PAGE_W, { { "Slot #", 0 }, { "Character", 56 }, { "Gold", 230 }, { "Reals", 370 }, { "Account", 450 }, { "Profiles", 590 } }, 11, true)
+        local tbl = Table(p, Next.PAGE_W, { { "Slot #", 0 }, { "Character", 56 }, { "Gold", 230 }, { "Reals", 370 }, { "Account", 450 }, { "Profiles", 590 } }, 11, true, true)
         tbl:SetPoint("TOPLEFT", 0, top)
 
         -- below the table: earned / spent (left half) and quick settings (right half)

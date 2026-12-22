@@ -16,7 +16,9 @@ ns.Next = Next
 local WIDTH, HEIGHT = 1012, 713          -- /mmt is 880 x 620: +15% each way
 local NAV, NAV_ROW, NAV_GAP, NAV_HEAD, NAV_TOP = 170, 26, 1, 22, -64
 local PAD = 20
-Next.PAGE_W = WIDTH - NAV - 2 * PAD   -- width of a page
+-- width of a page: the page area (it clips) starts 1 px in (the navigation's inset) and
+-- 2 px are kept free, so a 1 px frame at the right edge is never cut off
+Next.PAGE_W = WIDTH - 1 - NAV - 2 * PAD - 2
 local BODY_TOP = -46   -- page content starts below the title and its description
 -- the page sliding in: how far it comes from (left) and how long it takes
 local SLIDE_FROM, SLIDE_TIME = 40, 0.22
