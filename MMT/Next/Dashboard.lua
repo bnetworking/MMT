@@ -29,6 +29,7 @@ local EARN, SPEND = { 0.4, 0.85, 0.4 }, { 0.93, 0.4, 0.4 }
 local GREEN, AMBER, RED, GREY = { 0.4, 0.85, 0.4 }, { 1, 0.8, 0.2 }, { 1, 0.4, 0.4 }, { 0.5, 0.5, 0.5 }
 
 local function Stats() return rawget(_G, "MMT") and MMT.StatsDashboard end
+local GoldQuickSettings   -- (below)
 local function Quests() return rawget(_G, "MMT") and MMT.QuestDashboard end
 
 ---------------------------------------------------------------------------
@@ -191,8 +192,19 @@ local function Table(parent, width, columns, maxRows, sortable)
         row.cells = {}
         row.hit = CreateFrame("Button", nil, row)   -- over the character's name (reveal)
         row.hit:SetHeight(ROW_H)
-        row.hit:SetScript("OnClick", function() if row.key then Reveal(row.key) end end)
+        row.hit:SetScript("OnClick", function()
+            if row.onClick then row.onClick() elseif row.key then Reveal(row.key) end
+        end)
+        row.hit:SetScript("OnDoubleClick", function() if row.onDouble then row.onDouble() end end)
         row.hit:SetScript("OnEnter", function(self)
+            if row.onClick then
+                if row.clickTip then
+                    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+                    GameTooltip:SetText(row.clickTip, 1, 1, 1)
+                    GameTooltip:Show()
+                end
+                return
+            end
             GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
             GameTooltip:SetText("Click: first name, again: full name", 1, 1, 1)
             GameTooltip:AddLine(("Back to the privacy name with a third click or after %d seconds."):format(REVEAL_TIME), 0.8, 0.8, 0.8, true)
@@ -257,7 +269,8 @@ local function Table(parent, width, columns, maxRows, sortable)
             local e = list[r]
             row:SetShown(e ~= nil)
             row.key = e and e.reveal
-            row.hit:SetShown(row.key ~= nil and r <= maxRows)
+            row.onClick, row.onDouble, row.clickTip = e and e.onClick, e and e.onDouble, e and e.clickTip
+            row.hit:SetShown((row.key ~= nil or row.onClick ~= nil) and r <= maxRows)
             row.action, row.actionTip = e and e.action, e and e.actionTip
             row.act:SetShown(row.action ~= nil)
             if e then
@@ -272,7 +285,11 @@ local function Table(parent, width, columns, maxRows, sortable)
                     cell:SetText(text)
                     cell:SetTextColor(col[1], col[2], col[3])
                 end
-                if row.key then
+                if row.onClick then   -- the whole row
+                    row.hit:ClearAllPoints()
+                    row.hit:SetPoint("TOPLEFT")
+                    row.hit:SetPoint("BOTTOMRIGHT", -26, 0)
+                elseif row.key then
                     local x = columns[rc][2]
                     local nextX = columns[rc + 1] and columns[rc + 1][2] or width
                     row.hit:ClearAllPoints()
@@ -333,7 +350,8 @@ local function NiceTop(v)
     return 10 * p * 10000
 end
 
-local function Chart(parent, width)
+local function Chart(parent, width, height)
+    local CHART_H = height or CHART_H
     local c = CreateFrame("Frame", nil, parent)
     c:SetSize(width, CHART_H)
     UI.Fill(c, 1, 1, 1, 0.02)
@@ -415,15 +433,16 @@ local function Chart(parent, width)
 end
 
 -- the chart with its heading and totals line, as one block
-local function FlowBlock(parent)
+local function FlowBlock(parent, width, height)
+    width, height = width or Next.PAGE_W, height or CHART_H
     local b = CreateFrame("Frame", nil, parent)
-    b:SetSize(Next.PAGE_W, CHART_H + 40)
+    b:SetSize(width, height + 40)
     local head = UI.Label(b, "Earned and spent, last 7 days", "GameFontNormal")
     head:SetPoint("TOPLEFT")
     head:SetTextColor(A[1], A[2], A[3])
     local sums = UI.Label(b, "")
     sums:SetPoint("TOPLEFT", head, "BOTTOMLEFT", 0, -6)
-    local chart = Chart(b, Next.PAGE_W)
+    local chart = Chart(b, width, height)
     chart:SetPoint("TOPLEFT", sums, "BOTTOMLEFT", 0, -8)
     local none = UI.Label(b, "The chart needs the Statistics module.", "GameFontHighlight")
     none:SetPoint("CENTER", chart)
@@ -437,10 +456,150 @@ local function FlowBlock(parent)
         chart:SetData(days)
         local e, s = 0, 0
         for _, d in ipairs(days) do e, s = e + d[2], s + d[3] end
-        sums:SetText(("|cff66dd66Earned %s|r   |cffee6666Spent %s|r   Net %s   |cff888888(all accounts)|r"):format(
+        sums:SetText(("|cff66dd66Earned %s|r   |cffee6666Spent %s|r   Net %s" .. (width < Next.PAGE_W and "" or "   |cff888888(all accounts)|r")):format(
             Money(e), Money(s), (e >= s and "" or "-") .. Money(math.abs(e - s))))
     end
     return b
+end
+
+---------------------------------------------------------------------------
+-- Buy List (Vendor/Trade/Mail): the list in a small window beside the settings
+-- window; Add / Edit / Delete use the same editor as /mmt.
+---------------------------------------------------------------------------
+local buyWin
+local function BuyList() ns.db.merchant.buyList = ns.db.merchant.buyList or {} return ns.db.merchant.buyList end
+local function OpenBuyList()
+    local window = _G.MMTNextFrame
+    local f = buyWin
+    if not f then
+        local W, ROWS = 360, 12
+        f = CreateFrame("Frame", nil, window)
+        f:SetFrameLevel(window:GetFrameLevel() + 45)
+        f:SetSize(W + 24, 120 + ROWS * ROW_H)
+        f:EnableMouse(true)
+        UI.Fill(f, 0.05, 0.05, 0.06, 0.97)
+        UI.Border(f, 0.22, 0.22, 0.24, 1)
+        local t = UI.Label(f, "Buy List", "GameFontNormalLarge")
+        t:SetPoint("TOPLEFT", 12, -10)
+        t:SetTextColor(A[1], A[2], A[3])
+        local close = UI.TextButton(f, "x", function() f:Hide() end, 20)
+        close:SetPoint("TOPRIGHT", -6, -6)
+        local buy = UI.Check(f, W, "Buy up to the count at vendors", function() return ns.db.merchant.buy end,
+            function(v) ns.db.merchant.buy = v end,
+            "At a vendor that sells them, the items below are bought until the character carries the quantity (gold only). Each item is bought by the characters chosen for it.")
+        buy:SetPoint("TOPLEFT", 12, -36)
+        f.buy = buy
+        local sel
+        local tbl = Table(f, W, { { "Item", 0 }, { "Quantity", 200 }, { "Characters", 270 } }, ROWS)
+        tbl:SetPoint("TOPLEFT", 12, -64)
+        f.tbl = tbl
+        local function Refresh()
+            buy.Refresh()
+            local rows = {}
+            for i, e in ipairs(BuyList()) do
+                local chars = ns.BuyEntryChars(e)
+                rows[#rows + 1] = { e.name or ("item " .. tostring(e.itemID)), tostring(e.count or 0),
+                    not chars and "|cff999999all|r" or (#chars == 1 and ns.ShownName(chars[1])) or (#chars .. " characters"),
+                    color = i == sel and { 1, 0.82, 0 } or nil, first = i == sel and { 1, 0.82, 0 } or { 1, 1, 1 },
+                    onClick = function() sel = i f.Refresh() end,
+                    onDouble = function() sel = i ns.OpenBuyEditor(window, i, f.Refresh) end,
+                    clickTip = "Click to select, double-click to edit" }
+            end
+            tbl:Fill(rows, "Nothing on the buy list yet.")
+        end
+        f.Refresh = Refresh
+        local third = math.floor((W - 12) / 3)
+        local add = UI.Button(f, third, "Add Item", function()
+            ns.OpenBuyEditor(window, nil, function(i) sel = i Refresh() end)
+        end)
+        add:SetPoint("BOTTOMLEFT", 12, 12)
+        local edit = UI.Button(f, third, "Edit", function()
+            if sel and BuyList()[sel] then ns.OpenBuyEditor(window, sel, Refresh) end
+        end)
+        edit:SetPoint("LEFT", add, "RIGHT", 6, 0)
+        local del = UI.Button(f, third, "Delete", function()
+            if not (sel and BuyList()[sel]) then return end
+            local e = BuyList()[sel]
+            UI.Confirm(("Remove %s from the buy list?"):format(e.name or "this item"), "Remove", function()
+                table.remove(BuyList(), sel)
+                sel = nil
+                Refresh()
+            end, "Cancel")
+        end)
+        del:SetPoint("LEFT", edit, "RIGHT", 6, 0)
+        local hint = UI.Label(f, "Click a row to select it, double-click to edit it.")
+        hint:SetPoint("BOTTOMLEFT", add, "TOPLEFT", 0, 6)
+        hint:SetTextColor(0.5, 0.5, 0.5)
+        -- bottom right of the window: the item editor opens top right
+        f:SetPoint("BOTTOMLEFT", window, "BOTTOMRIGHT", 6, 0)
+        buyWin = f
+    end
+    if f:IsShown() then f:Hide() return end
+    f.Refresh()
+    f:Show()
+end
+
+-- quick settings beside the gold chart: loot (Loot Distribution) and trading / buying (core)
+GoldQuickSettings = function(parent, width)
+    local q = CreateFrame("Frame", nil, parent)
+    q:SetWidth(width)
+    local L = rawget(_G, "MMT") and MMT.LootDashboard
+    local y = 0
+    local refresh = {}
+    local function Head(text)
+        local h = UI.Label(q, text, "GameFontNormal")
+        h:SetPoint("TOPLEFT", 0, y)
+        h:SetTextColor(A[1], A[2], A[3])
+        y = y - 20
+    end
+    local function Place(w, h)
+        w:SetPoint("TOPLEFT", 0, y)
+        y = y - (h or 24)
+        if w.Refresh then refresh[#refresh + 1] = w end
+    end
+    Head("Loot")
+    if L then
+        local apply = UI.TextButton(q, "Apply now", function()
+            local ok, err = L.Apply()
+            ns.Print("%s", ok and "Loot settings applied." or (err or "Could not apply the loot settings."))
+        end, 80)
+        apply:SetPoint("TOPRIGHT", 0, 2)
+        UI.Tooltip(apply, "Apply now", "Sets the loot method and threshold now (only the group leader can).")
+        Place(UI.Dropdown(q, width, "Loot method", {
+            { value = "freeforall", text = "Free for All" },
+            { value = "roundrobin", text = "Round Robin" },
+            { value = "master", text = "Master Looter" },
+        }, function() return L.Get("method") end, function(v) L.Set("method", v) end), 24)
+        local qualities = {}
+        for i = 0, 5 do qualities[#qualities + 1] = { value = i, text = ns.QualityName(i) } end
+        Place(UI.Dropdown(q, width, "Loot threshold", qualities, function() return L.Get("threshold") end, function(v) L.Set("threshold", v) end), 24)
+        Place(UI.Dropdown(q, width, "Master looter", function()
+            local l = { { value = "LEADER", text = "Group leader" } }
+            for _, key in ipairs(ns.SortedMembers()) do l[#l + 1] = { value = key, text = ns.ShownName(key) } end
+            return l
+        end, function() return L.Get("looter") end, function(v) L.Set("looter", v) end), 24)
+        Place(UI.Slider(q, width, "Keep free bag slots", 0, 20, 1, function() return L.Get("reserve") or 0 end,
+            function(v) L.Set("reserve", v) end), 34)
+    else
+        local n = UI.Label(q, "Needs the Loot Distribution module.")
+        n:SetTextColor(0.5, 0.5, 0.5)
+        Place(n, 22)
+    end
+    y = y - 4
+    Head("Trading and buying")
+    local fill = UI.Check(q, width - 110, "Fill trades from role rules", function() return ns.db.trade.enabled end,
+        function(v) ns.db.trade.enabled = v end,
+        "When you open a trade with a team member, the items their roles ask for go into the trade window. You still accept the trade yourself.")
+    local buyBtn = UI.Button(q, 100, "Buy List", OpenBuyList)
+    buyBtn:SetPoint("TOPRIGHT", 0, y + 2)
+    UI.Tooltip(buyBtn, "Buy List", "Items bought at vendors up to a quantity: see, add, edit and remove them.")
+    Place(fill, 26)
+    q:SetHeight(-y)
+    function q:Refresh()
+        for _, w in ipairs(refresh) do pcall(w.Refresh) end
+        if buyWin and buyWin:IsShown() then buyWin.Refresh() end
+    end
+    return q
 end
 
 ---------------------------------------------------------------------------
@@ -507,8 +666,15 @@ Def({ key = "gold", label = "Total gold", needs = "Statistics",
         dd:SetPoint("RIGHT", 0, 0)
         dd:SetShown(S ~= nil)
         local top = p.top - (S and 30 or 0)
-        local tbl = Table(p, Next.PAGE_W, { { "Slot #", 0 }, { "Character", 64 }, { "Gold", 260 }, { "Account", 410 }, { "Profiles", 570 } }, 16, true)
+        local tbl = Table(p, Next.PAGE_W, { { "Slot #", 0 }, { "Character", 56 }, { "Gold", 230 }, { "Reals", 370 }, { "Account", 450 }, { "Profiles", 590 } }, 11, true)
         tbl:SetPoint("TOPLEFT", 0, top)
+
+        -- below the table: earned / spent (left half) and quick settings (right half)
+        local HALF = math.floor((Next.PAGE_W - 20) / 2)
+        local flow = FlowBlock(p, HALF, 140)
+        flow:SetPoint("TOPLEFT", tbl, "BOTTOMLEFT", 0, -12)
+        local quick = GoldQuickSettings(p, HALF)
+        quick:SetPoint("TOPLEFT", tbl, "BOTTOMLEFT", HALF + 20, -12)
 
         -- the slot of a character and the profile it counts in: the active profile, else the
         -- first other profile it is in (by name); also that profile's place in the order
@@ -541,9 +707,10 @@ Def({ key = "gold", label = "Total gold", needs = "Statistics",
                     local slot, inProfile, profileIndex = SlotOf(e.key)
                     local active = inProfile == ns.profileName
                     local row = { slot and (active and tostring(slot) or ("|cff888888%d|r"):format(slot)) or "|cff888888-|r",
-                        ns.ShownName(e.key), Money(e.g), e.account .. (e.own and "  |cff888888(this)|r" or ""),
+                        ns.ShownName(e.key), Money(e.g), e.r and tostring(e.r) or "|cff888888-|r",
+                        e.account .. (e.own and "  |cff888888(this)|r" or ""),
                         #profiles > 0 and table.concat(profiles, ", ") or "|cff888888-|r",
-                        sort = { slot and (profileIndex * 1000 + slot) or 99999, ns.ShownName(e.key), e.g, e.account, profiles[1] },
+                        sort = { slot and (profileIndex * 1000 + slot) or 99999, ns.ShownName(e.key), e.g, e.r or -1, e.account, profiles[1] },
                         reveal = e.key, revealCol = 2 }
                     -- characters that no longer exist can be deleted (not ones in a profile, not you)
                     if S.DeleteChar and not S.CannotDelete(e.key) then
@@ -572,7 +739,9 @@ Def({ key = "gold", label = "Total gold", needs = "Statistics",
                 dd.Refresh()
             end
             tbl:Fill(rows, S and (filter == "ALL" and "No gold recorded yet." or "No character matches.") or "Needs the Statistics module.")
-            p:SetHeight(-top + tbl:GetHeight())
+            flow:Refresh()
+            quick:Refresh()
+            p:SetHeight(-top + tbl:GetHeight() + 12 + math.max(flow:GetHeight(), quick:GetHeight()))
         end
         return p
     end,

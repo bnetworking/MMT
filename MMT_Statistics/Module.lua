@@ -224,6 +224,17 @@ end
 ---------------------------------------------------------------------------
 -- Gold
 ---------------------------------------------------------------------------
+-- Undermine Real (currency 3469 on Forever): this character's count, nil when unreadable
+local REAL_CURRENCY = 3469
+function mod.RealCount()
+    local C = C_CurrencyInfo
+    if not (C and C.GetCurrencyInfo) then return nil end
+    local ok, info = pcall(C.GetCurrencyInfo, REAL_CURRENCY)
+    local q = ok and type(info) == "table" and info.quantity
+    if q == nil or MMT.IsSecret(q) then return nil end
+    return tonumber(q)
+end
+
 function mod.RecordGold()
     if not (M.enabled and M.db.trackGold) then return end
     local key = MMT.PlayerFull()
@@ -234,6 +245,7 @@ function mod.RecordGold()
     local _, class = UnitClass("player")
     c.class = class or c.class
     c.gold = money
+    c.reals = mod.RealCount() or c.reals
     c.seen = time()
     if Store().deletedChars then Store().deletedChars[key] = nil end
     c.days[mod.Today()] = money
@@ -340,7 +352,7 @@ end
 function mod.OwnAccount()
     local chars = {}
     for key, c in pairs(Store().chars) do
-        chars[key] = { c = c.class, g = c.gold, k = c.killTotal or 0, d = c.deathTotal or 0, s = c.seen,
+        chars[key] = { c = c.class, g = c.gold, r = c.reals, k = c.killTotal or 0, d = c.deathTotal or 0, s = c.seen,
             lv = mod.CompactLevels and mod.CompactLevels(c) or nil }
     end
     return {
@@ -575,7 +587,7 @@ function mod.SendSummary()
     local mail = MMT.MailCounts and MMT.MailCounts() or {}
     for key, c in pairs(a.chars) do
         local m = mail[key]
-        chars[key] = { c = c.c, g = c.g, s = c.s, m = m and m.n, ma = m and m.at }
+        chars[key] = { c = c.c, g = c.g, r = c.r, s = c.s, m = m and m.n, ma = m and m.at }
     end
     local name, custom = mod.OwnAccountName()
     local summary = { id = a.id, chars = chars, days = a.days, flow = a.flow, gb = a.guilds,
@@ -712,6 +724,16 @@ end)
 -- gold
 local redrawSoon = MMT.Coalesce(function() if mod.Redraw then mod.Redraw() end end, 0.2)   -- (at a vendor: once selling pauses)
 M:On("PLAYER_MONEY", function() mod.RecordGold() mod.SendSoon() redrawSoon() end)
+-- an Undermine Real more or less: recorded with the gold, shared with the next summary
+M:On("CURRENCY_DISPLAY_UPDATE", function(id)
+    if id ~= nil and id ~= REAL_CURRENCY then return end
+    local c = MMT.PlayerFull() and Store().chars[MMT.PlayerFull()]
+    local n = mod.RealCount()
+    if c and n and n ~= c.reals then
+        mod.RecordGold() mod.SendSoon() redrawSoon()
+        if MMT.Fire then MMT.Fire("DASHBOARD_CHANGED") end
+    end
+end)
 -- Right after login the money may not be known yet: recorded a moment later.
 -- Not at logout: the client already reports 0 then (every change before is
 -- recorded by PLAYER_MONEY anyway).
@@ -845,7 +867,7 @@ MMT.StatsDashboard = {
             local a = mod.Account(id)
             for key, c in pairs(a and a.chars or {}) do
                 if tonumber(c.g) then
-                    out[#out + 1] = { key = key, g = c.g, class = c.c, own = id == own, account = mod.AccountName(id), order = i }
+                    out[#out + 1] = { key = key, g = c.g, r = tonumber(c.r), class = c.c, own = id == own, account = mod.AccountName(id), order = i }
                 end
             end
         end

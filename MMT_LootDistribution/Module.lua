@@ -2053,3 +2053,13 @@ M:On("PLAYER_ENTERING_WORLD", UpdateSoon)
 M:Listen("FTL_LEADER", UpdateSoon)
 -- a changed setting applies at once
 MMT.OnRefresh(function() if M.db and MMT.ready then mod.UpdatePassOnLoot() end end)
+
+---------------------------------------------------------------------------
+-- For the MMT next Dashboard (core): the loot settings as quick settings
+---------------------------------------------------------------------------
+MMT.LootDashboard = {
+    Get = function(key) return M.db[key] end,
+    Set = function(key, v) M.db[key] = v MMT.Refresh() end,
+    -- sets method and threshold now (the group leader only): ok, error text
+    Apply = function() return mod.ApplyLootSettings(true) end,
+}
