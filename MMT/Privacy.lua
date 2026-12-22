@@ -706,6 +706,8 @@ ns.PrivacyMeter = { MemberForRow = MemberForRow, RowShowsClass = RowShowsClass, 
 
 AfterSetText = function(fs, text)
     if busy or not Active() or Forbidden(fs) then return end
+    -- a text MMT itself shows unmasked on purpose (a name revealed by a click, /mmtnext Dashboard)
+    if type(fs) == "table" and rawget(fs, "mmtShowsReal") then return end
     if IsHUFText(fs) then hufStats.skipped = hufStats.skipped + 1 return end
     if text == nil then
         local ok, cur = pcall(fs.GetText, fs)

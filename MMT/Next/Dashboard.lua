@@ -186,6 +186,9 @@ local function Table(parent, width, columns, maxRows, sortable)
         row.hit:Hide()
         for c, col in ipairs(columns) do
             local l = UI.Label(row, "")
+            -- the privacy filter leaves these alone: they hold privacy names already, or a name
+            -- revealed on purpose (it would put the privacy name back, or "(team member)")
+            l.mmtShowsReal = true
             l:SetPoint("LEFT", col[2] + 9, 0)
             local nextX = columns[c + 1] and columns[c + 1][2] or width
             l:SetWidth(nextX - col[2] - 14)
@@ -478,18 +481,22 @@ Def({ key = "gold", label = "Total gold", needs = "Statistics",
         local tbl = Table(p, Next.PAGE_W, { { "Slot #", 0 }, { "Character", 64 }, { "Gold", 260 }, { "Account", 410 }, { "Profiles", 570 } }, 16, true)
         tbl:SetPoint("TOPLEFT", 0, top)
 
-        -- the slot of a character: in the active profile, else in the first other profile it is in
+        -- the slot of a character and the profile it counts in: the active profile, else the
+        -- first other profile it is in (by name); also that profile's place in the order
         local function SlotOf(key)
-            for i, k in ipairs(ns.SortedMembers()) do if k == key then return i, true end end
-            for _, name in ipairs(ns.ProfilesOf(key)) do
-                local team = MMTDB.profiles[name] and MMTDB.profiles[name].team
-                if team and team[key] then
-                    local n = 1
+            for i, k in ipairs(ns.SortedMembers()) do if k == key then return i, ns.profileName, 0 end end
+            local others = {}
+            for name in pairs(MMTDB.profiles or {}) do if name ~= ns.profileName then others[#others + 1] = name end end
+            table.sort(others)
+            for pi, name in ipairs(others) do
+                local team = MMTDB.profiles[name].team
+                if type(team) == "table" and team[key] then
+                    local n, mine = 1, team[key].order or 999
                     for k, m in pairs(team) do
-                        local o, mine = m.order or 999, team[key].order or 999
+                        local o = m.order or 999
                         if k ~= key and (o < mine or (o == mine and k < key)) then n = n + 1 end
                     end
-                    return n, false
+                    return n, name, pi
                 end
             end
         end
@@ -502,15 +509,16 @@ Def({ key = "gold", label = "Total gold", needs = "Statistics",
                     or filter == "acc:" .. e.account
                     or (filter:sub(1, 5) == "prof:" and InList(profiles, filter:sub(6)))
                 if show then
-                    local slot, active = SlotOf(e.key)
+                    local slot, inProfile, profileIndex = SlotOf(e.key)
+                    local active = inProfile == ns.profileName
                     local row = { slot and (active and tostring(slot) or ("|cff888888%d|r"):format(slot)) or "|cff888888-|r",
                         ns.ShownName(e.key), Money(e.g), e.account .. (e.own and "  |cff888888(this)|r" or ""),
                         #profiles > 0 and table.concat(profiles, ", ") or "|cff888888-|r",
-                        sort = { slot and ((active and 0 or 1000) + slot) or 9999, ns.ShownName(e.key), e.g, e.account, profiles[1] },
+                        sort = { slot and (profileIndex * 1000 + slot) or 99999, ns.ShownName(e.key), e.g, e.account, profiles[1] },
                         reveal = e.key, revealCol = 2 }
-                    -- default order: the active profile's team first, in slot order; then the rest
-                    -- by account (this one first) and gold, as Statistics gives them
-                    row.order = active and slot or (1000 + i)
+                    -- default order: the active profile's team in slot order, then each other profile's
+                    -- team (by name) in slot order, then characters in no profile by account and gold
+                    row.order = slot and (profileIndex * 1000 + slot) or (100000 + i)
                     rows[#rows + 1] = row
                 end
             end
