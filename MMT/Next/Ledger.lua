@@ -18,7 +18,8 @@
 --   s   source (NPC ID, quest ID, item ID, currency ID, rank, ...)
 --   n   name (NPC, quest, item, faction, currency, profession, killer, ...)
 --   a   amount (negative = lost / spent)
---   r   rewards (quests: item links, "|"-separated)
+--   r   quests: rewards (item links, "|"-separated); items, reputation: what it came
+--       from (the looted NPC, the quest, the killed NPC)
 --   q   item quality             v   worth: vendor price per item (copper)
 --   rb  rested bonus (xp)        gb  group bonus (xp)       i   instance run id
 --   The account is the ledger's (acc); events of other accounts will carry it (later).
@@ -118,6 +119,7 @@ end
 -- Adding an event (and its day record)
 ---------------------------------------------------------------------------
 local run   -- the instance run going on now (below)
+local lastQuest   -- { e = the quest event, t }: rewards, money and reputation that follow belong to it
 local listeners = {}
 
 -- packing: one line per event
@@ -296,8 +298,10 @@ ns.On("PLAYER_MONEY", function()
     if lastMoney and m ~= lastMoney then
         local delta = m - lastMoney
         local st = MoneySource(delta)
-        Ledger.Add({ k = "money", st = st, a = delta,
-            n = st == "loot" and lootFrom and lootFrom.n or nil, s = st == "loot" and lootFrom and lootFrom.s or nil })
+        local n, src
+        if st == "loot" and lootFrom then n, src = lootFrom.n, lootFrom.s
+        elseif st == "quest" and lastQuest and GetTime() - lastQuest.t < 5 and lastQuest.e then n, src = lastQuest.e.n, lastQuest.e.s end
+        Ledger.Add({ k = "money", st = st, a = delta, n = n, s = src })
     end
     lastMoney = m
 end)
@@ -425,7 +429,6 @@ ns.On("CHAT_MSG_SKILL", function(text)
     end
 end)
 
-local lastQuest   -- { e = the quest event, t }: rewards and reputation that follow belong to it
 local function QuestTitle(id)
     local t = C_QuestLog and C_QuestLog.GetTitleForQuestID and Plain(Safe(C_QuestLog.GetTitleForQuestID, id))
     return t
@@ -481,10 +484,10 @@ ns.On("CHAT_MSG_COMBAT_FACTION_CHANGE", function(text)
         if faction then
             amount = (tonumber(amount) or 0) * p[2]
             local now = GetTime()
-            local st, src = "other", nil
-            if lastQuest and now - lastQuest.t < 3 then st, src = "quest", lastQuest.e and lastQuest.e.s
-            elseif lastKill and now - lastKill.t < 3 then st, src = "kill", lastKill.s end
-            Ledger.Add({ k = "rep", st = st, s = src, n = faction, a = amount })
+            local st, src, from = "other", nil, nil
+            if lastQuest and now - lastQuest.t < 3 then st, src, from = "quest", lastQuest.e and lastQuest.e.s, lastQuest.e and lastQuest.e.n
+            elseif lastKill and now - lastKill.t < 3 then st, src, from = "kill", lastKill.s, lastKill.n end
+            Ledger.Add({ k = "rep", st = st, s = src, n = faction, a = amount, r = from })
             return
         end
     end
@@ -543,7 +546,7 @@ ns.On("CHAT_MSG_LOOT", function(text)
                 else st = "other" end
             end
             Ledger.Add({ k = "loot", st = st, s = id, n = name, a = count, q = quality, v = tonumber(Plain(value)),
-                r = st == "loot" and lootFrom and lootFrom.n or nil })
+                r = (st == "loot" and lootFrom and lootFrom.n) or (st == "quest" and lastQuest.e and lastQuest.e.n) or nil })
             -- a quest's reward: noted on the quest too
             if st == "quest" and lastQuest.e then
                 lastQuest.e.r = lastQuest.e.r and (lastQuest.e.r .. "|" .. link) or link
@@ -693,17 +696,20 @@ ns.On("PLAYER_LOGOUT", function() CloseRun() end)
 ---------------------------------------------------------------------------
 -- events (oldest first) that `match(e)` accepts, since `since` (unix time); the
 -- account is filled in for this account's events
-function Ledger.Events(match, since)
+-- (before: only events before that time)
+function Ledger.Events(match, since, before)
     local d = DB()
     local days = {}
-    local first = since and Today(since)
-    for day in pairs(d.ev) do if not first or day >= first then days[#days + 1] = day end end
+    local first, last = since and Today(since), before and Today(before - 1)
+    for day in pairs(d.ev) do
+        if (not first or day >= first) and (not last or day <= last) then days[#days + 1] = day end
+    end
     table.sort(days)
     local out = {}
     for _, day in ipairs(days) do
         for idx, line in ipairs(d.ev[day]) do
             local e = Unpack(line)
-            if (not since or (e.t or 0) >= since) and (not match or match(e)) then
+            if (not since or (e.t or 0) >= since) and (not before or (e.t or 0) < before) and (not match or match(e)) then
                 e.acct, e._day, e._idx = d.acc, day, idx
                 out[#out + 1] = e
             end
@@ -712,6 +718,15 @@ function Ledger.Events(match, since)
     return out
 end
 function Ledger.Daily() return DB().daily end
+-- the days with events, newest first
+function Ledger.Days()
+    local l = {}
+    for day in pairs(DB().ev) do l[#l + 1] = day end
+    table.sort(l, function(a, b) return a > b end)
+    return l
+end
+-- this login / reload (as a session of MMT Live Statistics)
+Ledger.sessionStart = time()
 function Ledger.Runs() return DB().runs end
 function Ledger.ZoneName(key) return key and DB().zones[key] or nil end
 function Ledger.Account() return DB().acc end

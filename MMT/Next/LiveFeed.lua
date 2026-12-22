@@ -1,0 +1,458 @@
+-- MMT next: Live Feed - the ledger's events (Next/Ledger.lua) as they happen, laid
+-- out like Session Details of MMT Live Statistics, so both can be compared:
+--   Items/Gold:     Time | Source | Source Name | Item or coins | Worth | Character
+--   XP/Reputation:  Time | Type | Source | Source Name | Gained | Bonus | Faction | Character
+--   All events:     Time | Type | Source | Name | Amount | Zone | Level | Character
+-- Newest first. Filters: period (this session, today, an earlier day), source, type,
+-- character, rarity. The ledger records this client's character only (Session
+-- Details: the whole team).
+
+local _, ns = ...
+local Next = ns.Next
+local UI = ns.UI
+local A = UI.ACCENT
+
+local ROW_H, ROWS = 17, 28
+local W = Next.PAGE_W
+
+local state = { tab = "ITEMS", period = "session", src = "ALL", kind = "ALL", char = "ALL", rarity = "ALL", offset = 0 }
+local page
+
+local COLS = {
+    ITEMS = {
+        { "Time", 0, 58 }, { "Source", 62, 70 }, { "Source Name", 136, 180 }, { "Item", 320, 258 },
+        { "Worth", 582, 90, "RIGHT" }, { "Character", 684, 110 },
+    },
+    XP = {
+        { "Time", 0, 58 }, { "Type", 62, 36 }, { "Source", 102, 70 }, { "Source Name", 176, 196 },
+        { "Gained", 376, 70, "RIGHT" }, { "Bonus", 456, 112 }, { "Faction", 572, 108 }, { "Character", 684, 110 },
+    },
+    ALL = {
+        { "Time", 0, 58 }, { "Type", 62, 70 }, { "Source", 136, 84 }, { "Name", 224, 206 },
+        { "Amount", 434, 86, "RIGHT" }, { "Zone", 530, 120 }, { "Lvl", 652, 26, "RIGHT" }, { "Character", 684, 110 },
+    },
+}
+local MAX_COLS = 8
+
+local KIND = { xp = "XP", rep = "Rep", money = "Money", cur = "Currency", level = "Level", prof = "Profession",
+    kill = "Kill", death = "Death", quest = "Quest", loot = "Item" }
+local SOURCE = { kill = "Kill", quest = "Quest", explore = "Exploring", other = "Other", loot = "Loot", vendor = "Vendor",
+    repair = "Repair", flight = "Flight", training = "Training", auction = "Auction", mail = "Mail", trade = "Trade",
+    guildbank = "Guild bank", create = "Created", turnin = "Turned in", accept = "Accepted", abandon = "Abandoned",
+    npc = "NPC", level = "Level up", normal = "Normal", elite = "Elite", rare = "Rare", boss = "Boss",
+    ["dungeon boss"] = "Dungeon boss", critter = "Critter" }
+local function SourceText(e)
+    local st = e.st
+    if e.k == "cur" then return st == "other" and "Other" or ("Game (" .. tostring(st) .. ")") end
+    if e.k == "prof" then return "Skill up" end
+    return SOURCE[st] or tostring(st or "")
+end
+
+local function Group(n)
+    n = math.floor((n or 0) + 0.5)
+    local s = tostring(math.abs(n))
+    local k
+    repeat s, k = s:gsub("^(%d+)(%d%d%d)", "%1,%2") until k == 0
+    return (n < 0 and "-" or "") .. s
+end
+local function Money(c)
+    c = c or 0
+    local S = MMT.StatsDashboard
+    local text = (S and S.Money) and S.Money(math.abs(c)) or ns.FormatMoney(math.abs(c))
+    return (c < 0 and "-" or "") .. text
+end
+local GREY = "|cff888888%s|r"
+local function Grey(s) return GREY:format(s) end
+
+local function ItemText(e)
+    local name = e.n or ("item " .. tostring(e.s or "?"))
+    local c = e.q and ITEM_QUALITY_COLORS and ITEM_QUALITY_COLORS[e.q]
+    local hex = c and c.hex or "|cffffffff"
+    return ("%d x %s[%s]|r"):format(e.a or 1, hex, name)
+end
+local equipCache = {}
+local function IsEquip(id)
+    if not id then return false end
+    if equipCache[id] == nil then
+        local loc = C_Item and C_Item.GetItemInfoInstant and select(4, ns.Safe(C_Item.GetItemInfoInstant, id))
+        equipCache[id] = type(loc) == "string" and loc ~= "" and loc ~= "INVTYPE_NON_EQUIP_IGNORE" and loc ~= "INVTYPE_BAG" or false
+    end
+    return equipCache[id]
+end
+
+---------------------------------------------------------------------------
+-- Periods and rows
+---------------------------------------------------------------------------
+local function DayStart(day)
+    local y, m, d = day:match("(%d+)-(%d+)-(%d+)")
+    return time({ year = tonumber(y), month = tonumber(m), day = tonumber(d), hour = 0 })
+end
+local function Range()
+    local L = ns.Ledger
+    if state.period == "session" then return L.sessionStart, nil end
+    local day = state.period == "today" and date("%Y-%m-%d") or state.period
+    local s = DayStart(day)
+    return s, s + 86400 + 3600   -- (+1 h: a day with a clock change)
+end
+local function PeriodChoices()
+    local L = ns.Ledger
+    local l = { { value = "session", text = "This session (since " .. date("%H:%M", L.sessionStart) .. ")" },
+                { value = "today", text = "Today" } }
+    local today = date("%Y-%m-%d")
+    for _, day in ipairs(L.Days()) do
+        if day ~= today then l[#l + 1] = { value = day, text = day } end
+    end
+    return l
+end
+
+local function InTab(e)
+    if state.tab == "ITEMS" then return e.k == "loot" or e.k == "money" end
+    if state.tab == "XP" then return e.k == "xp" or e.k == "rep" end
+    return true
+end
+local function Matches(e)
+    if not InTab(e) then return false end
+    if state.char ~= "ALL" and e.c ~= state.char then return false end
+    if state.src ~= "ALL" and tostring(e.st) ~= state.src then return false end
+    if state.tab == "ITEMS" then
+        if state.rarity ~= "ALL" and (e.k ~= "loot" or e.q ~= state.rarity) then return false end
+        if state.kind == "MONEY" then return e.k == "money" end
+        if state.kind == "EQUIP" or state.kind == "OTHER" then
+            return e.k == "loot" and IsEquip(e.s) == (state.kind == "EQUIP")
+        end
+        if state.kind == "IN" then return e.k == "loot" or (e.a or 0) > 0 end
+        if state.kind == "OUT" then return e.k == "money" and (e.a or 0) < 0 end
+        return true
+    end
+    if state.kind ~= "ALL" then return e.k == state.kind end
+    return true
+end
+
+local function PeriodEvents(match)
+    local s, b = Range()
+    return ns.Ledger.Events(match, s, b)
+end
+local function Rows()
+    local list = PeriodEvents(Matches)
+    local out = {}
+    for i = #list, 1, -1 do out[#out + 1] = list[i] end
+    return out
+end
+
+local function SourceChoices()
+    local l = { { value = "ALL", text = "All" } }
+    local seen = {}
+    for _, e in ipairs(PeriodEvents(InTab)) do
+        local v = tostring(e.st)
+        if e.st ~= nil and not seen[v] then
+            seen[v] = true
+            l[#l + 1] = { value = v, text = SourceText(e) }
+        end
+    end
+    table.sort(l, function(a, b)
+        if a.value == "ALL" then return true elseif b.value == "ALL" then return false end
+        return a.text < b.text
+    end)
+    return l
+end
+local function KindChoices()
+    if state.tab == "ITEMS" then
+        return { { value = "ALL", text = "All" }, { value = "IN", text = "Gains" }, { value = "OUT", text = "Money spent" },
+                 { value = "MONEY", text = "Money" }, { value = "EQUIP", text = "Equipment" }, { value = "OTHER", text = "Other Items" } }
+    end
+    if state.tab == "XP" then
+        return { { value = "ALL", text = "All" }, { value = "xp", text = "Experience" }, { value = "rep", text = "Reputation" } }
+    end
+    local l = { { value = "ALL", text = "All" } }
+    for _, k in ipairs({ "kill", "xp", "money", "loot", "quest", "rep", "cur", "death", "level", "prof" }) do
+        l[#l + 1] = { value = k, text = KIND[k] }
+    end
+    return l
+end
+local RARITY = { { 0, "Poor" }, { 1, "Common" }, { 2, "Uncommon" }, { 3, "Rare" }, { 4, "Epic" }, { 5, "Legendary" } }
+local function RarityChoices()
+    local l = { { value = "ALL", text = "All" } }
+    for _, r in ipairs(RARITY) do
+        local c = ITEM_QUALITY_COLORS and ITEM_QUALITY_COLORS[r[1]]
+        l[#l + 1] = { value = r[1], text = c and c.hex and (c.hex .. r[2] .. "|r") or r[2] }
+    end
+    return l
+end
+local function CharChoices()
+    local seen, l = {}, {}
+    for _, e in ipairs(PeriodEvents()) do
+        if e.c and not seen[e.c] then seen[e.c] = true l[#l + 1] = { value = e.c, text = ns.ShownName(e.c) } end
+    end
+    table.sort(l, function(a, b) return a.text < b.text end)
+    table.insert(l, 1, { value = "ALL", text = "All" })
+    return l
+end
+
+---------------------------------------------------------------------------
+-- Cells
+---------------------------------------------------------------------------
+local function Cells(e)
+    local t = { date("%H:%M:%S", e.t) }
+    local char = e.c and ns.ShownName(e.c) or "?"
+    local unknown = Grey("unknown")
+    if state.tab == "ITEMS" then
+        t[2] = SourceText(e)
+        if e.k == "money" then
+            t[3] = e.n or (e.st == "loot" and unknown or "")
+            t[4] = (e.a or 0) < 0 and ("|cffff7070%s|r"):format(Money(e.a)) or Money(e.a)
+            t[5] = ""
+        else
+            t[3] = e.r and not (e.r):find("|H") and e.r or (e.st == "loot" and unknown or "")
+            t[4] = ItemText(e)
+            local w = (e.v or 0) * (e.a or 1)
+            t[5] = w > 0 and Grey(Money(w)) or "-"
+        end
+        t[6] = char
+    elseif state.tab == "XP" then
+        t[2] = e.k == "xp" and "XP" or "Rep"
+        t[3] = SourceText(e)
+        t[4] = e.k == "xp" and (e.n or (e.st == "other" and Grey("not told by the game") or unknown))
+            or (e.r or (e.st ~= "other" and unknown) or "")
+        local a = e.a or 0
+        t[5] = (e.k == "rep" and a > 0) and ("+" .. Group(a)) or Group(a)
+        local bonus = {}
+        if e.rb then bonus[#bonus + 1] = "+" .. Group(e.rb) .. " rested" end
+        if e.gb then bonus[#bonus + 1] = "+" .. Group(e.gb) .. " group" end
+        t[6] = Grey(table.concat(bonus, ", "))
+        t[7] = e.k == "rep" and (e.n or "?") or ""
+        t[8] = char
+    else
+        t[2] = KIND[e.k] or tostring(e.k)
+        t[3] = SourceText(e)
+        t[4] = e.k == "loot" and ItemText(e):gsub("^%d+ x ", "") or (e.n or "")
+        if e.k == "money" then t[5] = Money(e.a)
+        elseif e.k == "loot" then t[5] = Group(e.a or 1) .. " x"
+        elseif e.k == "prof" then t[5] = Group(e.s or 0)
+        elseif (e.k == "xp" or e.k == "rep") and (e.a or 0) > 0 then t[5] = "+" .. Group(e.a)
+        else t[5] = Group(e.a or 0) end
+        t[6] = Grey(ns.Ledger.ZoneName(e.z) or e.z or "")
+        t[7] = e.lv and tostring(e.lv) or ""
+        t[8] = char
+    end
+    return t
+end
+
+local function Totals(rows)
+    if #rows == 0 then return Grey("Nothing in this period yet.") end
+    local n = ("%d %s"):format(#rows, #rows == 1 and "entry" or "entries")
+    local function L(s) return "   |cffaaaaaa" .. s .. "|r " end
+    if state.tab == "ITEMS" then
+        local mIn, mOut, items, worth = 0, 0, 0, 0
+        for _, e in ipairs(rows) do
+            if e.k == "money" then
+                if (e.a or 0) > 0 then mIn = mIn + e.a else mOut = mOut - (e.a or 0) end
+            else
+                items = items + (e.a or 1)
+                worth = worth + (e.v or 0) * (e.a or 1)
+            end
+        end
+        return n .. L("Money in") .. Money(mIn) .. L("Money out") .. Money(mOut) .. L("Items") .. Group(items)
+            .. L("Worth (vendor)") .. Money(worth) .. L("Total in") .. Money(mIn + worth)
+    elseif state.tab == "XP" then
+        local xp, rested, group, rep = 0, 0, 0, 0
+        for _, e in ipairs(rows) do
+            if e.k == "xp" then
+                xp, rested, group = xp + (e.a or 0), rested + (e.rb or 0), group + (e.gb or 0)
+            else rep = rep + (e.a or 0) end
+        end
+        return n .. L("Experience") .. Group(xp) .. L("of it rested") .. Group(rested) .. L("group") .. Group(group)
+            .. L("Reputation") .. Group(rep)
+    end
+    local count = {}
+    for _, e in ipairs(rows) do count[e.k] = (count[e.k] or 0) + 1 end
+    local parts = {}
+    for _, k in ipairs({ "kill", "xp", "money", "loot", "quest", "rep", "cur", "death", "level", "prof" }) do
+        if count[k] then parts[#parts + 1] = "|cffaaaaaa" .. KIND[k] .. "|r " .. count[k] end
+    end
+    return n .. "   " .. table.concat(parts, "   ")
+end
+
+---------------------------------------------------------------------------
+-- The page
+---------------------------------------------------------------------------
+local function Redraw()
+    if not (page and page:IsVisible()) then return end
+    for _, b in ipairs(page.tabs) do b.Update() end
+    page.fRarity:SetShown(state.tab == "ITEMS")
+    for _, d in ipairs({ page.period, page.fSrc, page.fKind, page.fChar, page.fRarity }) do d.Refresh() end
+    local cols = COLS[state.tab]
+    for i = 1, MAX_COLS do
+        local h, col = page.head[i], cols[i]
+        h:ClearAllPoints()
+        if col then
+            h:SetPoint("TOPLEFT", page.table, "TOPLEFT", col[2] + 4, 0)
+            h:SetWidth(col[3]) h:SetJustifyH(col[4] or "LEFT") h:SetText(col[1])
+        else h:SetText("") end
+    end
+    local rows = Rows()
+    state.offset = math.max(0, math.min(state.offset, #rows - ROWS))
+    for r, row in ipairs(page.rows) do
+        local e = rows[r + state.offset]
+        row.e = e
+        local cells = e and Cells(e) or {}
+        for i = 1, MAX_COLS do
+            local fs, col = row.cells[i], cols[i]
+            fs:ClearAllPoints()
+            if col then
+                fs:SetPoint("LEFT", row, "LEFT", col[2] + 4, 0)
+                fs:SetWidth(col[3]) fs:SetJustifyH(col[4] or "LEFT")
+                fs:SetText(cells[i] or "") fs:Show()
+            else fs:Hide() end
+        end
+    end
+    page.up:SetShown(state.offset > 0)
+    page.down:SetShown(state.offset + ROWS < #rows)
+    page.total:SetText(Totals(rows))
+    page.count:SetText(#rows > ROWS and Grey(("%d-%d of %d"):format(state.offset + 1, math.min(#rows, state.offset + ROWS), #rows)) or "")
+end
+local redrawSoon = ns.Coalesce(Redraw, 0.5)
+
+local function Scroll(delta)
+    state.offset = math.max(0, state.offset - delta * 3)
+    Redraw()
+end
+
+local function Tooltip(row)
+    local e = row.e
+    if not e then return end
+    GameTooltip:SetOwner(row, "ANCHOR_CURSOR")
+    if e.k == "loot" and e.s then
+        GameTooltip:SetHyperlink("item:" .. e.s)
+    else
+        GameTooltip:SetText((KIND[e.k] or e.k) .. ": " .. SourceText(e))
+    end
+    GameTooltip:AddLine(date("%Y-%m-%d %H:%M:%S", e.t), 1, 1, 1)
+    local zone = ns.Ledger.ZoneName(e.z)
+    GameTooltip:AddLine(("%s, level %s%s"):format(ns.ShownName(e.c or "?"), tostring(e.lv or "?"), zone and (" - " .. zone) or ""), 0.8, 0.8, 0.8)
+    if e.r and e.k == "quest" then GameTooltip:AddLine("Rewards: " .. e.r:gsub("|", " "):gsub("  +", " "), 0.8, 0.8, 0.8, true) end
+    if e.i then
+        for _, run in ipairs(ns.Ledger.Runs()) do
+            if run.id == e.i then GameTooltip:AddLine("In the instance run: " .. tostring(run.n), A[1], A[2], A[3]) break end
+        end
+    end
+    if e.s and e.k ~= "loot" and e.k ~= "prof" and e.k ~= "level" then GameTooltip:AddLine("Source ID: " .. tostring(e.s), 0.6, 0.6, 0.6) end
+    GameTooltip:Show()
+end
+
+Next.RegisterPage("livefeed", function(body)
+    page = body
+    -- tabs
+    body.tabs = {}
+    local x = 0
+    for _, t in ipairs({ { "ITEMS", "Items/Gold" }, { "XP", "XP/Reputation" }, { "ALL", "All events" } }) do
+        local b = CreateFrame("Button", nil, body)
+        local label = UI.Label(b, t[2], "GameFontNormal")
+        label:SetPoint("CENTER", 0, 1)
+        b:SetSize(label:GetStringWidth() + 28, 24)
+        b:SetPoint("TOPLEFT", x, 0)
+        x = x + b:GetWidth() + 4
+        local under = b:CreateTexture(nil, "OVERLAY")
+        under:SetColorTexture(A[1], A[2], A[3], 1)
+        under:SetPoint("BOTTOMLEFT") under:SetPoint("BOTTOMRIGHT")
+        under:SetHeight(2)
+        local hl = b:CreateTexture(nil, "HIGHLIGHT")
+        hl:SetAllPoints() hl:SetColorTexture(1, 1, 1, 0.04)
+        b.Update = function()
+            local on = state.tab == t[1]
+            under:SetShown(on)
+            if on then label:SetTextColor(1, 1, 1) else label:SetTextColor(0.6, 0.6, 0.6) end
+        end
+        b:SetScript("OnClick", function()
+            if state.tab == t[1] then return end
+            state.tab, state.src, state.kind, state.rarity, state.offset = t[1], "ALL", "ALL", "ALL", 0
+            Redraw()
+        end)
+        body.tabs[#body.tabs + 1] = b
+    end
+    local line = body:CreateTexture(nil, "ARTWORK")
+    line:SetColorTexture(1, 1, 1, 0.08)
+    line:SetPoint("TOPLEFT", 0, -24) line:SetPoint("TOPRIGHT", 0, -24)
+    line:SetHeight(1)
+    body.period = UI.Dropdown(body, 260, "Period", PeriodChoices, function() return state.period end,
+        function(v) state.period, state.char, state.src, state.offset = v, "ALL", "ALL", 0 Redraw() end)
+    body.period:SetPoint("TOPRIGHT", 0, -1)
+    UI.Tooltip(body.period, "Period", "This session (since the last login or /reload, like MMT Live Statistics), today, or an earlier day. Kept for 60 days.")
+
+    -- filters
+    body.fSrc = UI.Dropdown(body, 190, "Source", SourceChoices, function() return state.src end,
+        function(v) state.src, state.offset = v, 0 Redraw() end)
+    body.fSrc:SetPoint("TOPLEFT", 0, -34)
+    body.fKind = UI.Dropdown(body, 190, "Type", KindChoices, function() return state.kind end,
+        function(v) state.kind, state.offset = v, 0 Redraw() end)
+    body.fKind:SetPoint("LEFT", body.fSrc, "RIGHT", 8, 0)
+    body.fChar = UI.Dropdown(body, 190, "Character", CharChoices, function() return state.char end,
+        function(v) state.char, state.offset = v, 0 Redraw() end)
+    body.fChar:SetPoint("LEFT", body.fKind, "RIGHT", 8, 0)
+    body.fRarity = UI.Dropdown(body, 190, "Rarity", RarityChoices, function() return state.rarity end,
+        function(v) state.rarity, state.offset = v, 0 Redraw() end)
+    body.fRarity:SetPoint("LEFT", body.fChar, "RIGHT", 8, 0)
+    UI.Tooltip(body.fSrc, "Source", "Where it came from, as the new tracking sees it (only the sources in this period are listed).")
+    UI.Tooltip(body.fChar, "Character", "The new tracking records the character of this client only (Session Details shows the whole team).")
+
+    -- table
+    local tbl = CreateFrame("Frame", nil, body)
+    tbl:SetPoint("TOPLEFT", 0, -70)
+    tbl:SetSize(W, ROW_H * (ROWS + 1))
+    body.table = tbl
+    body.head = {}
+    for i = 1, MAX_COLS do
+        local h = UI.Label(tbl, "", "GameFontNormalSmall")
+        h:SetTextColor(A[1], A[2], A[3])
+        h:SetWordWrap(false)
+        body.head[i] = h
+    end
+    body.rows = {}
+    for r = 1, ROWS do
+        local row = CreateFrame("Button", nil, tbl)
+        row:SetPoint("TOPLEFT", 0, -ROW_H * r + 3)
+        row:SetSize(W, ROW_H)
+        local bg = row:CreateTexture(nil, "BACKGROUND")
+        bg:SetAllPoints()
+        bg:SetColorTexture(1, 1, 1, r % 2 == 0 and 0.03 or 0)
+        local hl = row:CreateTexture(nil, "HIGHLIGHT")
+        hl:SetAllPoints() hl:SetColorTexture(1, 1, 1, 0.05)
+        row.cells = {}
+        for i = 1, MAX_COLS do
+            local fs = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+            fs:SetWordWrap(false)
+            row.cells[i] = fs
+        end
+        row:SetScript("OnEnter", Tooltip)
+        row:SetScript("OnLeave", function() GameTooltip:Hide() end)
+        row:SetScript("OnClick", function(self)
+            local e = self.e
+            if e and e.k == "loot" and e.s and IsModifiedClick and IsModifiedClick("CHATLINK") and ChatEdit_InsertLink then
+                local link = select(2, ns.Safe(GetItemInfo, e.s))
+                if link then ChatEdit_InsertLink(link) end
+            end
+        end)
+        body.rows[r] = row
+    end
+    tbl:EnableMouseWheel(true)
+    tbl:SetScript("OnMouseWheel", function(_, delta) Scroll(delta) end)
+    body.up = UI.ScrollArrow(body, "UP", function() Scroll(1) end)
+    body.up:SetPoint("BOTTOM", tbl, "TOP", 0, 1)
+    body.down = UI.ScrollArrow(body, "DOWN", function() Scroll(-1) end)
+    body.down:SetPoint("TOP", tbl, "BOTTOM", 0, -1)
+
+    local sep = body:CreateTexture(nil, "ARTWORK")
+    sep:SetColorTexture(1, 1, 1, 0.12)
+    sep:SetHeight(1)
+    sep:SetPoint("TOPLEFT", tbl, "BOTTOMLEFT", 0, -14) sep:SetPoint("TOPRIGHT", tbl, "BOTTOMRIGHT", 0, -14)
+    body.total = UI.Label(body, "", "GameFontHighlightSmall")
+    body.total:SetPoint("TOPLEFT", sep, "BOTTOMLEFT", 4, -6)
+    body.total:SetJustifyH("LEFT")
+    body.count = UI.Label(body, "", "GameFontHighlightSmall")
+    body.count:SetPoint("TOPRIGHT", sep, "BOTTOMRIGHT", -4, -6)
+
+    body.Refresh = Redraw
+    body:SetScript("OnShow", Redraw)
+end)
+
+-- new events: redrawn twice a second at most, while the page is shown
+ns.Ledger.Listen(function() if page and page:IsVisible() then redrawSoon() end end)

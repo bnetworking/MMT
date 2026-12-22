@@ -26,6 +26,7 @@ local SLIDE_FROM, SLIDE_TIME = 40, 0.22
 -- CORE navigation, in this order; tabs = sub-pages shown as tabs at the top of the page
 local CORE = {
     { key = "dashboard",   title = "Dashboard", desc = "Everything you need to know about all your current teams." },
+    { key = "livefeed",    title = "Live Feed", desc = "Everything this character gains or loses, as it happens (the new MMT next tracking)." },
     { key = "team",        title = "My Team", tabs = { { key = "team", title = "Team", legacy = "team" }, { key = "roles", title = "Roles", legacy = "roles" } } },
     { key = "automations", title = "Automations" },
     { key = "trade",       title = "Vendor/Trade/Mail" },
