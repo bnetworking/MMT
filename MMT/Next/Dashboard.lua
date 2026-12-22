@@ -63,6 +63,41 @@ local function Remaining(sec)
 end
 local function When(at) return date("%Y-%m-%d %H:%M", at) end
 
+local function InList(list, v)
+    for _, x in ipairs(list) do if x == v then return true end end
+    return false
+end
+
+-- Revealing a name: a click on a character shows its first name, the next its full
+-- name, the next (or 5 seconds after the last click) the privacy name again.
+-- Only on this screen; everything else keeps the privacy setting.
+local REVEAL_TIME = 5
+local revealed = {}     -- [key] = { stage = 1 first / 2 full, at = GetTime() of the click }
+local revealTables = {} -- tables to redraw when a name changes back
+local function RevealText(key)
+    local r = revealed[key]
+    if not r then return nil end
+    if r.stage == 1 then return ns.RealFirst(key) end
+    return ns.RealName(key)
+end
+local function RedrawRevealed()
+    for _, t in ipairs(revealTables) do
+        if t:IsVisible() and t.lastList then t:Fill(t.lastList, t.lastEmpty) end
+    end
+end
+local function Reveal(key)
+    local r = revealed[key]
+    if not r then r = { stage = 0 } revealed[key] = r end
+    r.stage = r.stage + 1
+    if r.stage > 2 then revealed[key] = nil RedrawRevealed() return end
+    local at = GetTime()
+    r.at = at
+    C_Timer.After(REVEAL_TIME, function()
+        if revealed[key] and revealed[key].at == at then revealed[key] = nil RedrawRevealed() end
+    end)
+    RedrawRevealed()
+end
+
 ---------------------------------------------------------------------------
 -- Building blocks: tile, table, panel
 ---------------------------------------------------------------------------
@@ -99,16 +134,37 @@ local function Tile(parent, label)
     return t
 end
 
--- columns: { { title, x }, ... }; Fill(rows): row = { "cell", ..., color = {r,g,b}, first = {r,g,b} }
-local function Table(parent, width, columns, maxRows)
+-- columns: { { title, x }, ... }; Fill(rows): row = { "cell", ..., color = {r,g,b}, first = {r,g,b},
+-- sort = { value per column } }. sortable: clicking a heading sorts by it, ascending,
+-- then descending, then back to the order the rows came in.
+local function Table(parent, width, columns, maxRows, sortable)
     local f = CreateFrame("Frame", nil, parent)
     f:SetWidth(width)
     UI.Fill(f, 1, 1, 1, 0.02)
     UI.Border(f, 1, 1, 1, 0.06)
-    for _, col in ipairs(columns) do
-        local l = UI.Label(f, col[1], "GameFontNormal")
-        l:SetPoint("TOPLEFT", col[2] + 10, -6)
+    f.heads = {}
+    for c, col in ipairs(columns) do
+        local h = CreateFrame("Button", nil, f)
+        local nextX = columns[c + 1] and columns[c + 1][2] or width
+        h:SetSize(nextX - col[2], ROW_H)
+        h:SetPoint("TOPLEFT", col[2], -3)
+        local l = UI.Label(h, col[1], "GameFontNormal")
+        l:SetPoint("LEFT", 10, 0)
         l:SetTextColor(A[1], A[2], A[3])
+        h.label = l
+        if sortable then
+            local hl = h:CreateTexture(nil, "HIGHLIGHT")
+            hl:SetAllPoints(); hl:SetColorTexture(1, 1, 1, 0.04)
+            h:SetScript("OnClick", function()
+                if f.sortCol ~= c then f.sortCol, f.sortDesc = c, false
+                elseif not f.sortDesc then f.sortDesc = true
+                else f.sortCol, f.sortDesc = nil, false end
+                if f.lastList then f:Fill(f.lastList, f.lastEmpty) end
+            end)
+        else
+            h:EnableMouse(false)
+        end
+        f.heads[c] = h
     end
     f.rows = {}
     for r = 1, maxRows do
@@ -117,6 +173,17 @@ local function Table(parent, width, columns, maxRows)
         row:SetPoint("TOPLEFT", 1, -6 - ROW_H * r)
         if r % 2 == 0 then UI.Fill(row, 1, 1, 1, 0.025) end
         row.cells = {}
+        row.hit = CreateFrame("Button", nil, row)   -- over the character's name (reveal)
+        row.hit:SetHeight(ROW_H)
+        row.hit:SetScript("OnClick", function() if row.key then Reveal(row.key) end end)
+        row.hit:SetScript("OnEnter", function(self)
+            GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+            GameTooltip:SetText("Click: first name, again: full name", 1, 1, 1)
+            GameTooltip:AddLine(("Back to the privacy name with a third click or after %d seconds."):format(REVEAL_TIME), 0.8, 0.8, 0.8, true)
+            GameTooltip:Show()
+        end)
+        row.hit:SetScript("OnLeave", function() GameTooltip:Hide() end)
+        row.hit:Hide()
         for c, col in ipairs(columns) do
             local l = UI.Label(row, "")
             l:SetPoint("LEFT", col[2] + 9, 0)
@@ -130,16 +197,55 @@ local function Table(parent, width, columns, maxRows)
     end
     f.more = UI.Label(f, "")
     f.more:SetTextColor(0.55, 0.55, 0.55)
+    revealTables[#revealTables + 1] = f
     function f:Fill(list, emptyText)
+        self.lastList, self.lastEmpty = list, emptyText
+        for c, h in ipairs(self.heads) do
+            h.label:SetText(columns[c][1] .. (self.sortCol == c and (self.sortDesc and "  v" or "  ^") or ""))
+        end
+        if self.sortCol then
+            local col, desc, idx = self.sortCol, self.sortDesc, {}
+            for i, e in ipairs(list) do idx[e] = i end
+            local sorted = {}
+            for i, e in ipairs(list) do sorted[i] = e end
+            table.sort(sorted, function(a, b)
+                local x, y = a.sort and a.sort[col], b.sort and b.sort[col]
+                if type(x) == "string" then x = x:lower() end
+                if type(y) == "string" then y = y:lower() end
+                if x == nil and y == nil or x == y or type(x) ~= type(y) then
+                    if x == nil and y ~= nil then return false end
+                    if y == nil and x ~= nil then return true end
+                    return idx[a] < idx[b]
+                end
+                if desc then return x > y end
+                return x < y
+            end)
+            list = sorted
+        end
         local n = math.min(#list, maxRows)
         for r, row in ipairs(self.rows) do
             local e = list[r]
             row:SetShown(e ~= nil)
+            row.key = e and e.reveal
+            row.hit:SetShown(row.key ~= nil and r <= maxRows)
             if e then
+                local rc = e.revealCol or 1
                 for c, cell in ipairs(row.cells) do
-                    cell:SetText(e[c] or "")
+                    local text = e[c] or ""
                     local col = (c == 1 and e.first) or e.color or { 0.85, 0.85, 0.85 }
+                    if c == rc and e.reveal then
+                        local real = RevealText(e.reveal)
+                        if real then text, col = real, { 1, 0.82, 0 } end
+                    end
+                    cell:SetText(text)
                     cell:SetTextColor(col[1], col[2], col[3])
+                end
+                if row.key then
+                    local x = columns[rc][2]
+                    local nextX = columns[rc + 1] and columns[rc + 1][2] or width
+                    row.hit:ClearAllPoints()
+                    row.hit:SetPoint("LEFT", x, 0)
+                    row.hit:SetWidth(nextX - x)
                 end
             end
         end
@@ -343,23 +449,80 @@ Def({ key = "gold", label = "Total gold", needs = "Statistics",
         hint:SetTextColor(0.55, 0.55, 0.55)
         UI.Tooltip(box, "Account name", "WoW1, WoW2, ...: the lowest name no other account of the team uses, like the licenses in your Battle.net account. Type your own (up to 16 characters) and press Enter to match your licenses; empty it and press Enter for the automatic name. Shared with the team.")
         nameRow:SetShown(S ~= nil)
+        -- filter: all, one account or one profile
+        local filter = "ALL"
+        local function Choices()
+            local l = { { value = "ALL", text = "All characters" } }
+            local seen = {}
+            local accounts = {}
+            for _, e in ipairs(S and S.GoldByChar() or {}) do
+                if not seen[e.account] then seen[e.account] = true accounts[#accounts + 1] = e end
+            end
+            if #accounts > 0 then
+                l[#l + 1] = { header = true, text = "Account" }
+                for _, e in ipairs(accounts) do l[#l + 1] = { value = "acc:" .. e.account, text = e.account .. (e.own and " (this)" or "") } end
+            end
+            local profiles = {}
+            for name in pairs(MMTDB.profiles or {}) do profiles[#profiles + 1] = name end
+            table.sort(profiles)
+            if #profiles > 0 then
+                l[#l + 1] = { header = true, text = "Profile" }
+                for _, name in ipairs(profiles) do l[#l + 1] = { value = "prof:" .. name, text = name .. (name == ns.profileName and " (active)" or "") } end
+            end
+            return l
+        end
+        local dd = UI.Dropdown(nameRow, 280, "Show", Choices, function() return filter end, function(v) filter = v p:Refresh() end)
+        dd:SetPoint("RIGHT", 0, 0)
+        dd:SetShown(S ~= nil)
         local top = p.top - (S and 30 or 0)
-        local tbl = Table(p, Next.PAGE_W, { { "Character", 0 }, { "Gold", 220 }, { "Account", 380 }, { "Profiles", 540 } }, 16)
+        local tbl = Table(p, Next.PAGE_W, { { "Slot #", 0 }, { "Character", 64 }, { "Gold", 260 }, { "Account", 410 }, { "Profiles", 570 } }, 16, true)
         tbl:SetPoint("TOPLEFT", 0, top)
+
+        -- the slot of a character: in the active profile, else in the first other profile it is in
+        local function SlotOf(key)
+            for i, k in ipairs(ns.SortedMembers()) do if k == key then return i, true end end
+            for _, name in ipairs(ns.ProfilesOf(key)) do
+                local team = MMTDB.profiles[name] and MMTDB.profiles[name].team
+                if team and team[key] then
+                    local n = 1
+                    for k, m in pairs(team) do
+                        local o, mine = m.order or 999, team[key].order or 999
+                        if k ~= key and (o < mine or (o == mine and k < key)) then n = n + 1 end
+                    end
+                    return n, false
+                end
+            end
+        end
+
         function p:Refresh()
             local rows = {}
-            for _, e in ipairs(S and S.GoldByChar() or {}) do
+            for i, e in ipairs(S and S.GoldByChar() or {}) do
                 local profiles = ns.ProfilesOf(e.key)
-                rows[#rows + 1] = { ns.ShownName(e.key), Money(e.g), e.account .. (e.own and "  |cff888888(this)|r" or ""),
-                    #profiles > 0 and table.concat(profiles, ", ") or "|cff888888-|r", first = { 1, 1, 1 } }
+                local show = filter == "ALL"
+                    or filter == "acc:" .. e.account
+                    or (filter:sub(1, 5) == "prof:" and InList(profiles, filter:sub(6)))
+                if show then
+                    local slot, active = SlotOf(e.key)
+                    local row = { slot and (active and tostring(slot) or ("|cff888888%d|r"):format(slot)) or "|cff888888-|r",
+                        ns.ShownName(e.key), Money(e.g), e.account .. (e.own and "  |cff888888(this)|r" or ""),
+                        #profiles > 0 and table.concat(profiles, ", ") or "|cff888888-|r",
+                        sort = { slot and ((active and 0 or 1000) + slot) or 9999, ns.ShownName(e.key), e.g, e.account, profiles[1] },
+                        reveal = e.key, revealCol = 2 }
+                    -- default order: the active profile's team first, in slot order; then the rest
+                    -- by account (this one first) and gold, as Statistics gives them
+                    row.order = active and slot or (1000 + i)
+                    rows[#rows + 1] = row
+                end
             end
+            table.sort(rows, function(a, b) return a.order < b.order end)
             if S then
                 local name, custom = S.AccountName()
                 if not box:HasFocus() then box:SetText(custom and name or "") end
                 box.UpdatePlaceholder()
                 hint:SetText(custom and "(renamed)" or ("automatic: " .. name))
+                dd.Refresh()
             end
-            tbl:Fill(rows, S and "No gold recorded yet." or "Needs the Statistics module.")
+            tbl:Fill(rows, S and (filter == "ALL" and "No gold recorded yet." or "No character matches.") or "Needs the Statistics module.")
             p:SetHeight(-top + tbl:GetHeight())
         end
         return p
@@ -398,7 +561,7 @@ Def({ key = "crafts", label = "Craft cooldowns available", needs = "Statistics",
             for _, e in ipairs(S and S.CraftCooldowns() or {}) do
                 local left = e.readyAt > 0 and e.readyAt - now or 0
                 rows[#rows + 1] = { ns.ShownName(e.key), e.type, Remaining(left), left > 0 and When(e.readyAt) or "now",
-                    color = left > 0 and { 0.8, 0.8, 0.8 } or GREEN, first = { 1, 1, 1 } }
+                    color = left > 0 and { 0.8, 0.8, 0.8 } or GREEN, first = { 1, 1, 1 }, reveal = e.key }
             end
             tbl:Fill(rows, S and "No craft cooldowns known yet." or "Needs the Statistics module.")
             for _, c in ipairs(p.checks) do c.Refresh() end
@@ -447,7 +610,7 @@ Def({ key = "instances", label = "Instances this hour", needs = "Statistics",
             for _, e in ipairs(list) do
                 -- an entry takes up its slot until an hour after it
                 rows[#rows + 1] = { date("%H:%M", e.enter), e.name or "(removed from the list)", e.key and ns.ShownName(e.key) or "",
-                    date("%H:%M", e.enter + 3600), first = { 1, 1, 1 } }
+                    date("%H:%M", e.enter + 3600), first = { 1, 1, 1 }, reveal = e.key, revealCol = 3 }
             end
             local n = #list
             p.summary:SetText(S and (("%d of %d used%s"):format(n, cap,
@@ -500,7 +663,7 @@ Def({ key = "quests", label = "Quests ready to turn in", needs = "Quest Tracker"
                 for _, e in ipairs(Q.Members()) do
                     rows[#rows + 1] = { ns.ShownName(e.key), e.known and tostring(e.ready) or "-", e.known and tostring(e.total) or "-",
                         e.known and table.concat(e.readyTitles, ", ") or "not synced yet",
-                        color = e.ready > 0 and GREEN or nil, first = { 1, 1, 1 } }
+                        color = e.ready > 0 and GREEN or nil, first = { 1, 1, 1 }, reveal = e.key }
                 end
                 for _, e in ipairs(Q.Unshared()) do
                     local names = {}
@@ -552,7 +715,7 @@ Def({ key = "mail", label = "Mails in inbox",
             local rows = {}
             for _, e in ipairs(list) do
                 rows[#rows + 1] = { ns.ShownName(e[1]), tostring(e[2] or 0), Ago(e[3]), waiting[e[1]] and "|cff4fb3ffyes|r" or "",
-                    first = { 1, 1, 1 } }
+                    first = { 1, 1, 1 }, reveal = e[1] }
             end
             tbl:Fill(rows, "No counts yet: open a mailbox once on each character.")
             p:SetHeight(-p.top + tbl:GetHeight())
