@@ -666,4 +666,34 @@ MMT.StatsDashboard = {
         return out
     end,
     Money = function(copper) return mod.Money(copper) end,
+    -- this account's instance entries of the last hour (the game allows `cap` per hour):
+    -- cap, { { enter, name, key }, ... } oldest first
+    Instances = function()
+        local list, since = {}, time() - 3600
+        for key, c in pairs(mod.Store().chars) do
+            for _, r in ipairs(c.runs or {}) do
+                if (r.enter or 0) > since then list[#list + 1] = { enter = r.enter, name = r.n, key = key } end
+            end
+            for _, t in ipairs(c.removedRuns or {}) do
+                if t > since then list[#list + 1] = { enter = t, key = key } end
+            end
+        end
+        table.sort(list, function(a, b) return a.enter < b.enter end)
+        return mod.INSTANCES_PER_HOUR or 5, list
+    end,
+    -- gold of every known character: { { key, g, own = this account }, ... } richest first
+    GoldByChar = function()
+        local out, own = {}, mod.AccountId()
+        for _, id in ipairs(mod.AccountIds()) do
+            local a = mod.Account(id)
+            for key, c in pairs(a and a.chars or {}) do
+                if tonumber(c.g) then out[#out + 1] = { key = key, g = c.g, own = id == own } end
+            end
+        end
+        table.sort(out, function(a, b) return a.g > b.g end)
+        return out
+    end,
+    -- quick settings: Statistics options
+    Get = function(key) return M.db[key] end,
+    Set = function(key, v) M.db[key] = v end,
 }

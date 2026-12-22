@@ -1,39 +1,50 @@
 -- MMT next: the Dashboard page.
---   * tiles: total gold (all characters of all known accounts), mails in the inbox
---     (as counted at each character's last mailbox visit), craft cooldowns ready
---   * a small chart: gold earned / spent per day over the last 7 days (all accounts)
--- Clicking the craft cooldown tile opens a list below the tiles: Character |
--- Cooldown type | Remaining | Available (date and time).
--- Gold, craft cooldowns and earned / spent come from the Statistics module (MMT.StatsDashboard);
--- without it those show a dash and a hint.
+--
+-- One row of up to 4 tiles, each one number about all your characters. Clicking a
+-- tile opens its panel below the tiles (details for every character, plus the
+-- settings that belong to the topic as quick settings); clicking it again closes
+-- it. With no panel open, the area below shows gold earned / spent over the last
+-- 7 days. The cogwheel (top right) chooses which tiles are shown and their order.
+--
+-- Tiles: Gold, Craft cooldowns, Instances, Quests (shown by default), Mail.
+-- Data: Statistics (MMT.StatsDashboard: gold, craft cooldowns, instances, earned /
+-- spent, mail of other accounts), Quest Tracker (MMT.QuestDashboard), the core
+-- (mail counts of this account). A tile whose module is off shows a dash.
+--
+-- Saved account-wide in MMTDB.next: dashOrder (all tile keys, in order) and
+-- dashOn ([key] = true for the shown ones, at most MAX_TILES).
 
 local _, ns = ...
 local UI = ns.UI
 local Next = ns.Next
+local A = UI.ACCENT
 
-local TILE_W, TILE_H, TILE_GAP = 180, 58, 10
-local CHART_H = 190
-local DAYS = 7
+local MAX_TILES, TILE_GAP, TILE_H = 4, 10, 58
+local TILE_W = math.floor((Next.PAGE_W - (MAX_TILES - 1) * TILE_GAP) / MAX_TILES)
+local CHART_H, DAYS = 190, 7
+local ROW_H = 20
 local GOLD_ICON = "|TInterface\\MoneyFrame\\UI-GoldIcon:0:0:2:0|t"
 local EARN, SPEND = { 0.4, 0.85, 0.4 }, { 0.93, 0.4, 0.4 }
+local GREEN, AMBER, RED, GREY = { 0.4, 0.85, 0.4 }, { 1, 0.8, 0.2 }, { 1, 0.4, 0.4 }, { 0.5, 0.5, 0.5 }
 
 local function Stats() return rawget(_G, "MMT") and MMT.StatsDashboard end
+local function Quests() return rawget(_G, "MMT") and MMT.QuestDashboard end
 
--- 1234567 -> "1,234,567"
-local function Group(n)
+---------------------------------------------------------------------------
+-- Formatting
+---------------------------------------------------------------------------
+local function Group(n)   -- 1234567 -> "1,234,567"
     local s = tostring(math.floor(n + 0.5))
     local sep = (type(LARGE_NUMBER_SEPARATOR) == "string" and LARGE_NUMBER_SEPARATOR ~= "") and LARGE_NUMBER_SEPARATOR or ","
     local out = s:reverse():gsub("(%d%d%d)", "%1" .. sep):reverse()
     if out:sub(1, #sep) == sep then out = out:sub(#sep + 1) end
     return out
 end
-
 local function Money(copper)
     local S = Stats()
     if S and S.Money then return S.Money(copper) end
     return Group(copper / 10000) .. "g"
 end
-
 local function Ago(at)
     if not at then return "?" end
     local s = math.max(0, time() - at)
@@ -41,14 +52,21 @@ local function Ago(at)
     if s < 86400 then return ("%d h ago"):format(math.floor(s / 3600)) end
     return ("%d days ago"):format(math.floor(s / 86400))
 end
+local function Remaining(sec)
+    if sec <= 0 then return "Ready" end
+    local d, h, m = math.floor(sec / 86400), math.floor(sec % 86400 / 3600), math.floor(sec % 3600 / 60)
+    if d > 0 then return ("%dd %dh"):format(d, h) end
+    if h > 0 then return ("%dh %dm"):format(h, m) end
+    return ("%dm"):format(math.max(1, m))
+end
+local function When(at) return date("%Y-%m-%d %H:%M", at) end
 
 ---------------------------------------------------------------------------
--- Tiles (like Statistics > Kills)
+-- Building blocks: tile, table, panel
 ---------------------------------------------------------------------------
-local function Tile(parent, i, label)
-    local t = CreateFrame("Frame", nil, parent)
+local function Tile(parent, label)
+    local t = CreateFrame("Button", nil, parent)
     t:SetSize(TILE_W, TILE_H)
-    t:SetPoint("TOPLEFT", (i - 1) * (TILE_W + TILE_GAP), 0)
     UI.Fill(t, 1, 1, 1, 0.03)
     UI.Border(t, 1, 1, 1, 0.08)
     t.number = UI.Label(t, "-", "GameFontHighlightLarge")
@@ -57,184 +75,114 @@ local function Tile(parent, i, label)
     t.label = UI.Label(t, label)
     t.label:SetPoint("TOP", t.number, "BOTTOM", 0, -3)
     t.label:SetTextColor(0.6, 0.6, 0.6)
-    t.border = CreateFrame("Frame", nil, t)   -- accent frame while its list is open
+    t.border = CreateFrame("Frame", nil, t)   -- accent frame while its panel is open
     t.border:SetAllPoints()
-    UI.Border(t.border, ns.UI.ACCENT[1], ns.UI.ACCENT[2], ns.UI.ACCENT[3], 0.9)
+    UI.Border(t.border, A[1], A[2], A[3], 0.9)
     t.border:Hide()
-    t:EnableMouse(true)
+    local hl = t:CreateTexture(nil, "HIGHLIGHT")
+    hl:SetAllPoints(); hl:SetColorTexture(1, 1, 1, 0.03)
     t:SetScript("OnEnter", function(self)
         if not self.tip then return end
-        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
         self.tip(GameTooltip)
+        GameTooltip:AddLine(self.border:IsShown() and "Click to close the details." or "Click for details.", 0.31, 0.7, 1)
         GameTooltip:Show()
     end)
     t:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    function t:Value(text, c)
+        self.number:SetText(text)
+        c = c or { 1, 1, 1 }
+        self.number:SetTextColor(c[1], c[2], c[3])
+    end
     return t
 end
 
-local function Value(t, text, r, g, b)
-    t.number:SetText(text)
-    t.number:SetTextColor(r or 1, g or 1, b or 1)
-end
-
-local function FillGold(t)
-    local S = Stats()
-    if not S then
-        Value(t, "-", 0.5, 0.5, 0.5)
-        t.tip = function(tt)
-            tt:SetText("Total gold", 1, 1, 1)
-            tt:AddLine("Needs the Statistics module (it records the gold of every character).", 0.9, 0.9, 0.9, true)
-        end
-        return
-    end
-    local copper, chars = S.Gold()
-    Value(t, Group(math.floor(copper / 10000)) .. " " .. GOLD_ICON, 1, 0.82, 0)
-    t.tip = function(tt)
-        tt:SetText("Total gold", 1, 1, 1)
-        tt:AddLine(("%s on %d characters of all your accounts (as Statistics last saw them)."):format(Money(copper), chars), 0.9, 0.9, 0.9, true)
-    end
-end
-
-local function FillMail(t)
-    local list = {}   -- { key, n, at }
-    for key, m in pairs(ns.MailCounts()) do list[#list + 1] = { key, m.n, m.at } end
-    local S = Stats()
-    if S and S.OtherMail then
-        for key, m in pairs(S.OtherMail()) do list[#list + 1] = { key, m.n, m.at } end
-    end
-    local total = 0
-    for _, e in ipairs(list) do total = total + (e[2] or 0) end
-    -- team members online with mail waiting that arrived after their last count
-    local waiting = {}
-    for _, key in ipairs(ns.SortedMembers()) do
-        if ns.HasMail and ns.HasMail(key) then waiting[#waiting + 1] = key end
-    end
-    if #list == 0 then
-        Value(t, "-", 0.5, 0.5, 0.5)
-    else
-        Value(t, Group(total) .. (#waiting > 0 and " |cff4fb3ff+|r" or ""))
-    end
-    table.sort(list, function(a, b) return (a[2] or 0) > (b[2] or 0) end)
-    t.tip = function(tt)
-        tt:SetText("Mails in inbox", 1, 1, 1)
-        tt:AddLine("The game only tells the count at a mailbox: each character's count is from its last visit.", 0.9, 0.9, 0.9, true)
-        if #list == 0 then
-            tt:AddLine("No counts yet: open a mailbox once on each character.", 0.6, 0.6, 0.6, true)
-        end
-        for _, e in ipairs(list) do
-            if (e[2] or 0) > 0 then
-                tt:AddDoubleLine(ns.ShownName(e[1]), ("%d  |cff888888(%s)|r"):format(e[2], Ago(e[3])), 0.85, 0.85, 0.85, 1, 1, 1)
-            end
-        end
-        if #waiting > 0 then
-            tt:AddLine(" ")
-            tt:AddLine("+ new mail waiting:", 0.31, 0.7, 1)
-            for _, key in ipairs(waiting) do tt:AddLine("  " .. ns.ShownName(key), 0.85, 0.85, 0.85) end
-        end
-        if not S then tt:AddLine("Other accounts' counts need the Statistics module.", 0.6, 0.6, 0.6, true) end
-    end
-end
-
-local function Remaining(sec)
-    if sec <= 0 then return "Ready" end
-    local d, h, m = math.floor(sec / 86400), math.floor(sec % 86400 / 3600), math.floor(sec % 3600 / 60)
-    if d > 0 then return ("%dd %dh"):format(d, h) end
-    if h > 0 then return ("%dh %dm"):format(h, m) end
-    return ("%dm"):format(math.max(1, m))
-end
-
-local function FillCrafts(t, open)
-    local S = Stats()
-    local list = S and S.CraftCooldowns and S.CraftCooldowns() or nil
-    local ready = 0
-    for _, e in ipairs(list or {}) do if e.readyAt == 0 then ready = ready + 1 end end
-    if not list then
-        Value(t, "-", 0.5, 0.5, 0.5)
-    elseif #list == 0 then
-        Value(t, "0", 0.5, 0.5, 0.5)
-    else
-        Value(t, ("%d|cff888888 / %d|r"):format(ready, #list), ready > 0 and 0.4 or 1, ready > 0 and 0.85 or 1, ready > 0 and 0.4 or 1)
-    end
-    t.border:SetShown(open)
-    t.tip = function(tt)
-        tt:SetText("Craft cooldowns available", 1, 1, 1)
-        if not list then
-            tt:AddLine("Needs the Statistics module (it reads and shares the cooldowns).", 0.9, 0.9, 0.9, true)
-        elseif #list == 0 then
-            tt:AddLine("None known yet: Transmute, Mooncloth and the Salt Shaker are read after login and shared by every team member with Statistics.", 0.9, 0.9, 0.9, true)
-        else
-            tt:AddLine(("%d of %d ready."):format(ready, #list), 0.9, 0.9, 0.9)
-            tt:AddLine(open and "Click to hide the list." or "Click for the list.", 0.31, 0.7, 1)
-        end
-    end
-    return list
-end
-
--- the list below the tiles: Character | Cooldown type | Remaining | Available
-local ROW_H, MAX_ROWS = 20, 12
-local COLS = { 0, 220, 380, 520 }
-local function CraftTable(parent, width)
+-- columns: { { title, x }, ... }; Fill(rows): row = { "cell", ..., color = {r,g,b}, first = {r,g,b} }
+local function Table(parent, width, columns, maxRows)
     local f = CreateFrame("Frame", nil, parent)
     f:SetWidth(width)
     UI.Fill(f, 1, 1, 1, 0.02)
     UI.Border(f, 1, 1, 1, 0.06)
-    local heads = { "Character", "Cooldown type", "Remaining", "Available" }
-    for i, text in ipairs(heads) do
-        local l = UI.Label(f, text, "GameFontNormal")
-        l:SetPoint("TOPLEFT", COLS[i] + 10, -6)
-        l:SetTextColor(ns.UI.ACCENT[1], ns.UI.ACCENT[2], ns.UI.ACCENT[3])
+    for _, col in ipairs(columns) do
+        local l = UI.Label(f, col[1], "GameFontNormal")
+        l:SetPoint("TOPLEFT", col[2] + 10, -6)
+        l:SetTextColor(A[1], A[2], A[3])
     end
     f.rows = {}
-    for r = 1, MAX_ROWS do
+    for r = 1, maxRows do
         local row = CreateFrame("Frame", nil, f)
         row:SetSize(width - 2, ROW_H)
         row:SetPoint("TOPLEFT", 1, -6 - ROW_H * r)
         if r % 2 == 0 then UI.Fill(row, 1, 1, 1, 0.025) end
         row.cells = {}
-        for c = 1, 4 do
+        for c, col in ipairs(columns) do
             local l = UI.Label(row, "")
-            l:SetPoint("LEFT", COLS[c] + 9, 0)
+            l:SetPoint("LEFT", col[2] + 9, 0)
+            local nextX = columns[c + 1] and columns[c + 1][2] or width
+            l:SetWidth(nextX - col[2] - 14)
+            l:SetJustifyH("LEFT")
+            l:SetWordWrap(false)
             row.cells[c] = l
         end
         f.rows[r] = row
     end
     f.more = UI.Label(f, "")
     f.more:SetTextColor(0.55, 0.55, 0.55)
-    function f:Fill(list)
-        local now, n = time(), math.min(#list, MAX_ROWS)
+    function f:Fill(list, emptyText)
+        local n = math.min(#list, maxRows)
         for r, row in ipairs(self.rows) do
             local e = list[r]
-            row:SetShown(e ~= nil and r <= MAX_ROWS)
+            row:SetShown(e ~= nil)
             if e then
-                local left = e.readyAt > 0 and e.readyAt - now or 0
-                row.cells[1]:SetText(ns.ShownName(e.key))
-                row.cells[2]:SetText(e.type)
-                row.cells[3]:SetText(Remaining(left))
-                row.cells[4]:SetText(left > 0 and date("%Y-%m-%d %H:%M", e.readyAt) or "now")
-                for c = 1, 4 do
-                    if left > 0 then row.cells[c]:SetTextColor(0.8, 0.8, 0.8) else row.cells[c]:SetTextColor(0.4, 0.85, 0.4) end
+                for c, cell in ipairs(row.cells) do
+                    cell:SetText(e[c] or "")
+                    local col = (c == 1 and e.first) or e.color or { 0.85, 0.85, 0.85 }
+                    cell:SetTextColor(col[1], col[2], col[3])
                 end
-                row.cells[1]:SetTextColor(1, 1, 1)
             end
         end
-        if #list == 0 then
-            self.more:SetText("No craft cooldowns known yet.")
-        elseif #list > MAX_ROWS then
-            self.more:SetText(("+ %d more"):format(#list - MAX_ROWS))
-        else
-            self.more:SetText("")
-        end
-        local shown = math.max(n, #list == 0 and 1 or 0)
+        local note = (#list == 0 and (emptyText or "Nothing to show.")) or (#list > maxRows and ("+ %d more"):format(#list - maxRows)) or ""
+        self.more:SetText(note)
         self.more:ClearAllPoints()
-        self.more:SetPoint("TOPLEFT", 10, -6 - ROW_H * (shown + (#list == 0 and 0 or 1)) - 2)
-        local extra = (#list == 0 or #list > MAX_ROWS) and ROW_H or 0
-        self:SetHeight(12 + ROW_H * (n + 1) + extra)
+        self.more:SetPoint("TOPLEFT", 10, -6 - ROW_H * (n + 1) - 2)
+        self:SetHeight(12 + ROW_H * (n + 1) + (note ~= "" and ROW_H or 0))
     end
     return f
 end
 
+-- a panel: title (+ a summary next to it), a row of quick settings, then the content
+-- from panel.top down. quick = { { text, get, set, tip }, ... }
+local function Panel(parent, title, quick)
+    local p = CreateFrame("Frame", nil, parent)
+    p:SetWidth(Next.PAGE_W)
+    p.title = UI.Label(p, title, "GameFontNormal")
+    p.title:SetPoint("TOPLEFT")
+    p.title:SetTextColor(A[1], A[2], A[3])
+    p.summary = UI.Label(p, "")
+    p.summary:SetPoint("LEFT", p.title, "RIGHT", 12, 0)
+    p.summary:SetTextColor(0.75, 0.75, 0.75)
+    p.checks = {}
+    local y = -22
+    if quick and #quick > 0 then
+        local x = 0
+        for _, q in ipairs(quick) do
+            local probe = UI.Label(p, q[1])
+            local w = math.floor(probe:GetStringWidth() + 34)
+            probe:Hide()
+            local c = UI.Check(p, w, q[1], q[2], function(v) q[3](v) ns.Fire("DASHBOARD_CHANGED") end, q[4])
+            if x > 0 and x + w > Next.PAGE_W then x, y = 0, y - 22 end
+            c:SetPoint("TOPLEFT", x, y)
+            x = x + w + 18
+            p.checks[#p.checks + 1] = c
+        end
+        y = y - 28
+    end
+    p.top = y   -- where the content starts
+    return p
+end
+
 ---------------------------------------------------------------------------
--- The chart: earned (green) and spent (red) per day, side by side
+-- The gold chart (earned green, spent red, per day)
 ---------------------------------------------------------------------------
 local function NiceTop(v)
     local g = math.max(1, v / 10000)
@@ -253,7 +201,7 @@ local function Chart(parent, width)
     local PAD_L, PAD_R, PAD_T, PAD_B = 56, 10, 12, 22
     local plotW, plotH = width - PAD_L - PAD_R, CHART_H - PAD_T - PAD_B
     c.grid, c.groups = {}, {}
-    for i = 1, 3 do   -- 0, half, top
+    for i = 1, 3 do
         local g = c:CreateTexture(nil, "BORDER")
         g:SetColorTexture(1, 1, 1, i == 1 and 0.12 or 0.05)
         g:SetHeight(1)
@@ -270,12 +218,11 @@ local function Chart(parent, width)
         local grp = CreateFrame("Frame", nil, c)
         grp:SetSize(slot, plotH)
         grp:SetPoint("BOTTOMLEFT", PAD_L + (i - 1) * slot, PAD_B)
-        local cx = slot / 2
         local function Bar(colour, dx)
             local b = grp:CreateTexture(nil, "ARTWORK")
             b:SetColorTexture(colour[1], colour[2], colour[3], 0.8)
             b:SetWidth(barW)
-            b:SetPoint("BOTTOMLEFT", cx + dx, 0)
+            b:SetPoint("BOTTOMLEFT", slot / 2 + dx, 0)
             return b
         end
         grp.earn = Bar(EARN, -barW - 1)
@@ -304,7 +251,6 @@ local function Chart(parent, width)
     c.empty = UI.Label(c, "", "GameFontHighlight")
     c.empty:SetPoint("CENTER")
     c.empty:SetTextColor(0.5, 0.5, 0.5)
-
     function c:SetData(days)
         local hi = 0
         for _, d in ipairs(days) do hi = math.max(hi, d[2], d[3]) end
@@ -320,87 +266,32 @@ local function Chart(parent, width)
             grp.spend:SetHeight(H(d and d[3]))
             grp.earn:SetShown(d ~= nil and d[2] > 0)
             grp.spend:SetShown(d ~= nil and d[3] > 0)
-            -- "Mon 14"
             local y, m, dd = (d and d[1] or ""):match("^(%d+)-(%d+)-(%d+)$")
-            local label = ""
-            if y then label = date("%a", time({ year = tonumber(y), month = tonumber(m), day = tonumber(dd), hour = 12 })) .. " " .. tonumber(dd) end
-            grp.day:SetText(label)
+            grp.day:SetText(y and (date("%a", time({ year = tonumber(y), month = tonumber(m), day = tonumber(dd), hour = 12 })) .. " " .. tonumber(dd)) or "")
         end
         self.empty:SetText(hi == 0 and "Nothing earned or spent in the last 7 days." or "")
     end
     return c
 end
 
----------------------------------------------------------------------------
--- The page
----------------------------------------------------------------------------
-Next.RegisterPage("dashboard", function(body)
-    local width = Next.PAGE_W
-    local tiles = CreateFrame("Frame", nil, body)
-    tiles:SetPoint("TOPLEFT")
-    tiles:SetSize(width, TILE_H)
-    local gold = Tile(tiles, 1, "Total gold")
-    local mail = Tile(tiles, 2, "Mails in inbox")
-    local crafts = Tile(tiles, 3, "Craft cooldowns available")
-
-    -- the craft cooldown list (click the tile), between the tiles and the chart
-    local crafts_open = false
-    local list = CraftTable(body, width)
-    list:SetPoint("TOPLEFT", tiles, "BOTTOMLEFT", 0, -12)
-    list:Hide()
-
-    local head = UI.Label(body, "Earned and spent, last 7 days", "GameFontNormal")
-    head:SetTextColor(ns.UI.ACCENT[1], ns.UI.ACCENT[2], ns.UI.ACCENT[3])
-    local function Place()
-        head:ClearAllPoints()
-        if crafts_open then head:SetPoint("TOPLEFT", list, "BOTTOMLEFT", 0, -20)
-        else head:SetPoint("TOPLEFT", tiles, "BOTTOMLEFT", 0, -24) end
-    end
-    local sums = UI.Label(body, "")
+-- the chart with its heading and totals line, as one block
+local function FlowBlock(parent)
+    local b = CreateFrame("Frame", nil, parent)
+    b:SetSize(Next.PAGE_W, CHART_H + 40)
+    local head = UI.Label(b, "Earned and spent, last 7 days", "GameFontNormal")
+    head:SetPoint("TOPLEFT")
+    head:SetTextColor(A[1], A[2], A[3])
+    local sums = UI.Label(b, "")
     sums:SetPoint("TOPLEFT", head, "BOTTOMLEFT", 0, -6)
-    local chart = Chart(body, width)
+    local chart = Chart(b, Next.PAGE_W)
     chart:SetPoint("TOPLEFT", sums, "BOTTOMLEFT", 0, -8)
-    local noStats = UI.Label(body, "The chart needs the Statistics module.", "GameFontHighlight")
-    noStats:SetPoint("CENTER", chart)
-    noStats:SetTextColor(0.5, 0.5, 0.5)
-
-    local function RefreshCrafts()
-        local l = FillCrafts(crafts, crafts_open)
-        if crafts_open and l then list:Fill(l) end
-        list:SetShown(crafts_open and l ~= nil)
-        Place()
-    end
-    crafts:SetScript("OnMouseUp", function(self)
-        if not (Stats() and Stats().CraftCooldowns) then return end
-        crafts_open = not crafts_open
-        RefreshCrafts()
-        if crafts_open then
-            if list.slide then list.slide:Stop() end
-            ns.Next.SlideIn(list)
-        end
-        if GameTooltip:IsOwned(self) then self:GetScript("OnEnter")(self) end
-    end)
-
-    -- live: a craft cooldown read here or received from the team redraws the tile (and the
-    -- list); the remaining times count down every 30 seconds while the Dashboard is shown
-    ns.Listen("CRAFT_CD_CHANGED", function()
-        if body:IsVisible() then RefreshCrafts() end
-    end)
-    local tick = 0
-    body:SetScript("OnUpdate", function(_, elapsed)
-        tick = tick + elapsed
-        if tick < 30 then return end
-        tick = 0
-        RefreshCrafts()
-    end)
-
-    body.Refresh = function()
-        FillGold(gold)
-        FillMail(mail)
-        RefreshCrafts()
+    local none = UI.Label(b, "The chart needs the Statistics module.", "GameFontHighlight")
+    none:SetPoint("CENTER", chart)
+    none:SetTextColor(0.5, 0.5, 0.5)
+    function b:Refresh()
         local S = Stats()
         chart:SetShown(S ~= nil)
-        noStats:SetShown(S == nil)
+        none:SetShown(S == nil)
         if not S then sums:SetText("") return end
         local days = S.Flow(DAYS)
         chart:SetData(days)
@@ -409,4 +300,429 @@ Next.RegisterPage("dashboard", function(body)
         sums:SetText(("|cff66dd66Earned %s|r   |cffee6666Spent %s|r   Net %s   |cff888888(all accounts)|r"):format(
             Money(e), Money(s), (e >= s and "" or "-") .. Money(math.abs(e - s))))
     end
+    return b
+end
+
+---------------------------------------------------------------------------
+-- The tiles: key, label, Fill(tile) and Panel(parent) -> panel with Refresh()
+---------------------------------------------------------------------------
+local TILES, BY_KEY = {}, {}
+local function Def(d) TILES[#TILES + 1] = d; BY_KEY[d.key] = d end
+
+-- Gold ----------------------------------------------------------------------
+Def({ key = "gold", label = "Total gold", needs = "Statistics",
+    Fill = function(t)
+        local S = Stats()
+        if not S then
+            t:Value("-", GREY)
+            t.tip = function(tt) tt:SetText("Total gold", 1, 1, 1) tt:AddLine("Needs the Statistics module.", 0.9, 0.9, 0.9) end
+            return
+        end
+        local copper, chars = S.Gold()
+        t:Value(Group(math.floor(copper / 10000)) .. " " .. GOLD_ICON, { 1, 0.82, 0 })
+        t.tip = function(tt)
+            tt:SetText("Total gold", 1, 1, 1)
+            tt:AddLine(("%s on %d characters of all your accounts (as Statistics last saw them)."):format(Money(copper), chars), 0.9, 0.9, 0.9, true)
+        end
+    end,
+    Panel = function(parent)
+        local p = Panel(parent, "Gold per character")
+        local tbl = Table(p, Next.PAGE_W, { { "Character", 0 }, { "Gold", 260 }, { "Account", 460 } }, 8)
+        tbl:SetPoint("TOPLEFT", 0, p.top)
+        local flow = FlowBlock(p)
+        flow:SetPoint("TOPLEFT", tbl, "BOTTOMLEFT", 0, -16)
+        function p:Refresh()
+            local S = Stats()
+            local rows = {}
+            for _, e in ipairs(S and S.GoldByChar() or {}) do
+                rows[#rows + 1] = { ns.ShownName(e.key), Money(e.g), e.own and "this account" or "other account", first = { 1, 1, 1 } }
+            end
+            tbl:Fill(rows, S and "No gold recorded yet." or "Needs the Statistics module.")
+            flow:Refresh()
+            p:SetHeight(-p.top + tbl:GetHeight() + 16 + flow:GetHeight())
+        end
+        return p
+    end,
+})
+
+-- Craft cooldowns -------------------------------------------------------------
+Def({ key = "crafts", label = "Craft cooldowns available", needs = "Statistics",
+    Fill = function(t)
+        local S = Stats()
+        local list = S and S.CraftCooldowns and S.CraftCooldowns()
+        local ready = 0
+        for _, e in ipairs(list or {}) do if e.readyAt == 0 then ready = ready + 1 end end
+        if not list then t:Value("-", GREY)
+        elseif #list == 0 then t:Value("0", GREY)
+        else t:Value(("%d|cff888888 / %d|r"):format(ready, #list), ready > 0 and GREEN or nil) end
+        t.tip = function(tt)
+            tt:SetText("Craft cooldowns available", 1, 1, 1)
+            if not list then tt:AddLine("Needs the Statistics module.", 0.9, 0.9, 0.9)
+            elseif #list == 0 then tt:AddLine("None known yet: Transmute, Mooncloth and the Salt Shaker are read after login and shared by the team.", 0.9, 0.9, 0.9, true)
+            else tt:AddLine(("%d of %d ready."):format(ready, #list), 0.9, 0.9, 0.9) end
+        end
+    end,
+    Panel = function(parent)
+        local S = Stats()
+        local p = Panel(parent, "Craft cooldowns", S and {
+            { "Track craft cooldowns", function() return S.Get("trackCraftCD") ~= false end, function(v) S.Set("trackCraftCD", v) end,
+              "Transmute, Mooncloth and the Salt Shaker: read after login, every hour and after using one, and shared with the team." },
+            { "Alert when ready", function() return S.Get("craftCDAlert") end, function(v) S.Set("craftCDAlert", v) end,
+              "A chat line and a raid warning once a cooldown is ready (by the FTL leader's client for the team)." },
+        })
+        local tbl = Table(p, Next.PAGE_W, { { "Character", 0 }, { "Cooldown type", 220 }, { "Remaining", 380 }, { "Available", 520 } }, 12)
+        tbl:SetPoint("TOPLEFT", 0, p.top)
+        function p:Refresh()
+            local now, rows = time(), {}
+            for _, e in ipairs(S and S.CraftCooldowns() or {}) do
+                local left = e.readyAt > 0 and e.readyAt - now or 0
+                rows[#rows + 1] = { ns.ShownName(e.key), e.type, Remaining(left), left > 0 and When(e.readyAt) or "now",
+                    color = left > 0 and { 0.8, 0.8, 0.8 } or GREEN, first = { 1, 1, 1 } }
+            end
+            tbl:Fill(rows, S and "No craft cooldowns known yet." or "Needs the Statistics module.")
+            for _, c in ipairs(p.checks) do c.Refresh() end
+            p:SetHeight(-p.top + tbl:GetHeight())
+        end
+        return p
+    end,
+})
+
+-- Instances (the hourly limit) -----------------------------------------------------
+Def({ key = "instances", label = "Instances this hour", needs = "Statistics",
+    Fill = function(t)
+        local S = Stats()
+        if not (S and S.Instances) then
+            t:Value("-", GREY)
+            t.tip = function(tt) tt:SetText("Instances this hour", 1, 1, 1) tt:AddLine("Needs the Statistics module.", 0.9, 0.9, 0.9) end
+            return
+        end
+        local cap, list = S.Instances()
+        local n = #list
+        t:Value(("%d|cff888888 / %d|r"):format(n, cap), n >= cap and RED or n == cap - 1 and AMBER or nil)
+        t.tip = function(tt)
+            tt:SetText("Instances this hour", 1, 1, 1)
+            tt:AddLine(("This account entered %d of the %d instances the game allows per hour."):format(n, cap), 0.9, 0.9, 0.9, true)
+            if n >= cap then tt:AddLine(("Limit reached: the next one at %s."):format(date("%H:%M", list[n - cap + 1].enter + 3600)), RED[1], RED[2], RED[3])
+            elseif n > 0 then tt:AddLine(("The oldest entry frees up at %s."):format(date("%H:%M", list[1].enter + 3600)), 0.75, 0.75, 0.75) end
+        end
+    end,
+    Panel = function(parent)
+        local S = Stats()
+        local p = Panel(parent, "Instances entered in the last hour", S and {
+            { "Ask if a re-entered instance is the same", function() return S.Get("askSameInstance") ~= false end, function(v) S.Set("askSameInstance", v) end,
+              "On entering an instance: new or the same one, its visit number, and how many instances this account entered in the last hour." },
+        })
+        local tbl = Table(p, Next.PAGE_W, { { "Entered", 0 }, { "Instance", 120 }, { "Character", 400 }, { "Frees up at", 600 } }, 10)
+        tbl:SetPoint("TOPLEFT", 0, p.top)
+        local note = UI.Label(p, "The limit is per account: these are this account's entries. Your other accounts each have their own.")
+        note:SetPoint("TOPLEFT", tbl, "BOTTOMLEFT", 0, -8)
+        note:SetWidth(Next.PAGE_W)
+        note:SetJustifyH("LEFT")
+        note:SetTextColor(0.55, 0.55, 0.55)
+        function p:Refresh()
+            local rows = {}
+            local cap, list = 5, {}
+            if S then cap, list = S.Instances() end
+            for _, e in ipairs(list) do
+                -- an entry takes up its slot until an hour after it
+                rows[#rows + 1] = { date("%H:%M", e.enter), e.name or "(removed from the list)", e.key and ns.ShownName(e.key) or "",
+                    date("%H:%M", e.enter + 3600), first = { 1, 1, 1 } }
+            end
+            local n = #list
+            p.summary:SetText(S and (("%d of %d used%s"):format(n, cap,
+                n >= cap and ("; |cffff6666the next one at %s|r"):format(date("%H:%M", list[n - cap + 1].enter + 3600)) or "")) or "")
+            tbl:Fill(rows, S and "No instance entered in the last hour." or "Needs the Statistics module.")
+            for _, c in ipairs(p.checks) do c.Refresh() end
+            p:SetHeight(-p.top + tbl:GetHeight() + 30)
+        end
+        return p
+    end,
+})
+
+-- Quests ---------------------------------------------------------------------------
+Def({ key = "quests", label = "Quests ready to turn in", needs = "Quest Tracker",
+    Fill = function(t)
+        local Q = Quests()
+        if not Q then
+            t:Value("-", GREY)
+            t.tip = function(tt) tt:SetText("Quests ready to turn in", 1, 1, 1) tt:AddLine("Needs the Quest Tracker module.", 0.9, 0.9, 0.9) end
+            return
+        end
+        local ready, unshared = 0, #Q.Unshared()
+        for _, e in ipairs(Q.Members()) do ready = ready + e.ready end
+        t:Value(tostring(ready) .. (unshared > 0 and " |cffffcc00!|r" or ""), ready > 0 and GREEN or nil)
+        t.tip = function(tt)
+            tt:SetText("Quests ready to turn in", 1, 1, 1)
+            tt:AddLine(("%d ready across the team."):format(ready), 0.9, 0.9, 0.9)
+            if unshared > 0 then tt:AddLine(("! %d quest(s) not everyone has."):format(unshared), AMBER[1], AMBER[2], AMBER[3]) end
+        end
+    end,
+    Panel = function(parent)
+        local Q = Quests()
+        local quick
+        if Q then
+            local function Opt(text, key, tip) return { text, function() return Q.Get(key) end, function(v) Q.Set(key, v) end, tip } end
+            quick = { Opt("Accept from NPCs", "acceptNPC"), Opt("Accept shared", "acceptShared"), Opt("Turn in completed", "turnIn"),
+                Opt("Share new quests", "autoShare", "Share newly accepted quests with the group.") }
+        end
+        local p = Panel(parent, "Quests of the team", quick)
+        local members = Table(p, Next.PAGE_W, { { "Character", 0 }, { "Ready", 200 }, { "Quests", 280 }, { "Ready to turn in", 360 } }, 6)
+        members:SetPoint("TOPLEFT", 0, p.top)
+        local head = UI.Label(p, "Not everyone has", "GameFontNormal")
+        head:SetPoint("TOPLEFT", members, "BOTTOMLEFT", 0, -14)
+        head:SetTextColor(A[1], A[2], A[3])
+        local unshared = Table(p, Next.PAGE_W, { { "Quest", 0 }, { "Has it", 360 }, { "Missing", 440 } }, 6)
+        unshared:SetPoint("TOPLEFT", head, "BOTTOMLEFT", 0, -6)
+        function p:Refresh()
+            local rows, rows2 = {}, {}
+            if Q then
+                for _, e in ipairs(Q.Members()) do
+                    rows[#rows + 1] = { ns.ShownName(e.key), e.known and tostring(e.ready) or "-", e.known and tostring(e.total) or "-",
+                        e.known and table.concat(e.readyTitles, ", ") or "not synced yet",
+                        color = e.ready > 0 and GREEN or nil, first = { 1, 1, 1 } }
+                end
+                for _, e in ipairs(Q.Unshared()) do
+                    local names = {}
+                    for _, key in ipairs(e.missing) do names[#names + 1] = ns.ShownName(key) end
+                    rows2[#rows2 + 1] = { e.title or ("#" .. e.id), tostring(e.have), table.concat(names, ", "), first = { 1, 1, 1 } }
+                end
+            end
+            members:Fill(rows, Q and "No team members." or "Needs the Quest Tracker module.")
+            unshared:Fill(rows2, "Every team member has the same quests.")
+            for _, c in ipairs(p.checks) do c.Refresh() end
+            p:SetHeight(-p.top + members:GetHeight() + 34 + unshared:GetHeight())
+        end
+        return p
+    end,
+})
+
+-- Mail ----------------------------------------------------------------------------
+local function MailList()
+    local list = {}
+    for key, m in pairs(ns.MailCounts()) do list[#list + 1] = { key, m.n, m.at } end
+    local S = Stats()
+    if S and S.OtherMail then
+        for key, m in pairs(S.OtherMail()) do list[#list + 1] = { key, m.n, m.at } end
+    end
+    table.sort(list, function(a, b) return (a[2] or 0) > (b[2] or 0) end)
+    local waiting = {}
+    for _, key in ipairs(ns.SortedMembers()) do
+        if ns.HasMail and ns.HasMail(key) then waiting[key] = true end
+    end
+    return list, waiting
+end
+Def({ key = "mail", label = "Mails in inbox",
+    Fill = function(t)
+        local list, waiting = MailList()
+        local total = 0
+        for _, e in ipairs(list) do total = total + (e[2] or 0) end
+        if #list == 0 then t:Value("-", GREY) else t:Value(Group(total) .. (next(waiting) and " |cff4fb3ff+|r" or "")) end
+        t.tip = function(tt)
+            tt:SetText("Mails in inbox", 1, 1, 1)
+            tt:AddLine("Counted at each character's last mailbox visit; + = new mail since.", 0.9, 0.9, 0.9, true)
+        end
+    end,
+    Panel = function(parent)
+        local p = Panel(parent, "Mails per character")
+        local tbl = Table(p, Next.PAGE_W, { { "Character", 0 }, { "Mails", 260 }, { "Counted", 360 }, { "New mail", 560 } }, 12)
+        tbl:SetPoint("TOPLEFT", 0, p.top)
+        function p:Refresh()
+            local list, waiting = MailList()
+            local rows = {}
+            for _, e in ipairs(list) do
+                rows[#rows + 1] = { ns.ShownName(e[1]), tostring(e[2] or 0), Ago(e[3]), waiting[e[1]] and "|cff4fb3ffyes|r" or "",
+                    first = { 1, 1, 1 } }
+            end
+            tbl:Fill(rows, "No counts yet: open a mailbox once on each character.")
+            p:SetHeight(-p.top + tbl:GetHeight())
+        end
+        return p
+    end,
+})
+
+---------------------------------------------------------------------------
+-- Which tiles are shown (MMTDB.next)
+---------------------------------------------------------------------------
+local DEFAULT_ON = { gold = true, crafts = true, instances = true, quests = true }
+local function Saved()
+    MMTDB.next = MMTDB.next or {}
+    local s = MMTDB.next
+    if type(s.dashOrder) ~= "table" then s.dashOrder = {} end
+    -- drop unknown / doubled keys; tiles added later go to the end
+    local seen = {}
+    for i = #s.dashOrder, 1, -1 do
+        local k = s.dashOrder[i]
+        if not BY_KEY[k] or seen[k] then table.remove(s.dashOrder, i) else seen[k] = true end
+    end
+    for _, d in ipairs(TILES) do if not seen[d.key] then s.dashOrder[#s.dashOrder + 1] = d.key end end
+    if type(s.dashOn) ~= "table" then
+        s.dashOn = {}
+        for k in pairs(DEFAULT_ON) do s.dashOn[k] = true end
+    end
+    return s
+end
+local function Shown()
+    local s, out = Saved(), {}
+    for _, k in ipairs(s.dashOrder) do
+        if s.dashOn[k] and #out < MAX_TILES then out[#out + 1] = k end
+    end
+    return out
+end
+local function CountOn()
+    local n = 0
+    for k, v in pairs(Saved().dashOn) do if v and BY_KEY[k] then n = n + 1 end end
+    return n
+end
+
+---------------------------------------------------------------------------
+-- The page
+---------------------------------------------------------------------------
+Next.RegisterPage("dashboard", function(body)
+    local tiles, panels = {}, {}
+    local open                          -- key of the open panel, or nil
+    local row = CreateFrame("Frame", nil, body)
+    row:SetPoint("TOPLEFT")
+    row:SetSize(Next.PAGE_W, TILE_H)
+    local area = CreateFrame("Frame", nil, body)   -- below the tiles: a panel, or the gold chart
+    area:SetPoint("TOPLEFT", row, "BOTTOMLEFT", 0, -16)
+    area:SetPoint("BOTTOMRIGHT")
+    local flow = FlowBlock(area)
+    flow:SetPoint("TOPLEFT")
+
+    local Refresh
+    local function Layout()
+        local shown = Shown()
+        for _, t in pairs(tiles) do t:Hide() end
+        for i, k in ipairs(shown) do
+            local t = tiles[k]
+            if not t then
+                t = Tile(row, BY_KEY[k].label)
+                t:SetScript("OnClick", function()
+                    open = (open ~= k) and k or nil
+                    Refresh()
+                    if open and panels[open] then Next.SlideIn(panels[open]) end
+                    if GameTooltip:IsOwned(t) then t:GetScript("OnEnter")(t) end
+                end)
+                tiles[k] = t
+            end
+            t:ClearAllPoints()
+            t:SetPoint("TOPLEFT", (i - 1) * (TILE_W + TILE_GAP), 0)
+            t:Show()
+        end
+        -- the panel of a tile that was switched off closes
+        local still = false
+        for _, k in ipairs(shown) do if k == open then still = true end end
+        if not still then open = nil end
+    end
+
+    Refresh = function()
+        Layout()
+        for k, t in pairs(tiles) do
+            if t:IsShown() then
+                if not pcall(BY_KEY[k].Fill, t) then t:Value("?", RED) end
+                t.border:SetShown(open == k)
+            end
+        end
+        if open and not panels[open] then
+            local ok, p = pcall(BY_KEY[open].Panel, area)
+            if ok and p then p:SetPoint("TOPLEFT") panels[open] = p end
+        end
+        for k, p in pairs(panels) do p:SetShown(k == open) end
+        flow:SetShown(open == nil or not panels[open])
+        if open and panels[open] then pcall(panels[open].Refresh, panels[open])
+        else flow:Refresh() end
+    end
+    body.Refresh = Refresh
+
+    -- live: Statistics / Quest Tracker changes and the quick settings redraw; every
+    -- 30 seconds the times count on while the Dashboard is shown
+    local function Live() if body:IsVisible() then Refresh() end end
+    ns.Listen("CRAFT_CD_CHANGED", Live)
+    ns.Listen("QUESTS_CHANGED", ns.Coalesce and ns.Coalesce(Live, 1) or Live)
+    ns.Listen("DASHBOARD_CHANGED", Live)
+    local tick = 0
+    body:SetScript("OnUpdate", function(_, elapsed)
+        tick = tick + elapsed
+        if tick < 30 then return end
+        tick = 0
+        Refresh()
+    end)
+
+    -- the cogwheel: which tiles are shown, and their order ------------------------
+    local page = body:GetParent()
+    local cog = CreateFrame("Button", nil, page)
+    cog:SetSize(20, 20)
+    cog:SetPoint("TOPRIGHT", 0, 0)
+    local icon = cog:CreateTexture(nil, "ARTWORK")
+    icon:SetAllPoints()
+    icon:SetTexture("Interface\\Buttons\\UI-OptionsButton")
+    icon:SetVertexColor(0.7, 0.7, 0.7)
+    cog:SetScript("OnEnter", function(self)
+        icon:SetVertexColor(1, 1, 1)
+        GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+        GameTooltip:SetText("Dashboard tiles", 1, 1, 1)
+        GameTooltip:AddLine("Choose which tiles are shown, and their order.", 0.9, 0.9, 0.9)
+        GameTooltip:Show()
+    end)
+    cog:SetScript("OnLeave", function() icon:SetVertexColor(0.7, 0.7, 0.7) GameTooltip:Hide() end)
+
+    local cfg = CreateFrame("Frame", nil, page)
+    cfg:SetFrameLevel(page:GetFrameLevel() + 40)
+    cfg:SetPoint("TOPRIGHT", cog, "BOTTOMRIGHT", 0, -6)
+    cfg:SetSize(300, 54 + #TILES * 24)
+    cfg:EnableMouse(true)
+    UI.Fill(cfg, 0.07, 0.07, 0.08, 0.98)
+    UI.Border(cfg, A[1], A[2], A[3], 0.6)
+    cfg:Hide()
+    local ct = UI.Label(cfg, "Dashboard tiles", "GameFontNormal")
+    ct:SetPoint("TOPLEFT", 12, -10)
+    ct:SetTextColor(A[1], A[2], A[3])
+    local cnote = UI.Label(cfg, ("Up to %d; the arrows change the order."):format(MAX_TILES))
+    cnote:SetPoint("TOPLEFT", ct, "BOTTOMLEFT", 0, -4)
+    cnote:SetTextColor(0.55, 0.55, 0.55)
+    local cclose = UI.TextButton(cfg, "x", function() cfg:Hide() end)
+    cclose:SetPoint("TOPRIGHT", -4, -4)
+    cfg.rows = {}
+    local function FillCfg()
+        local s = Saved()
+        for i, k in ipairs(s.dashOrder) do
+            local r, d = cfg.rows[i], BY_KEY[k]
+            r.key = k
+            local missing = (d.needs == "Statistics" and not Stats()) or (d.needs == "Quest Tracker" and not Quests())
+            r.check.label:SetText(d.label .. (missing and ("  |cff888888(needs %s)|r"):format(d.needs) or ""))
+            r.check.Refresh()
+            r.up:SetShown(i > 1)
+            r.down:SetShown(i < #s.dashOrder)
+        end
+    end
+    local function Move(i, dir)
+        local o = Saved().dashOrder
+        if o[i + dir] then o[i], o[i + dir] = o[i + dir], o[i] end
+        FillCfg()
+        Refresh()
+    end
+    for i = 1, #TILES do
+        local r = CreateFrame("Frame", nil, cfg)
+        r:SetSize(276, 22)
+        r:SetPoint("TOPLEFT", 12, -46 - (i - 1) * 24)
+        r.check = UI.Check(r, 226, "", function() return Saved().dashOn[r.key] end, function(v)
+            if v and CountOn() >= MAX_TILES then
+                ns.Print(("The Dashboard shows up to %d tiles: switch one off first."):format(MAX_TILES))
+                return
+            end
+            Saved().dashOn[r.key] = v or nil
+            FillCfg()
+            Refresh()
+        end)
+        r.check:SetPoint("LEFT")
+        r.up = UI.TextButton(r, "^", function() Move(i, -1) end, 20)
+        r.up:SetPoint("RIGHT", -22, 0)
+        r.down = UI.TextButton(r, "v", function() Move(i, 1) end, 20)
+        r.down:SetPoint("RIGHT", 0, 0)
+        cfg.rows[i] = r
+    end
+    cog:SetScript("OnClick", function()
+        if cfg:IsShown() then cfg:Hide() else FillCfg() cfg:Show() end
+    end)
+    body:HookScript("OnHide", function() cfg:Hide() end)
 end)

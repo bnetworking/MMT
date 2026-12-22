@@ -580,3 +580,59 @@ M:Listen("TEAM_MESSAGE", function(key, sender, text)
     DoneDB()[key] = set
     MMT.Fire("QUESTS_CHANGED", "__done")
 end)
+
+---------------------------------------------------------------------------
+-- For the MMT next Dashboard (core): the team's quests at a glance
+---------------------------------------------------------------------------
+MMT.QuestDashboard = {
+    -- per team member: { key, ready = n, total = n, readyTitles = { ... }, known = synced? }
+    Members = function()
+        local out = {}
+        for _, key in ipairs(MMT.SortedMembers()) do
+            local rec = mod.QuestsOf(key)
+            local e = { key = key, ready = 0, total = 0, readyTitles = {}, known = rec ~= nil }
+            for _, q in pairs(rec and rec.quests or {}) do
+                e.total = e.total + 1
+                if q.state == 1 then
+                    e.ready = e.ready + 1
+                    e.readyTitles[#e.readyTitles + 1] = q.title
+                end
+            end
+            table.sort(e.readyTitles)
+            out[#out + 1] = e
+        end
+        return out
+    end,
+    -- quests some team members have and others neither have nor completed:
+    -- { { id, title, have = n, missing = { key, ... } }, ... }, most missing first
+    Unshared = function()
+        local members, byID = MMT.SortedMembers(), {}
+        for _, key in ipairs(members) do
+            local rec = mod.QuestsOf(key)
+            for id, q in pairs(rec and rec.quests or {}) do
+                byID[id] = byID[id] or { id = id, title = q.title, holders = {} }
+                byID[id].holders[key] = true
+            end
+        end
+        local out = {}
+        for id, e in pairs(byID) do
+            local missing = {}
+            for _, key in ipairs(members) do
+                if not e.holders[key] and not mod.CompletedBy(key, id) and mod.QuestsOf(key) then missing[#missing + 1] = key end
+            end
+            if #missing > 0 then
+                local have = 0
+                for _ in pairs(e.holders) do have = have + 1 end
+                out[#out + 1] = { id = id, title = e.title, have = have, missing = missing }
+            end
+        end
+        table.sort(out, function(a, b)
+            if #a.missing ~= #b.missing then return #a.missing > #b.missing end
+            return tostring(a.title) < tostring(b.title)
+        end)
+        return out
+    end,
+    -- quick settings: the automation options of Quest Tracker
+    Get = function(key) return M.db[key] end,
+    Set = function(key, v) M.db[key] = v end,
+}
