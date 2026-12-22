@@ -305,24 +305,47 @@ end
 -- never moves). Two accounts with the same automatic name: the lower id keeps it.
 ---------------------------------------------------------------------------
 local NAME_MAX = 16
-local function NameTaken(name)
-    local own = mod.AccountId()
-    for id, a in pairs(Store().accounts) do
-        if id ~= own and type(a.nm) == "string" and a.nm:lower() == name:lower() and (a.nmc or id < own) then return true end
+-- Every client works the names out the same way from what the accounts claim, so
+-- all show the same even before a changed name has arrived: renamed accounts first,
+-- then by account id; each keeps the name it claims while that is free, else takes
+-- the lowest free "WoW<n>". Accounts of older versions (no claim) get no WoW name.
+local function Resolve()
+    local s, own = Store(), mod.AccountId()
+    local list = { { id = own, nm = s.accountNameCustom or s.accountName, nmc = s.accountNameCustom and true } }
+    for id, a in pairs(s.accounts) do
+        if id ~= own and type(a.nm) == "string" and a.nm ~= "" then list[#list + 1] = { id = id, nm = a.nm, nmc = a.nmc } end
     end
-    return false
+    table.sort(list, function(a, b)
+        if (a.nmc and 1 or 0) ~= (b.nmc and 1 or 0) then return a.nmc and true or false end
+        return a.id < b.id
+    end)
+    local used, names = {}, {}
+    for _, e in ipairs(list) do
+        local name = e.nm
+        if e.nmc and type(name) == "string" and name ~= "" then
+            names[e.id] = name   -- a renamed account keeps its name
+        else
+            if type(name) ~= "string" or name == "" or used[name:lower()] then
+                local n = 1
+                while used[("wow" .. n)] do n = n + 1 end
+                name = "WoW" .. n
+            end
+            names[e.id] = name
+        end
+        used[names[e.id]:lower()] = true
+    end
+    return names
 end
+
 function mod.OwnAccountName()
     local s = Store()
     if type(s.accountNameCustom) == "string" and s.accountNameCustom ~= "" then return s.accountNameCustom, true end
-    local name = s.accountName
-    if type(name) ~= "string" or NameTaken(name) then
-        local n = 1
-        while NameTaken("WoW" .. n) do n = n + 1 end
-        name = "WoW" .. n
-        if s.accountName and s.accountName ~= name then
+    local name = Resolve()[mod.AccountId()]
+    if s.accountName ~= name then
+        if s.accountName then
             M:Debug("account name %s is taken: now %s", tostring(s.accountName), name)
-            if mod.SendSoon then mod.SendSoon() end
+            -- the team should know at once, not with the next regular summary
+            if mod.SendSoon then mod.SendSoon(true) end
         end
         s.accountName = name
     end
@@ -341,7 +364,8 @@ end
 function mod.AccountName(id)
     if id == mod.AccountId() then return (mod.OwnAccountName()) end
     local a = Store().accounts[id]
-    if a and type(a.nm) == "string" and a.nm ~= "" then return a.nm end
+    local name = a and type(a.nm) == "string" and a.nm ~= "" and Resolve()[id]
+    if name then return name end
     return "Account of " .. ((a and a.owner) and MMT.ShownName(a.owner) or "?")
 end
 
