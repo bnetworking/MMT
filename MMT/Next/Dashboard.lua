@@ -956,7 +956,7 @@ Def({ key = "crafts", label = "Craft cooldowns ready", needs = "Statistics",
             { "Alert when ready", function() return S.Get("craftCDAlert") end, function(v) S.Set("craftCDAlert", v) end,
               "A chat line and a raid warning once a cooldown is ready (by the FTL leader's client for the team)." },
         })
-        local tbl = Table(p, Next.PAGE_W, { { "Character", 0 }, { "Account", 170 }, { "Cooldown type", 290 }, { "Made", 410 }, { "Remaining", 560 }, { "Available", 650 } }, 7, true, true)
+        local tbl = Table(p, Next.PAGE_W, { { "Character", 0 }, { "Account", 170 }, { "Cooldown type", 290 }, { "Crafted last", 410 }, { "Remaining", 560 }, { "Available", 650 } }, 7, true, true)
         tbl:SetPoint("TOPLEFT", 0, p.top)
 
         -- history: every use, filtered by account, cooldown type or what was made
@@ -982,11 +982,11 @@ Def({ key = "crafts", label = "Craft cooldowns ready", needs = "Statistics",
             end
             Section("Account", accounts, "acc:")
             Section("Cooldown type", types, "type:")
-            Section("Created", made, "made:")
+            Section("Crafted", made, "made:")
             return l
         end
         local dd = UI.Dropdown(p, 260, "Show", Choices, function() return filter end, function(v) filter = v p:Refresh() end)
-        local hist = Table(p, Next.PAGE_W, { { "Date", 0 }, { "Character", 130 }, { "Account", 300 }, { "Cooldown type", 420 }, { "Created", 560 } }, 9, true, true)
+        local hist = Table(p, Next.PAGE_W, { { "Date", 0 }, { "Character", 130 }, { "Account", 300 }, { "Cooldown type", 420 }, { "Crafted", 560 } }, 9, true, true)
         local function Match(e)
             if filter == "ALL" then return true end
             local kind, v = filter:match("^(%a+):(.*)$")
