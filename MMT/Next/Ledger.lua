@@ -45,6 +45,7 @@
 --   loot   (items; a negative amount: items that left - sold, posted, sent, given)
 --          corpse | gathered (herbs, ore, skinning, fishing) | chest (chests and other objects) |
 --          container (clams, sacks, lockboxes) | loot (looted, source unknown) | quest | create |
+--          destroyed (deleted on purpose: a negative amount) |
 --          vendor | mail | trade | auction | other
 --
 -- Day record: { [kind] = { [source type] = amount }, n = { [kind] = events },
@@ -1198,6 +1199,54 @@ ns.On("MERCHANT_CLOSED", function()
         shop.bags, shop.name = nil, nil   -- (its name stays a few seconds: shop.last)
     end)
 end)
+
+-- items destroyed on purpose: the item on the cursor (which one, how many - picked
+-- up whole or split) when the game's delete step runs (DeleteCursorItem)
+local cursor = {}   -- { link, id, n, t (picked up), clearedAt }
+local function CursorItem()
+    local kind, id, link = Safe(GetCursorInfo)
+    if Plain(kind) == "item" then return tonumber(Plain(id)), Plain(link) end
+end
+local function OnCursor()
+    local id, link = CursorItem()
+    if id then
+        if cursor.id ~= id then cursor.n = nil end   -- (an item not picked up through the hooks below)
+        cursor.id, cursor.link, cursor.clearedAt = id, link, nil
+    elseif cursor.id and not cursor.clearedAt then
+        cursor.clearedAt = GetTime()   -- (kept a moment: the delete clears it before its hook runs)
+    end
+end
+ns.On("CURSOR_CHANGED", OnCursor)
+ns.On("CURSOR_UPDATE", OnCursor)
+local function Picked(n)
+    local id, link = CursorItem()
+    cursor.id, cursor.link, cursor.n, cursor.t, cursor.clearedAt = id, link, n, GetTime(), nil
+end
+local C = C_Container
+if C and type(C.PickupContainerItem) == "function" then
+    hooksecurefunc(C, "PickupContainerItem", function(bag, slot)
+        local info = Safe(C.GetContainerItemInfo, bag, slot)
+        Picked(type(info) == "table" and tonumber(Plain(info.stackCount)) or 1)
+    end)
+end
+if C and type(C.SplitContainerItem) == "function" then
+    hooksecurefunc(C, "SplitContainerItem", function(_, _, count) Picked(tonumber(Plain(count)) or 1) end)
+end
+if type(PickupInventoryItem) == "function" then hooksecurefunc("PickupInventoryItem", function() Picked(1) end) end
+if type(DeleteCursorItem) == "function" then
+    hooksecurefunc("DeleteCursorItem", function()
+        local id, link = CursorItem()
+        local n = cursor.n
+        if not id and cursor.id and cursor.clearedAt and GetTime() - cursor.clearedAt < 1 then
+            id, link = cursor.id, cursor.link
+        elseif id ~= cursor.id then
+            n = nil
+        end
+        cursor.id, cursor.link, cursor.n, cursor.clearedAt = nil, nil, nil, nil
+        if not id then return end
+        AddItem(link or ("item:" .. id), -(n or 1), { st = "destroyed" })
+    end)
+end
 
 -- auction house: each auction posted as it happens - its deposit (PLAYER_MONEY) and
 -- what left the bags (BAG_UPDATE_DELAYED) are paired in order, like a vendor sale:

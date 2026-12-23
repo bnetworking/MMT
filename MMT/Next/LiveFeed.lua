@@ -37,7 +37,7 @@ local MAX_COLS = 8
 local KIND = { xp = "XP", rep = "Rep", money = "Money", cur = "Currency", level = "Level", prof = "Profession", wskill = "Weapon skill",
     kill = "Kill", death = "Death", quest = "Quest", loot = "Item" }
 local SOURCE = { kill = "Kill", quest = "Quest", explore = "Exploring", other = "Other", loot = "Looted",
-    corpse = "Corpse", gathered = "Gathered", chest = "Chest/object", container = "Container", vendor = "Vendor",
+    corpse = "Corpse", gathered = "Gathered", chest = "Chest/object", container = "Container", destroyed = "Destroyed", vendor = "Vendor",
     repair = "Repair", flight = "Flight", training = "Training", auction = "Auction", mail = "Mail", trade = "Trade",
     guildbank = "Guild bank", create = "Created", turnin = "Turned in", accept = "Accepted", abandon = "Abandoned",
     npc = "NPC", level = "Level up", normal = "Normal", elite = "Elite", rare = "Rare", boss = "Boss",
