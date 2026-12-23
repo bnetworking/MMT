@@ -790,7 +790,35 @@ end)
 ---------------------------------------------------------------------------
 -- Items: "You receive loot: [Linen Cloth]x2." / "You receive item: ..." / "You create: ..."
 ---------------------------------------------------------------------------
+local MadeBy
 local expectItem = {}   -- [item ID] = GetTime(): recorded from a mail / trade, its chat line is skipped
+
+-- what made a created item: the profession of the crafting window (open, or closed a
+-- moment ago), else the spell cast a moment ago (conjuring and the like)
+local craft = {}   -- { name, open, closedAt }
+local function ProfessionName()
+    local T = C_TradeSkillUI
+    if T and T.GetBaseProfessionInfo then
+        local info = Safe(T.GetBaseProfessionInfo)
+        if type(info) == "table" and Plain(info.professionName) and info.professionName ~= "" then return Plain(info.professionName) end
+    end
+    if T and T.GetTradeSkillLine then
+        local name = Nth(2, T.GetTradeSkillLine)
+        if type(name) == "string" and name ~= "" then return name end
+    end
+    for _, f in ipairs({ "GetTradeSkillLine", "GetCraftDisplaySkillLine" }) do
+        local name = Nth(1, _G[f])
+        if type(name) == "string" and name ~= "" and name ~= "UNKNOWN" then return name end
+    end
+end
+local function CraftOpen() craft.open = true craft.name = ProfessionName() or craft.name end
+local function CraftClosed() craft.open, craft.closedAt = false, GetTime() end
+for _, ev in ipairs({ "TRADE_SKILL_SHOW", "TRADE_SKILL_LIST_UPDATE", "CRAFT_SHOW", "CRAFT_UPDATE" }) do ns.On(ev, CraftOpen) end
+for _, ev in ipairs({ "TRADE_SKILL_CLOSE", "CRAFT_CLOSE" }) do ns.On(ev, CraftClosed) end
+function MadeBy()
+    if craft.name and (craft.open or (craft.closedAt and GetTime() - craft.closedAt < 10)) then return craft.name end
+    if cast and GetTime() - cast.t < 10 then return cast.name end
+end
 
 -- an item event from a link: quality and vendor price (filled in a moment later when not cached)
 local function AddItem(link, count, fields)
@@ -874,7 +902,8 @@ ns.On("CHAT_MSG_LOOT", function(text)
             end
             if from and from.kind then st = from.kind end
             local d, r
-            if st == "vendor" then d, r = "bought", shop.name end
+            if st == "vendor" then d, r = "bought", shop.name
+            elseif st == "create" then r = MadeBy() end
             local e = Ledger.Add({ k = "loot", st = st, s = id, n = name, a = count, q = quality, v = tonumber(Plain(value)), qi = qi, d = d,
                 r = r or (from and from.n) or (st == "quest" and lastQuest.e and lastQuest.e.n) or nil })
             if e and d == "bought" and VendorItem then VendorItem(e) end
