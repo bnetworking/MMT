@@ -411,18 +411,30 @@ function DrawRows()
     local cols = COLS[state.tab]
     local rows = Rows()
     state.offset = math.max(0, math.min(state.offset, #rows - ROWS))
+    -- the columns' places: only when the tab changed
+    if page.layout ~= state.tab then
+        page.layout = state.tab
+        for _, row in ipairs(page.rows) do
+            for i = 1, MAX_COLS do
+                local fs, col = row.cells[i], cols[i]
+                fs:ClearAllPoints()
+                if col then
+                    fs:SetPoint("LEFT", row, "LEFT", col[2] + 4, 0)
+                    fs:SetWidth(col[3]) fs:SetJustifyH(col[4] or "LEFT")
+                    fs:Show()
+                else fs:Hide() end
+                fs.shown = nil
+            end
+        end
+    end
+    -- the texts: only those that changed
     for r, row in ipairs(page.rows) do
         local e = rows[r + state.offset]
         row.e = e
         local cells = e and Cells(e) or {}
-        for i = 1, MAX_COLS do
-            local fs, col = row.cells[i], cols[i]
-            fs:ClearAllPoints()
-            if col then
-                fs:SetPoint("LEFT", row, "LEFT", col[2] + 4, 0)
-                fs:SetWidth(col[3]) fs:SetJustifyH(col[4] or "LEFT")
-                fs:SetText(cells[i] or "") fs:Show()
-            else fs:Hide() end
+        for i = 1, #cols do
+            local fs, text = row.cells[i], cells[i] or ""
+            if fs.shown ~= text then fs.shown = text fs:SetText(text) end
         end
     end
     page.up:SetShown(state.offset > 0)
@@ -433,11 +445,16 @@ function DrawRows()
 end
 local redrawSoon = ns.Coalesce(Redraw, 0.5)
 
+-- the wheel's steps of one frame drawn once
+local scrollPending
 local function Scroll(delta)
     local offset = math.max(0, state.offset - delta * 3)
+    if cache.rows then offset = math.min(offset, math.max(0, #cache.rows - ROWS)) end
     if offset == state.offset then return end
     state.offset = offset
-    DrawRows()
+    if scrollPending then return end
+    scrollPending = true
+    C_Timer.After(0, function() scrollPending = false DrawRows() end)
 end
 
 local function Tooltip(row)
@@ -582,6 +599,7 @@ Next.RegisterPage("livefeed", function(body)
         for i = 1, MAX_COLS do
             local fs = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
             fs:SetWordWrap(false)
+            fs.mmtShowsReal = true   -- privacy names already (MMT's privacy filter skips it)
             row.cells[i] = fs
         end
         row:SetScript("OnEnter", Tooltip)
