@@ -1950,6 +1950,13 @@ end
 if type(AcceptXPLoss) == "function" then
     hooksecurefunc("AcceptXPLoss", function() if death then death.how = "spirit healer" end end)
 end
+-- the spirit healer's offer (also below level 10, without a penalty to confirm):
+-- back to life within 15 s of it = its resurrection
+ns.On("CONFIRM_XP_LOSS", function() if death then death.healerAt = GetTime() end end)
+ns.On("PLAYER_INTERACTION_MANAGER_FRAME_SHOW", function(kind)
+    local types = Enum and Enum.PlayerInteractionType
+    if death and types and types.SpiritHealer and Plain(kind) == types.SpiritHealer then death.healerAt = GetTime() end
+end)
 local function Revived()
     if not death or not death.e or Plain(Safe(UnitIsDeadOrGhost, "player")) then return end
     local this = death
@@ -1960,7 +1967,8 @@ local function Revived()
         e.dur = math.floor(GetTime() - this.t0 + 0.5)
         local now = Durability()
         if this.dur0 and now and this.dur0 - now >= 0.5 then e.dl = math.floor(this.dur0 - now + 0.5) end
-        e.d = this.how or (this.ghost and "corpse run") or "resurrected"
+        local healer = this.healerAt and GetTime() - 1.5 - this.healerAt < 15
+        e.d = this.how or (healer and "spirit healer") or (this.ghost and "corpse run") or "resurrected"
         if this.p then
             local who, team = Partner(this.p)
             e.p, e.tm = who, team and 1 or nil
