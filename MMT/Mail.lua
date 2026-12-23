@@ -384,6 +384,7 @@ local function MailShown()
 end
 local function MailHidden()
     mailOpen, queue, sending = false, nil, false
+    if ns.MailCollectHide then ns.MailCollectHide() end   -- the "MMT: Collect" button (below)
     skip = {}
     if win then win:Hide() end
 end
@@ -432,7 +433,8 @@ local function FromAuctionHouse(i, sender)
 end
 local function FreeSlots()
     local n = 0
-    for bag = 0, ns.BAGS do n = n + (tonumber(Safe(C_Container.GetContainerNumFreeSlots, bag)) or 0) end
+    -- (it also returns the bag type: only the first value goes to tonumber)
+    for bag = 0, ns.BAGS do n = n + (tonumber((Safe(C_Container.GetContainerNumFreeSlots, bag))) or 0) end
     return n
 end
 -- the next part to take: index, "money" | attachment number, its fingerprint; nil: nothing left
@@ -474,13 +476,13 @@ function CollectNext()
     if not collect.running then return end
     -- (an error stops collecting and is shown, instead of a silent stop)
     local ok, err = pcall(CollectStep)
-    if not ok then StopCollect("MMT: Collect stopped - " .. tostring(err)) end
+    if not ok then StopCollect("Collect stopped - " .. tostring(err)) end
 end
 function CollectStep()
     if not mailOpen then StopCollect() return end
     local i, part, fp = NextPart()
     if not i then
-        StopCollect(collect.taken > 0 and ("MMT: Collect - done (%d parts taken)."):format(collect.taken) or nil)
+        StopCollect(collect.taken > 0 and ("Collect - done (%d parts taken)."):format(collect.taken) or nil)
         return
     end
     -- the same part again after a try without effect: twice, then it stays
@@ -499,7 +501,7 @@ function CollectStep()
         collect.need = { money = true, inbox = true }
         TakeInboxMoney(i)
     else
-        if FreeSlots() == 0 then StopCollect("MMT: Collect stopped - your bags are full.") return end
+        if FreeSlots() == 0 then StopCollect("Collect stopped - your bags are full.") return end
         collect.need = { bags = true, inbox = true }
         TakeInboxItem(i, part)
     end
@@ -511,7 +513,7 @@ local function StartCollect()
     collect.running, collect.strikes, collect.skip, collect.last, collect.taken = true, {}, {}, nil, 0
     CollectText()
     if not NextPart() then
-        StopCollect(("MMT: Collect - nothing to take (%d mails in the inbox; mails with cash on delivery%s stay)."):format(
+        StopCollect(("Collect - nothing to take (%d mails in the inbox; mails with cash on delivery%s stay)."):format(
             tonumber(Plain(Safe(GetInboxNumItems))) or 0, ns.db.otherAuto.mailCollectAH and " and from players" or ""))
         return
     end
@@ -545,11 +547,23 @@ local function PlaceCollect()
         collectBtn:SetPoint("TOP", UIParent, "TOP", 0, -120)
     end
     collectBtn:SetFrameStrata("HIGH")
+    -- (also gone with the mailbox window itself, whatever event the client sends)
+    local mf = _G.MailFrame
+    if mf and not collect.hooked and mf.HookScript then
+        collect.hooked = true
+        mf:HookScript("OnHide", function() ns.MailCollectHide() end)
+    end
     CollectText()
     collectBtn:Show()
 end
 ns.On("MAIL_SHOW", function() C_Timer.After(0.1, PlaceCollect) end)
-ns.On("MAIL_CLOSED", function() StopCollect() if collectBtn then collectBtn:Hide() end end)
+-- the mailbox closed (MAIL_CLOSED or, on this client, the interaction frame hiding:
+-- MailHidden above calls this)
+function ns.MailCollectHide()
+    StopCollect()
+    if collectBtn then collectBtn:Hide() end
+end
+ns.On("MAIL_CLOSED", ns.MailCollectHide)
 ns.Listen("REFRESH", function() if mailOpen then PlaceCollect() end end)
 
 ---------------------------------------------------------------------------

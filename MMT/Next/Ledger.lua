@@ -1040,7 +1040,7 @@ local function Bags()
     local GetSlots = (C_Container and C_Container.GetContainerNumSlots) or GetContainerNumSlots
     local GetInfo = C_Container and C_Container.GetContainerItemInfo
     for bag = 0, (NUM_BAG_SLOTS or 4) do
-        for slot = 1, (tonumber(Safe(GetSlots, bag)) or 0) do
+        for slot = 1, (tonumber((Safe(GetSlots, bag))) or 0) do
             local info = GetInfo and Safe(GetInfo, bag, slot)
             local id = type(info) == "table" and Plain(info.itemID)
             if id then
