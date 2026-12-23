@@ -105,6 +105,7 @@ local function Level() return Plain(Safe(UnitLevel, "player")) end
 local function Today(t) return date("%Y-%m-%d", t or time()) end
 local GroupKind, Explained   -- (below: the group, items that left the bags for a known reason)
 local LootMark, FlightDest   -- (below: master loot / roll won, the flight being taken)
+local lastKill
 
 ---------------------------------------------------------------------------
 -- Zone: the instance, else the main zone of the map (Goldshire -> Elwynn Forest)
@@ -393,6 +394,46 @@ ns.On("PLAYER_INTERACTION_MANAGER_FRAME_HIDE", function(kind)
 end)
 if RepairAllItems then hooksecurefunc("RepairAllItems", function() Hint("repair") end) end
 
+-- "Your share of the loot is ..." (a group's coins split): told a moment ago / now
+local shareAt
+local SHARE_PATS
+local function SharePats()
+    if SHARE_PATS then return SHARE_PATS end
+    SHARE_PATS = {}
+    for _, key in ipairs({ "LOOT_MONEY_SPLIT", "LOOT_MONEY_SPLIT_GUILD" }) do
+        local fmt = _G[key]
+        if type(fmt) == "string" then
+            SHARE_PATS[#SHARE_PATS + 1] = "^" .. fmt:gsub("[%^%$%(%)%.%[%]%*%+%-%?]", "%%%0"):gsub("%%%d?%$?s", ".+")
+        end
+    end
+    if #SHARE_PATS == 0 then SHARE_PATS[1] = "^Your share of the loot is" end
+    return SHARE_PATS
+end
+local function ShareMoney() return shareAt and GetTime() - shareAt < 3 end
+local recentMoney   -- the last money event (the share message may come after it)
+ns.On("CHAT_MSG_MONEY", function(text)
+    text = Plain(text)
+    if type(text) ~= "string" then return end
+    for _, p in ipairs(SharePats()) do
+        if text:find(p) then
+            shareAt = GetTime()
+            -- its money told already, as "other": it is the share
+            local e = recentMoney
+            if e and GetTime() - (e._at or 0) < 3 and (e.st == "other" or e.st == "loot") and not e.d and (e.a or 0) > 0 then
+                local amount = e.a
+                Shift(e, -amount)
+                e.st, e.d = "corpse", "share"
+                if not e.n and lastKill and GetTime() - lastKill.t < 60 then e.n, e.s = lastKill.n, lastKill.s end
+                Shift(e, amount)
+                Save(e)
+                for _, fn in ipairs(listeners) do pcall(fn, e) end
+                shareAt = nil
+            end
+            return
+        end
+    end
+end)
+
 local shop = {}   -- the vendor open now: { name, bags, last = { name, t } }
 -- the vendor's name: the one open, or the one closed a moment ago (money of a sale
 -- can arrive just after the window closed)
@@ -430,7 +471,6 @@ local recentKills = {}  -- the last kill events (a later name: Statistics, a loo
 local lootItems = {}    -- [item ID] = { n, s, t }
 local lootReadyAt
 local guidNames = {}    -- [GUID] = name (kills)
-local lastKill
 local function NpcIDOf(guid)
     return type(guid) == "string" and tonumber(guid:match("^%a+%-%d+%-%d+%-%d+%-%d+%-(%d+)%-")) or nil
 end
@@ -577,6 +617,12 @@ ns.On("PLAYER_MONEY", function()
         elseif st == "repair" then n = VendorName()
         elseif st == "flight" and FlightDest then n = FlightDest()
         elseif st == "auction" and delta < 0 then d = (bidAt and GetTime() - bidAt < 5) and "bid" or "deposit" end
+        -- a group's looted coins: the looter's corpse money is shared - the others get
+        -- their share without a loot window ("Your share of the loot is ...")
+        if delta > 0 and (st == "other" or st == "loot") and not d and ShareMoney() then
+            st, d = "corpse", "share"
+            n, src = n or (lastKill and GetTime() - lastKill.t < 60 and lastKill.n or nil), src or (lastKill and lastKill.s)
+        end
         local fields = { k = "money", st = st, a = delta, n = n, s = src, d = d }
         -- money taken from a mail: its mail's details (auction sold / outbid, the sender);
         -- several mails' money told at once: one event per mail
@@ -593,6 +639,8 @@ ns.On("PLAYER_MONEY", function()
             end
         else
             local e = Ledger.Add(fields)
+            if e then e._at = GetTime() recentMoney = e end
+            if d == "share" then shareAt = nil end
             if e and st == "vendor" and VendorMoney then VendorMoney(e) end
             if e and st == "auction" and d == "deposit" and AuctionDeposit then AuctionDeposit(e) end
         end
