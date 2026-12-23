@@ -769,7 +769,8 @@ local function BagCounts()
     local out = {}
     local GetSlots = (C_Container and C_Container.GetContainerNumSlots) or GetContainerNumSlots
     local GetInfo = C_Container and C_Container.GetContainerItemInfo
-    for bag = 0, (NUM_BAG_SLOTS or 4) do
+    -- (the reagent bag too: MMT.BAGS is the last equipped bag)
+    for bag = 0, (MMT.BAGS or NUM_TOTAL_EQUIPPED_BAG_SLOTS or NUM_BAG_SLOTS or 4) do
         for slot = 1, (Safe(GetSlots, bag) or 0) do
             local info = GetInfo and Safe(GetInfo, bag, slot)
             if type(info) == "table" and info.itemID then

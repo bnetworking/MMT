@@ -352,7 +352,13 @@ ns.On("PLAYER_INTERACTION_MANAGER_FRAME_HIDE", function(kind)
 end)
 if RepairAllItems then hooksecurefunc("RepairAllItems", function() Hint("repair") end) end
 
-local shop = {}   -- the vendor open now: { name, bags }
+local shop = {}   -- the vendor open now: { name, bags, last = { name, t } }
+-- the vendor's name: the one open, or the one closed a moment ago (money of a sale
+-- can arrive just after the window closed)
+local function VendorName()
+    if shop.name then return shop.name end
+    if shop.last and GetTime() - shop.last.t < 5 then return shop.last.name end
+end
 local MailMoneyFields, MailItemFields   -- (below: the mail a mailbox money change / item came from)
 local VendorMoney, VendorItem, AuctionDeposit   -- (below)
 local bidAt      -- an auction bid / buyout was placed (GetTime())
@@ -526,7 +532,7 @@ ns.On("PLAYER_MONEY", function()
         if st == "loot" and lootFrom then n, src, st = lootFrom.n, lootFrom.s, lootFrom.kind or "loot"
         elseif st == "quest" and lastQuest and GetTime() - lastQuest.t < 5 and lastQuest.e then n, src = lastQuest.e.n, lastQuest.e.s end
         local d
-        if st == "vendor" then n, d = shop.name, delta > 0 and "sold" or "bought"
+        if st == "vendor" then n, d = VendorName(), delta > 0 and "sold" or "bought"
         elseif st == "repair" then n = shop.name
         elseif st == "auction" and delta < 0 then d = (bidAt and GetTime() - bidAt < 5) and "bid" or "deposit" end
         local fields = { k = "money", st = st, a = delta, n = n, s = src, d = d }
@@ -999,7 +1005,7 @@ ns.On("CHAT_MSG_LOOT", function(text)
             end
             if from and from.kind then st = from.kind end
             local d, r
-            if st == "vendor" then d, r = "bought", shop.name
+            if st == "vendor" then d, r = "bought", VendorName()
             elseif st == "create" then r = MadeBy() end
             local e = Ledger.Add({ k = "loot", st = st, s = id, n = name, a = count, q = quality, v = tonumber(Plain(value)), qi = qi, d = d,
                 r = r or (from and from.n) or (st == "quest" and lastQuest.e and lastQuest.e.n) or nil })
@@ -1045,7 +1051,8 @@ local function Bags()
     local out = {}
     local GetSlots = (C_Container and C_Container.GetContainerNumSlots) or GetContainerNumSlots
     local GetInfo = C_Container and C_Container.GetContainerItemInfo
-    for bag = 0, (NUM_BAG_SLOTS or 4) do
+    -- (the reagent bag too: ns.BAGS is the last equipped bag)
+    for bag = 0, (ns.BAGS or NUM_TOTAL_EQUIPPED_BAG_SLOTS or NUM_BAG_SLOTS or 4) do
         for slot = 1, (tonumber((Safe(GetSlots, bag))) or 0) do
             local info = GetInfo and Safe(GetInfo, bag, slot)
             local id = type(info) == "table" and Plain(info.itemID)
@@ -1087,7 +1094,7 @@ local function Link(money, item)
     for _, fn in ipairs(listeners) do pcall(fn, item) pcall(fn, money) end
 end
 local function SoldItem(it, money)
-    local e = AddItem(it.link, -it.n, { st = "vendor", d = "sold", r = shop.name or it.vendor })
+    local e = AddItem(it.link, -it.n, { st = "vendor", d = "sold", r = VendorName() or it.vendor })
     if e and money then Link(money, e) end
 end
 local function PairUp()
@@ -1134,16 +1141,18 @@ function VendorItem(e)
 end
 ns.On("MERCHANT_SHOW", function()
     shop.name = Plain(Safe(UnitName, "npc"))
+    shop.last = nil
     shop.bags = Bags()
 end)
 ns.On("BAG_UPDATE_DELAYED", function() if shop.bags then BagCheck() end end)
 ns.On("MERCHANT_CLOSED", function()
     if not shop.bags then return end   -- (the game may tell it twice)
+    if shop.name then shop.last = { name = shop.name, t = GetTime() + 1 } end
     -- a last look (the bags may update late), then what is left
     C_Timer.After(1, function()
         BagCheck()
         Flush(true)
-        shop.bags, shop.name = nil, nil
+        shop.bags, shop.name = nil, nil   -- (its name stays a few seconds: shop.last)
     end)
 end)
 
