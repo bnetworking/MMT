@@ -353,7 +353,7 @@ end)
 if RepairAllItems then hooksecurefunc("RepairAllItems", function() Hint("repair") end) end
 
 local shop = {}   -- the vendor open now: { name, bags }
-local MailMoneyFields   -- (below: the mail a mailbox money change came from)
+local MailMoneyFields, MailItemFields   -- (below: the mail a mailbox money change / item came from)
 local VendorMoney, VendorItem, AuctionDeposit   -- (below)
 local bidAt      -- an auction bid / buyout was placed (GetTime())
 
@@ -963,6 +963,16 @@ ns.On("CHAT_MSG_LOOT", function(text)
                 expectItem[id] = nil
                 return
             end
+            -- an item at the mailbox the hook couldn't read (the game emptied the mail
+            -- at once): the mail that held it, from the inbox list
+            if st == "pushed" and id and Recent("mail") and MailItemFields then
+                local f = MailItemFields(id)
+                if f then
+                    f.a = count
+                    AddItem(link, count, f)
+                    return
+                end
+            end
             local fromQuest = lastQuest and now - lastQuest.t < 3
             if st == "pushed" or st == "loot" then
                 if fromQuest then st = "quest"
@@ -1237,30 +1247,57 @@ end
 -- mailbox is matched to the mail of that amount (however fast "Open All" takes
 -- them - the game may show a mail empty already when its take is told)
 local inboxMoney = {}   -- { { key, money, fields, gone = GetTime() when it left the inbox } }
-local function ReadInbox()
-    local list = {}
-    for i = 1, tonumber(Plain(Safe(GetInboxNumItems))) or 0 do
-        local sender, subject, money = MailHeader(i)
-        if money and money > 0 then
-            local f = MailFields(i)
-            list[#list + 1] = { key = tostring(sender) .. "|" .. tostring(subject) .. "|" .. money, money = money,
-                fields = { st = f.st, d = f.d, r = f.n, p = f.p, tm = f.tm } }
-        end
-    end
-    -- a mail no longer listed stays 10 s: the game may drop it before its money arrives
+local inboxItems = {}   -- { { key, id, fields, gone } }: the attachments, likewise
+-- what is listed now, plus what left the list less than 10 s ago (the game may drop
+-- a mail / attachment before its money / item arrives)
+local function Merge(old, list)
     local now, left = GetTime(), {}
     for _, m in ipairs(list) do left[m.key] = (left[m.key] or 0) + 1 end
-    for _, old in ipairs(inboxMoney) do
-        if (left[old.key] or 0) > 0 then
-            left[old.key] = left[old.key] - 1
+    for _, o in ipairs(old) do
+        if (left[o.key] or 0) > 0 then
+            left[o.key] = left[o.key] - 1
         else
-            old.gone = old.gone or now
-            if now - old.gone < 10 then list[#list + 1] = old end
+            o.gone = o.gone or now
+            if now - o.gone < 10 then list[#list + 1] = o end
         end
     end
-    inboxMoney = list
+    return list
 end
-ns.On("MAIL_SHOW", function() inboxMoney = {} ReadInbox() end)
+local function ReadInbox()
+    local list, items = {}, {}
+    for i = 1, tonumber(Plain(Safe(GetInboxNumItems))) or 0 do
+        local sender, subject, money, hasItem = MailHeader(i)
+        local base = tostring(sender) .. "|" .. tostring(subject)
+        local f
+        if money and money > 0 then
+            f = MailFields(i)
+            list[#list + 1] = { key = base .. "|" .. money, money = money,
+                fields = { st = f.st, d = f.d, r = f.n, p = f.p, tm = f.tm } }
+        end
+        if (hasItem or 0) > 0 then
+            f = f or MailFields(i)
+            for a = 1, (ATTACHMENTS_MAX_RECEIVE or 16) do
+                local link = Plain(Safe(GetInboxItemLink, i, a))
+                local id = type(link) == "string" and tonumber(link:match("item:(%d+)"))
+                if id then
+                    items[#items + 1] = { key = base .. "|" .. a .. "|" .. id, id = id,
+                        fields = { st = f.st, d = f.d, p = f.p, tm = f.tm } }
+                end
+            end
+        end
+    end
+    inboxMoney = Merge(inboxMoney, list)
+    inboxItems = Merge(inboxItems, items)
+end
+-- an item of this ID came at the mailbox: the details of the mail that held it (taken ones first)
+function MailItemFields(id)
+    local pick
+    for i, m in ipairs(inboxItems) do
+        if m.id == id and (m.gone or not pick) then pick = i if m.gone then break end end
+    end
+    if pick then return table.remove(inboxItems, pick).fields end
+end
+ns.On("MAIL_SHOW", function() inboxMoney, inboxItems = {}, {} ReadInbox() end)
 ns.On("MAIL_INBOX_UPDATE", ReadInbox)
 -- money of this amount came at the mailbox: the details of its mail
 -- money of this amount came at the mailbox: its mail, or - when "Open All" takes
@@ -1311,7 +1348,10 @@ local function MailItem(index, attach)
     count = tonumber(Plain(count)) or 1
     local f = MailFields(index)
     local id = tonumber(link:match("item:(%d+)"))
-    if id then expectItem[id] = GetTime() end
+    if id then
+        expectItem[id] = GetTime()
+        MailItemFields(id)   -- (recorded here: not again from the inbox list)
+    end
     AddItem(link, count, { st = f.st, d = f.d, p = f.p, tm = f.tm })
 end
 if type(TakeInboxMoney) == "function" then hooksecurefunc("TakeInboxMoney", function(i) pcall(MailMoney, i) end) end

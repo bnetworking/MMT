@@ -1779,6 +1779,12 @@ function ns.ToggleAutomationsMisc(window)
         local gco, sco = Opt("otherAuto", "openContainers")
         C:Check("Auto-open clams and sacks", gco, function(v) sco(v) if ns.ContainersChanged then ns.ContainersChanged() end end,
             "Opens clams, sacks and opened lockboxes in your bags and loots them. Out of combat only, never at a vendor, bank, mailbox, auction house or trade, and only with a free bag slot. Quest items, locked lockboxes and items on the Never Sell List stay shut.")
+        local gmc, smc = Opt("otherAuto", "mailCollect")
+        C:Check("\"MMT: Collect\" button at the mailbox", gmc, smc,
+            "A button beside the inbox's \"Open All\": takes the mails one part at a time and waits for the game to confirm each, so every gold and item is recorded with its mail (sender, auction sold / not sold) - slower than \"Open All\", but exact. Mails with cash on delivery stay.")
+        local gma, sma = Opt("otherAuto", "mailCollectAH")
+        C:Check("Collect: auction house mails only", gma, sma,
+            "\"MMT: Collect\" leaves mails from players in the inbox.")
         local ght, sht = Opt("otherAuto", "hunterTracking")
         local hunt = C:Check("Hunter: change \"Tracking\" based on target", ght, function(v) sht(v) if ns.HunterTrackingChanged then ns.HunterTrackingChanged() end end,
             "If enabled, MMT will automatically change the creature type tracking ability (like \"Track Humanoids\") based on the current target to support Improved Tracking-talent in the survival talent tree. Does not work during combat.\n"

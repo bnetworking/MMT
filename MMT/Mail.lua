@@ -401,6 +401,138 @@ ns.Listen("REFRESH", function()
 end)
 
 ---------------------------------------------------------------------------
+-- Mail: "Collect" beside the inbox's "Open All" - takes the mails one part at a
+-- time (the money, then each item) and waits for the game to confirm each before
+-- the next, so every change of money and bags belongs to one known mail (the
+-- MMT next tracking records each with its sender / auction details). Slower than
+-- "Open All", exact. Mails with cash on delivery stay; optionally only auction
+-- house mails. Automations > Miscellaneous (otherAuto.mailCollect / mailCollectAH).
+---------------------------------------------------------------------------
+local collect = { running = false }   -- { running, wait = timer, strikes = { [fingerprint] = n }, skip = { [fingerprint] = true } }
+local collectBtn
+local COLLECT_WAIT, COLLECT_STEP = 3, 0.3
+
+local function Header(i)
+    local ok, _, _, sender, subject, money, cod, _, hasItem = pcall(GetInboxHeaderInfo, i)
+    if not ok then return nil end
+    return sender, subject, tonumber(money) or 0, tonumber(cod) or 0, tonumber(hasItem) or 0
+end
+local function FromAuctionHouse(i, sender)
+    local invoice = Safe(GetInboxInvoiceInfo, i)
+    if invoice then return true end
+    return type(sender) == "string" and sender:find(AUCTION_HOUSE_MAIL_SENDER or "Auction House", 1, true) ~= nil
+end
+local function FreeSlots()
+    local n = 0
+    for bag = 0, ns.BAGS do n = n + (tonumber(Safe(C_Container.GetContainerNumFreeSlots, bag)) or 0) end
+    return n
+end
+-- the next part to take: index, "money" | attachment number, its fingerprint; nil: nothing left
+local function NextPart()
+    local cfg = ns.db.otherAuto
+    for i = 1, tonumber(Safe(GetInboxNumItems)) or 0 do
+        local sender, subject, money, cod, hasItem = Header(i)
+        local print_ = tostring(sender) .. "|" .. tostring(subject) .. "|" .. money .. "|" .. hasItem
+        if sender and cod == 0 and not collect.skip[print_] and (not cfg.mailCollectAH or FromAuctionHouse(i, sender)) then
+            if money > 0 then return i, "money", print_ end
+            if hasItem > 0 then
+                for a = 1, (ATTACHMENTS_MAX_RECEIVE or 16) do
+                    if Safe(GetInboxItemLink, i, a) or Safe(GetInboxItem, i, a) then return i, a, print_ end
+                end
+            end
+        end
+    end
+end
+local function CollectText()
+    if not collectBtn then return end
+    collectBtn.label:SetText(collect.running and "Stop collecting" or "MMT: Collect")
+end
+local function StopCollect(why)
+    collect.running = false
+    if collect.wait then collect.wait:Cancel() collect.wait = nil end
+    CollectText()
+    if why then ns.Print(why) end
+end
+local CollectNext
+-- the game confirmed a part: money taken -> the money and the inbox changed, an item
+-- -> the bags and the inbox; both told, the next part a moment later
+local function Confirmed(what)
+    if not collect.running or not collect.wait or not collect.need then return end
+    collect.need[what] = nil
+    if next(collect.need) then return end
+    collect.wait:Cancel()
+    collect.wait, collect.need = nil, nil
+    C_Timer.After(COLLECT_STEP, CollectNext)
+end
+function CollectNext()
+    if not collect.running then return end
+    if not mailOpen then StopCollect() return end
+    local i, part, fp = NextPart()
+    if not i then StopCollect() return end
+    -- the same part again after a try without effect: twice, then it stays
+    if collect.last == fp .. "|" .. tostring(part) then
+        collect.strikes[fp] = (collect.strikes[fp] or 0) + 1
+        if collect.strikes[fp] >= 2 then
+            collect.skip[fp] = true
+            collect.last = nil
+            C_Timer.After(0, CollectNext)
+            return
+        end
+    end
+    collect.last = fp .. "|" .. tostring(part)
+    if part == "money" then
+        collect.need = { money = true, inbox = true }
+        TakeInboxMoney(i)
+    else
+        if FreeSlots() == 0 then StopCollect("MMT: Collect stopped - your bags are full.") return end
+        collect.need = { bags = true, inbox = true }
+        TakeInboxItem(i, part)
+    end
+    -- no answer: go on anyway (the strike above stops a mail that can't be taken)
+    collect.wait = C_Timer.NewTimer(COLLECT_WAIT, function() collect.wait, collect.need = nil, nil CollectNext() end)
+end
+local function StartCollect()
+    if collect.running then StopCollect() return end
+    collect.running, collect.strikes, collect.skip, collect.last = true, {}, {}, nil
+    CollectText()
+    CollectNext()
+end
+ns.On("PLAYER_MONEY", function() Confirmed("money") end)
+ns.On("BAG_UPDATE_DELAYED", function() Confirmed("bags") end)
+ns.On("MAIL_INBOX_UPDATE", function() Confirmed("inbox") end)
+
+local function PlaceCollect()
+    local cfg = ns.db.otherAuto
+    if not (mailOpen and cfg.mailCollect ~= false) then
+        if collectBtn then collectBtn:Hide() end
+        return
+    end
+    if not collectBtn then
+        collectBtn = UI.Button(UIParent, 120, "MMT: Collect", StartCollect)
+        collectBtn:SetFrameStrata("HIGH")
+        UI.Tooltip(collectBtn, "MMT: Collect", "Takes the mails one part at a time (money, then each item) and waits for the game to confirm each before the next: slower than \"Open All\", but every gold and item is recorded with its mail (sender, auction sold / not sold). Mails with cash on delivery stay. Click again to stop. Automations > Miscellaneous.")
+    end
+    collectBtn:ClearAllPoints()
+    local openAll, inbox = _G.OpenAllMail, _G.InboxFrame
+    if openAll and openAll:IsShown() then
+        collectBtn:SetParent(openAll:GetParent() or UIParent)
+        collectBtn:SetPoint("LEFT", openAll, "RIGHT", 6, 0)
+    elseif inbox and inbox:IsShown() then
+        collectBtn:SetParent(inbox)
+        collectBtn:SetPoint("BOTTOMRIGHT", inbox, "BOTTOMRIGHT", -12, 90)
+    else
+        collectBtn:SetParent(UIParent)
+        collectBtn:SetPoint("TOP", UIParent, "TOP", 0, -120)
+    end
+    collectBtn:SetFrameStrata("HIGH")
+    CollectText()
+    collectBtn:Show()
+end
+ns.On("MAIL_SHOW", function() C_Timer.After(0.1, PlaceCollect) end)
+ns.On("MAIL_CLOSED", function() StopCollect() if collectBtn then collectBtn:Hide() end end)
+ns.Listen("REFRESH", function() if mailOpen then PlaceCollect() end end)
+
+---------------------------------------------------------------------------
 -- Guild bank
 ---------------------------------------------------------------------------
 local bankOpen = false
