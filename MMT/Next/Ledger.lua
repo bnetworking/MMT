@@ -353,6 +353,7 @@ end)
 if RepairAllItems then hooksecurefunc("RepairAllItems", function() Hint("repair") end) end
 
 local shop = {}   -- the vendor open now: { name, bags }
+local MailMoneyFields   -- (below: the mail a mailbox money change came from)
 local VendorMoney, VendorItem   -- (below)
 local bidAt      -- an auction bid / buyout was placed (GetTime())
 
@@ -528,7 +529,19 @@ ns.On("PLAYER_MONEY", function()
         if st == "vendor" then n, d = shop.name, delta > 0 and "sold" or "bought"
         elseif st == "repair" then n = shop.name
         elseif st == "auction" and delta < 0 then d = (bidAt and GetTime() - bidAt < 5) and "bid" or "deposit" end
-        local e = Ledger.Add({ k = "money", st = st, a = delta, n = n, s = src, d = d })
+        local fields = { k = "money", st = st, a = delta, n = n, s = src, d = d }
+        -- money taken from a mail: its mail's details (auction sold / outbid, the sender)
+        if st == "mail" and delta > 0 and MailMoneyFields then
+            local f = MailMoneyFields(delta)
+            if f then
+                for k, v in pairs(f) do fields[k] = v end
+                -- (its note from the hook is not needed any more)
+                for i = #notes, 1, -1 do
+                    if notes[i].k == "money" and notes[i].a == delta then table.remove(notes, i) break end
+                end
+            end
+        end
+        local e = Ledger.Add(fields)
         if e and st == "vendor" and VendorMoney then VendorMoney(e) end
     end
     lastMoney = m
@@ -882,21 +895,27 @@ local function AddItem(link, count, fields)
     if type(link) ~= "string" then return end
     local id = tonumber(link:match("item:(%d+)"))
     local GetInfo = (C_Item and C_Item.GetItemInfo) or GetItemInfo
-    local e = { k = "loot", s = id, n = link:match("%[(.-)%]"), a = count,
+    -- (a link of an item not loaded yet may come without its name: "[]")
+    local name = link:match("%[(.-)%]")
+    if name == "" then name = nil end
+    local e = { k = "loot", s = id, n = name or Nth(1, GetInfo, id or link), a = count,
         q = tonumber(Nth(3, GetInfo, link)), v = tonumber(Nth(11, GetInfo, link)) }
     for k, v in pairs(fields) do e[k] = v end
     e = Ledger.Add(e)
-    if e and (e.v == nil or e.q == nil) then
+    if e and (e.v == nil or e.q == nil or not e.n) then
         local tries = 0
         local function Fill()
             tries = tries + 1
-            local v, q = Nth(11, GetInfo, link), Nth(3, GetInfo, link)
-            if v ~= nil or q ~= nil then
+            local v, q, n = Nth(11, GetInfo, id or link), Nth(3, GetInfo, id or link), Nth(1, GetInfo, id or link)
+            if v ~= nil or q ~= nil or n ~= nil then
                 e.v, e.q = e.v or tonumber(v), e.q or tonumber(q)
+                if not e.n and type(n) == "string" and n ~= "" then e.n = n end
                 Save(e)
                 for _, fn in ipairs(listeners) do pcall(fn, e) end
-            elseif tries < 5 then C_Timer.After(1, Fill) end
+            end
+            if (e.v == nil or e.q == nil or not e.n) and tries < 8 then C_Timer.After(1, Fill) end
         end
+        if id and C_Item and C_Item.RequestLoadItemDataByID then pcall(C_Item.RequestLoadItemDataByID, id) end
         C_Timer.After(0.5, Fill)
     end
     return e
@@ -1168,6 +1187,44 @@ local function Once(key)
     if takenAt[key] == now then return false end
     takenAt[key] = now
     return true
+end
+-- the inbox's mails with money, read whenever it changes: money taken at the
+-- mailbox is matched to the mail of that amount (however fast "Open All" takes
+-- them - the game may show a mail empty already when its take is told)
+local inboxMoney = {}   -- { { key, money, fields, gone = GetTime() when it left the inbox } }
+local function ReadInbox()
+    local list = {}
+    for i = 1, tonumber(Plain(Safe(GetInboxNumItems))) or 0 do
+        local sender, subject, money = MailHeader(i)
+        if money and money > 0 then
+            local f = MailFields(i)
+            list[#list + 1] = { key = tostring(sender) .. "|" .. tostring(subject) .. "|" .. money, money = money,
+                fields = { st = f.st, d = f.d, r = f.n, p = f.p, tm = f.tm } }
+        end
+    end
+    -- a mail no longer listed stays 10 s: the game may drop it before its money arrives
+    local now, left = GetTime(), {}
+    for _, m in ipairs(list) do left[m.key] = (left[m.key] or 0) + 1 end
+    for _, old in ipairs(inboxMoney) do
+        if (left[old.key] or 0) > 0 then
+            left[old.key] = left[old.key] - 1
+        else
+            old.gone = old.gone or now
+            if now - old.gone < 10 then list[#list + 1] = old end
+        end
+    end
+    inboxMoney = list
+end
+ns.On("MAIL_SHOW", function() inboxMoney = {} ReadInbox() end)
+ns.On("MAIL_INBOX_UPDATE", ReadInbox)
+-- money of this amount came at the mailbox: the details of its mail
+function MailMoneyFields(amount)
+    for i, m in ipairs(inboxMoney) do
+        if m.money == amount then
+            table.remove(inboxMoney, i)
+            return m.fields
+        end
+    end
 end
 local function MailMoney(index)
     local _, _, money = MailHeader(index)

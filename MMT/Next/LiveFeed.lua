@@ -66,7 +66,13 @@ local GREY = "|cff888888%s|r"
 local function Grey(s) return GREY:format(s) end
 
 local function ItemName(e)
-    local name = e.n or ("item " .. tostring(e.s or "?"))
+    -- (a row recorded before the item was loaded: its name from the game now)
+    local name = e.n
+    if not name and e.s and C_Item and C_Item.GetItemInfo then
+        local n = ns.Safe(C_Item.GetItemInfo, e.s)
+        if type(n) == "string" and n ~= "" then name = n end
+    end
+    name = name or ("item " .. tostring(e.s or "?"))
     local c = e.q and ITEM_QUALITY_COLORS and ITEM_QUALITY_COLORS[e.q]
     local hex = c and c.hex or "|cffffffff"
     return ("%s[%s]|r"):format(hex, name) .. (e.qi and Grey(" quest item") or "")
