@@ -1200,7 +1200,8 @@ ns.On("MERCHANT_CLOSED", function()
     end)
 end)
 
--- items destroyed on purpose: the item on the cursor (which one, how many - picked
+-- items destroyed on purpose (by the player or an addon, e.g. MMT's Dejunk - Source
+-- Name tells which): the item on the cursor (which one, how many - picked
 -- up whole or split) when the game's delete step runs (DeleteCursorItem)
 local cursor = {}   -- { link, id, n, t (picked up), clearedAt }
 local function CursorItem()
@@ -1233,6 +1234,20 @@ if C and type(C.SplitContainerItem) == "function" then
     hooksecurefunc(C, "SplitContainerItem", function(_, _, count) Picked(tonumber(Plain(count)) or 1) end)
 end
 if type(PickupInventoryItem) == "function" then hooksecurefunc("PickupInventoryItem", function() Picked(1) end) end
+-- who destroyed it: the addon that called the delete (from the call stack), nil for the
+-- player (the game's own confirmation dialog). MMT's Dejunk (Loot Distribution) by name.
+local ADDON_NAMES = { MMT_LootDistribution = "MMT Dejunk" }
+local function DestroyedBy()
+    if type(debugstack) ~= "function" then return nil end
+    local ok, stack = pcall(debugstack, 2, 20, 0)
+    if not ok or type(stack) ~= "string" then return nil end
+    for line in stack:gmatch("[^\n]+") do
+        local addon = line:match("AddOns[/\\]([^/\\]+)[/\\]")
+        if addon and not line:find("Ledger.lua", 1, true) and not addon:match("^Blizzard_") then
+            return ADDON_NAMES[addon] or addon
+        end
+    end
+end
 if type(DeleteCursorItem) == "function" then
     hooksecurefunc("DeleteCursorItem", function()
         local id, link = CursorItem()
@@ -1244,7 +1259,7 @@ if type(DeleteCursorItem) == "function" then
         end
         cursor.id, cursor.link, cursor.n, cursor.clearedAt = nil, nil, nil, nil
         if not id then return end
-        AddItem(link or ("item:" .. id), -(n or 1), { st = "destroyed" })
+        AddItem(link or ("item:" .. id), -(n or 1), { st = "destroyed", r = DestroyedBy() })
     end)
 end
 
