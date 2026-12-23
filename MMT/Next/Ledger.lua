@@ -382,27 +382,13 @@ local lastKill
 local function NpcIDOf(guid)
     return type(guid) == "string" and tonumber(guid:match("^%a+%-%d+%-%d+%-%d+%-%d+%-(%d+)%-")) or nil
 end
--- an NPC's name by its ID: Questie's database, when loaded (Statistics asks it too)
-local questieDB
-local function QuestieName(id)
-    if not id then return nil end
-    if questieDB == nil then
-        local L = rawget(_G, "QuestieLoader")
-        local ok, db = false, nil
-        if type(L) == "table" and type(L.ImportModule) == "function" then ok, db = pcall(L.ImportModule, L, "QuestieDB") end
-        questieDB = (ok and type(db) == "table" and type(db.QueryNPCSingle) == "function") and db or false
-    end
-    if not questieDB then return nil end
-    local ok, n = pcall(questieDB.QueryNPCSingle, id, "name")
-    if ok and type(n) == "string" and n ~= "" then return n end
-end
 local function GuidName(guid)
     if not guid then return nil end
     if guidNames[guid] then return guidNames[guid] end
     local S = MMT and MMT.StatsDashboard
     local n = S and S.NpcNameForGuid and S.NpcNameForGuid(guid)
     if n then return n end
-    n = QuestieName(NpcIDOf(guid))
+    n = ns.NpcName and ns.NpcName(NpcIDOf(guid))   -- built-in names (core NpcNames.lua)
     if n then return n end
     for _, unit in ipairs({ "target", "mouseover", "softinteract" }) do
         if Plain(Safe(UnitGUID, unit)) == guid then return Plain(Safe(UnitName, unit)) end

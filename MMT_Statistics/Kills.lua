@@ -513,8 +513,9 @@ function mod.KillReport(add)
         sources.threat, sources.target, sources.nameplate, sources.encounter, sources.team, sources.xp, sources.death,
         sources.party, sources.died, sources.deaths, tostring(XPPattern())))
     local J = diag
-    add(("  same kill from several sources: joined %d; unknown renamed: by a named line %d, by its corpse later %d; names from the NPC memory %d (NPCs known %d)"):format(
-        J.joined, J.renamedPair, J.renamedCorpse, J.guidNames, mod.NpcIdCount and mod.NpcIdCount() or 0))
+    add(("  same kill from several sources: joined %d; unknown renamed: by a named line %d, by its corpse later %d; names from the NPC memory %d (NPCs known %d, built-in %d)"):format(
+        J.joined, J.renamedPair, J.renamedCorpse, J.guidNames, mod.NpcIdCount and mod.NpcIdCount() or 0,
+        MMT.NpcBaselineCount and MMT.NpcBaselineCount() or 0))
     add(("  events: hostile death events %d, dies lines read %d (not this group's %d, patterns %s / %s), party kills %d (target hidden %d), unit died events %d (NPC GUID readable %d, others' %d)"):format(
         J.diesEvents, J.diesLines, J.diesSkipped, tostring(ChatPattern(DIES_TEXT())), tostring(ChatPattern(SLAIN_TEXT())),
         J.partyKills, J.partyHidden, J.unitDiedEvents, J.unitDied, J.unitDiedSkipped))
