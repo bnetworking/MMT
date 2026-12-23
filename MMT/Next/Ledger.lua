@@ -395,8 +395,7 @@ ns.On("PLAYER_INTERACTION_MANAGER_FRAME_HIDE", function(kind)
 end)
 if RepairAllItems then hooksecurefunc("RepairAllItems", function() Hint("repair") end) end
 
-local ShareMoney, ShareTold, TeamItemSource, TeamItemLater   -- (below: a group's looted coins / items, Team loot)
-local recentMoney   -- the last money event (the share message may come after it)
+local ShareMoney, ShareTold, OtherMoney, TeamItemSource, TeamItemLater   -- (below: a group's looted coins / items, Team loot)
 
 local shop = {}   -- the vendor open now: { name, bags, last = { name, t } }
 -- the vendor's name: the one open, or the one closed a moment ago (money of a sale
@@ -595,21 +594,47 @@ local function NameShare(e)
     end
 end
 function ShareTold(e) NameShare(e) end
+-- money not explained yet ("other"): a share whose "Your share" message is late or
+-- unreadable (in an instance the game may hide chat text from addons)
+local others = {}   -- { { e, t } }
+local byTeam = {}   -- GetTime() of shares found by the looter's message alone (their chat line may still come)
+local function Fresh(list, age)
+    local now = GetTime()
+    while list[1] and now - (type(list[1]) == "table" and list[1].t or list[1]) > age do table.remove(list, 1) end
+    return list[1]
+end
+local function MakeShare(e, name)
+    local amount = e.a or 0
+    Shift(e, -amount)
+    e.st, e.d = "corpse", "share"
+    if name then e.n = name end
+    Shift(e, amount)
+    Save(e)
+    for _, fn in ipairs(listeners) do pcall(fn, e) end
+end
+function OtherMoney(e)
+    -- the looter told its coins a moment ago: this is our share
+    if e.st == "other" and Plain(Safe(IsInGroup)) and Fresh(teamCoins, 4) then
+        local c = table.remove(teamCoins, 1)
+        MakeShare(e, c.n)
+        byTeam[#byTeam + 1] = GetTime()
+        return
+    end
+    others[#others + 1] = { e = e, t = GetTime() }
+end
 ns.On("CHAT_MSG_MONEY", function(text)
     text = Plain(text)
     if type(text) ~= "string" then return end
     for _, p in ipairs(SharePats()) do
         if text:find(p) then
-            -- its money came first (booked as "other"): that is the share
-            local e = recentMoney
-            if e and GetTime() - (e._at or 0) < 3 and (e.st == "other" or e.st == "loot") and not e.d and (e.a or 0) > 0 then
-                local amount = e.a
-                Shift(e, -amount)
-                e.st, e.d = "corpse", "share"
-                Shift(e, amount)
-                Save(e)
-                recentMoney = nil
-                NameShare(e)
+            -- its share was found already by the looter's message
+            if Fresh(byTeam, 4) then table.remove(byTeam, 1) return end
+            -- its money came first (booked as "other"): the oldest such is the share
+            local o = Fresh(others, 3)
+            if o then
+                table.remove(others, 1)
+                MakeShare(o.e)
+                NameShare(o.e)
             else
                 shares[#shares + 1] = GetTime()
             end
@@ -651,10 +676,16 @@ ns.Listen("TEAM_MESSAGE", function(key, _, text)
         -- a share here already, without its name: this is it
         while unnamedShares[1] and now - unnamedShares[1].t > 5 do table.remove(unnamedShares, 1) end
         local u = table.remove(unnamedShares, 1)
+        local o = not u and Fresh(others, 4)
         if u then
             u.e.n = t.c
             Save(u.e)
             for _, fn in ipairs(listeners) do pcall(fn, u.e) end
+        elseif o and o.e.st == "other" then
+            -- money here without a share message (late or unreadable): this is it
+            table.remove(others, 1)
+            MakeShare(o.e, t.c)
+            byTeam[#byTeam + 1] = now
         else
             teamCoins[#teamCoins + 1] = { n = t.c, t = now }
         end
@@ -731,8 +762,8 @@ ns.On("PLAYER_MONEY", function()
             end
         else
             local e = Ledger.Add(fields)
-            if e then e._at = GetTime() recentMoney = e end
             if e and share then ShareTold(e) end
+            if e and not share and (st == "other" or st == "loot") and not d and delta > 0 and OtherMoney then OtherMoney(e) end
             if e and st == "vendor" and VendorMoney then VendorMoney(e) end
             if e and st == "auction" and d == "deposit" and AuctionDeposit then AuctionDeposit(e) end
         end
