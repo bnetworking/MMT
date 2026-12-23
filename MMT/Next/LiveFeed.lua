@@ -167,21 +167,42 @@ local function Matches(e)
     return true
 end
 
--- this client's events and, once requested, the team's (newest last)
-local function PeriodEvents(match)
+-- The period's events (this client's and, once requested, the team's; newest
+-- last) and the filtered rows are kept until something changes (new events, team
+-- data, the period or a filter): scrolling only draws the rows again.
+local cache = {}
+local function Invalidate() cache = {} end
+local function AllEvents()
+    if cache.all and cache.period == state.period then return cache.all end
     local s, b = Range()
-    local list = ns.Ledger.Events(match, s, b)
-    local teamList = ns.Ledger.TeamEvents(match, s, b)
-    if #teamList == 0 then return list end
-    for _, e in ipairs(teamList) do list[#list + 1] = e end
-    for i, e in ipairs(list) do e._o = i end
-    table.sort(list, function(a, b) if a.t ~= b.t then return a.t < b.t end return a._o < b._o end)
+    local list = ns.Ledger.Events(nil, s, b)
+    local teamList = ns.Ledger.TeamEvents(nil, s, b)
+    if #teamList > 0 then
+        for _, e in ipairs(teamList) do list[#list + 1] = e end
+        for i, e in ipairs(list) do e._o = i end
+        table.sort(list, function(a, b) if a.t ~= b.t then return a.t < b.t end return a._o < b._o end)
+    end
+    cache = { all = list, period = state.period }
     return list
 end
+local function PeriodEvents(match)
+    local all = AllEvents()
+    if not match then return all end
+    local out = {}
+    for _, e in ipairs(all) do if match(e) then out[#out + 1] = e end end
+    return out
+end
+local function FilterKey()
+    return table.concat({ state.period, state.tab, tostring(state.src), tostring(state.kind), tostring(state.char), tostring(state.rarity) }, "|")
+end
 local function Rows()
+    local key = FilterKey()
+    AllEvents()
+    if cache.rows and cache.rowsKey == key then return cache.rows end
     local list = PeriodEvents(Matches)
     local out = {}
     for i = #list, 1, -1 do out[#out + 1] = list[i] end
+    cache.rows, cache.rowsKey, cache.totals = out, key, nil
     return out
 end
 local function ZoneOf(e) return ns.Ledger.ZoneName(e.z) or ns.Ledger.TeamZoneName(e) end
@@ -356,6 +377,7 @@ end
 ---------------------------------------------------------------------------
 -- The page
 ---------------------------------------------------------------------------
+local DrawRows
 local function Redraw()
     if not (page and page:IsVisible()) then return end
     for _, b in ipairs(page.tabs) do b.Update() end
@@ -380,6 +402,13 @@ local function Redraw()
             h:SetWidth(col[3]) h:SetJustifyH(col[4] or "LEFT") h:SetText(col[1])
         else h:SetText("") end
     end
+    DrawRows()
+end
+
+-- the visible rows only (scrolling)
+function DrawRows()
+    if not (page and page:IsVisible()) then return end
+    local cols = COLS[state.tab]
     local rows = Rows()
     state.offset = math.max(0, math.min(state.offset, #rows - ROWS))
     for r, row in ipairs(page.rows) do
@@ -398,14 +427,17 @@ local function Redraw()
     end
     page.up:SetShown(state.offset > 0)
     page.down:SetShown(state.offset + ROWS < #rows)
-    page.total:SetText(Totals(rows))
+    if not cache.totals then cache.totals = Totals(rows) end
+    page.total:SetText(cache.totals)
     page.count:SetText(#rows > ROWS and Grey(("%d-%d of %d"):format(state.offset + 1, math.min(#rows, state.offset + ROWS), #rows)) or "")
 end
 local redrawSoon = ns.Coalesce(Redraw, 0.5)
 
 local function Scroll(delta)
-    state.offset = math.max(0, state.offset - delta * 3)
-    Redraw()
+    local offset = math.max(0, state.offset - delta * 3)
+    if offset == state.offset then return end
+    state.offset = offset
+    DrawRows()
 end
 
 local function Tooltip(row)
@@ -580,10 +612,10 @@ Next.RegisterPage("livefeed", function(body)
     body.count = UI.Label(body, "", "GameFontHighlightSmall")
     body.count:SetPoint("TOPRIGHT", sep, "BOTTOMRIGHT", -4, -6)
 
-    body.Refresh = Redraw
-    body:SetScript("OnShow", Redraw)
+    body.Refresh = function() Invalidate() Redraw() end
+    body:SetScript("OnShow", function() Invalidate() Redraw() end)
 end)
 
 -- new events: redrawn twice a second at most, while the page is shown
-ns.Ledger.Listen(function() if page and page:IsVisible() then redrawSoon() end end)
-ns.Listen("LEDGER_TEAM", function() if page and page:IsVisible() then redrawSoon() end end)
+ns.Ledger.Listen(function() Invalidate() if page and page:IsVisible() then redrawSoon() end end)
+ns.Listen("LEDGER_TEAM", function() Invalidate() if page and page:IsVisible() then redrawSoon() end end)

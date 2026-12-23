@@ -1430,8 +1430,8 @@ function Ledger.Events(match, since, before)
     for _, day in ipairs(days) do
         for idx, line in ipairs(d.ev[day]) do
             local e = Unpack(line)
+            e.acct, e._day, e._idx = d.acc, day, idx   -- (before the match: it may filter by account)
             if (not since or (e.t or 0) >= since) and (not before or (e.t or 0) < before) and (not match or match(e)) then
-                e.acct, e._day, e._idx = d.acc, day, idx
                 out[#out + 1] = e
             end
         end
