@@ -1084,7 +1084,8 @@ end
 -- seconds; the item event gets the money (m), the money event is marked (lk) - one
 -- row. A purchase: the money and the item ("You receive item") likewise.
 local sale = { money = {}, items = {} }   -- not paired yet: money events / { link, n, t }
-local buy = { money = {}, items = {} }    -- money events / item events
+local buy = { money = {}, items = {}, bag = {} }   -- money events / item events / { id, link, n, t } come into the bags
+local BUY_LATE = 0.7   -- a purchase without its chat line (a buyback): its bag change after this
 local PAIR_WAIT = 3
 local function Link(money, item)
     item.m = money.a
@@ -1104,11 +1105,29 @@ local function PairUp()
     while #buy.money > 0 and #buy.items > 0 do
         Link(table.remove(buy.money, 1).e, table.remove(buy.items, 1).e)
     end
+    -- money paid without an item told (a buyback has no chat line): what came into the bags
+    local now = GetTime()
+    while #buy.money > 0 and #buy.bag > 0 and now - buy.money[1].t >= BUY_LATE do
+        local b = table.remove(buy.bag, 1)
+        local e = AddItem(b.link, b.n, { st = "vendor", d = "bought", r = VendorName() })
+        local m = table.remove(buy.money, 1).e
+        if e then Link(m, e) end
+    end
+end
+-- an item told by its chat line / the buyback: not again from the bags
+-- (its bag change may come later: then it is skipped there - buy.told)
+local function BagTaken(id)
+    for i, b in ipairs(buy.bag) do if b.id == id then table.remove(buy.bag, i) return end end
+    if id then
+        buy.told = buy.told or {}
+        local x = buy.told[id]
+        buy.told[id] = { n = (x and GetTime() - x.t < 5 and x.n or 0) + 1, t = GetTime() }
+    end
 end
 -- what is left unpaired after a while: items sold on their own, money stays as it is
 local function Flush(all)
     local now = GetTime()
-    for _, q in ipairs({ sale.money, buy.money, buy.items }) do
+    for _, q in ipairs({ sale.money, buy.money, buy.items, buy.bag }) do
         for i = #q, 1, -1 do if all or now - q[i].t > PAIR_WAIT then table.remove(q, i) end end
     end
     for i = #sale.items, 1, -1 do
@@ -1124,6 +1143,15 @@ local function BagCheck()
         local gone = b.n - (now[id] and now[id].n or 0)
         if gone > 0 then sale.items[#sale.items + 1] = { link = b.link or ("item:" .. id), n = gone, t = t, vendor = shop.name } end
     end
+    for id, b in pairs(now) do
+        local came = b.n - (shop.bags[id] and shop.bags[id].n or 0)
+        local told = buy.told and buy.told[id]
+        if came > 0 and told and t - told.t < 5 and told.n > 0 then
+            told.n = told.n - 1   -- (a purchase told by its chat line already)
+        elseif came > 0 then
+            buy.bag[#buy.bag + 1] = { id = id, link = b.link or ("item:" .. id), n = came, t = t }
+        end
+    end
     shop.bags = now
     PairUp()
     FlushSoon()
@@ -1132,12 +1160,27 @@ function VendorMoney(e)
     local q = (e.a or 0) > 0 and sale.money or buy.money
     q[#q + 1] = { e = e, t = GetTime() }
     PairUp()
+    if (e.a or 0) < 0 then C_Timer.After(BUY_LATE + 0.1, PairUp) end
     FlushSoon()
 end
 function VendorItem(e)
+    BagTaken(e.s)
     buy.items[#buy.items + 1] = { e = e, t = GetTime() }
     PairUp()
     FlushSoon()
+end
+-- a buyback: its item, read from the buyback slot (when the game still tells it)
+if type(BuybackItem) == "function" then
+    hooksecurefunc("BuybackItem", function(index)
+        local link = Plain(Safe(GetBuybackItemLink, index))
+        if type(link) ~= "string" then return end   -- (then from the bags)
+        local _, _, _, count = Safe(GetBuybackItemInfo, index)
+        count = tonumber(Plain(count)) or 1
+        local id = tonumber(link:match("item:(%d+)"))
+        if id then Expect(id) end   -- (a chat line, if one comes, is not counted again)
+        local e = AddItem(link, count, { st = "vendor", d = "bought", r = VendorName() })
+        if e then VendorItem(e) end
+    end)
 end
 ns.On("MERCHANT_SHOW", function()
     shop.name = Plain(Safe(UnitName, "npc"))
