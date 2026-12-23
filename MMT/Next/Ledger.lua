@@ -395,7 +395,7 @@ ns.On("PLAYER_INTERACTION_MANAGER_FRAME_HIDE", function(kind)
 end)
 if RepairAllItems then hooksecurefunc("RepairAllItems", function() Hint("repair") end) end
 
-local ShareMoney, ShareTold, OtherMoney, TeamItemSource, TeamItemLater   -- (below: a group's looted coins / items, Team loot)
+local ShareMoney, ShareTold, OtherMoney, LooterMoney, TeamItemSource, TeamItemLater   -- (below: a group's looted coins / items, Team loot)
 
 local shop = {}   -- the vendor open now: { name, bags, last = { name, t } }
 -- the vendor's name: the one open, or the one closed a moment ago (money of a sale
@@ -557,10 +557,11 @@ do
 -- of theirs) and items given to them (master loot, a roll won) get that corpse.
 -- Without the looter's message they stay without a name (rather than a wrong one).
 ---------------------------------------------------------------------------
-local LATE = 10           -- seconds the looter's message may come after the money
-local shares = {}         -- GetTime() of share messages whose money is not here yet
-local unnamedShares = {}  -- { { e, t } } share money events waiting for the looter's message
-local teamCoins = {}      -- { { n, t } } coin sources told by the looter, not used yet
+local WAIT = 30           -- seconds a money / item here waits for the looter's message
+local shares = {}         -- GetTime() of "Your share" lines whose money is not here yet
+local pend = {}           -- { { e, t } } money here waiting for its corpse: unnamed shares, unexplained money
+local teamCoins = {}      -- { { n, a, t } } corpses told by the looter (with its share), no money matched yet
+local byTeam = {}         -- GetTime() of shares found by the looter's message alone (their chat line may still come)
 local teamItems = {}      -- [item ID] = { n, t }
 local waitingItems = {}   -- [item ID] = { e, t }: items here before the looter's message
 local SHARE_PATS
@@ -576,33 +577,20 @@ local function SharePats()
     if #SHARE_PATS == 0 then SHARE_PATS[1] = "^Your share of the loot is" end
     return SHARE_PATS
 end
--- a share message waiting for its money (each message one money change)
+-- a share line waiting for its money (each line one money change)
 function ShareMoney()
     local now = GetTime()
     while shares[1] and now - shares[1] > 3 do table.remove(shares, 1) end
     if shares[1] then table.remove(shares, 1) return true end
 end
-local function NameShare(e)
-    local now = GetTime()
-    while teamCoins[1] and now - teamCoins[1].t > 5 do table.remove(teamCoins, 1) end
-    local c = table.remove(teamCoins, 1)
-    if c then
-        e.n = c.n
-        Save(e)
-        for _, fn in ipairs(listeners) do pcall(fn, e) end
-    else
-        unnamedShares[#unnamedShares + 1] = { e = e, t = now }
-    end
-end
-function ShareTold(e) NameShare(e) end
--- money not explained yet ("other"): a share whose "Your share" message is late or
--- unreadable (in an instance the game may hide chat text from addons)
-local others = {}   -- { { e, t } }
-local byTeam = {}   -- GetTime() of shares found by the looter's message alone (their chat line may still come)
-local function Fresh(list, age)
+local function Prune(list, age)
     local now = GetTime()
     while list[1] and now - (type(list[1]) == "table" and list[1].t or list[1]) > age do table.remove(list, 1) end
     return list[1]
+end
+local function Notify(e)
+    Save(e)
+    for _, fn in ipairs(listeners) do pcall(fn, e) end
 end
 local function MakeShare(e, name)
     local amount = e.a or 0
@@ -610,18 +598,46 @@ local function MakeShare(e, name)
     e.st, e.d = "corpse", "share"
     if name then e.n = name end
     Shift(e, amount)
-    Save(e)
-    for _, fn in ipairs(listeners) do pcall(fn, e) end
+    Notify(e)
 end
+-- the best of list for an amount: the same amount (an unnamed share before other
+-- money), else 1 copper off (the split's remainder); without an amount: the oldest
+local function Best(list, amount, get, maxAge)
+    local now = GetTime()
+    for pass = 1, 4 do
+        for i, x in ipairs(list) do
+            local a, isShare = get(x)
+            if amount and a then
+                local diff = math.abs(a - amount)
+                if (pass == 1 and diff == 0 and isShare) or (pass == 2 and diff == 0)
+                    or (pass == 3 and diff <= 1 and isShare) or (pass == 4 and diff <= 1) then return i end
+            elseif pass == 4 and (not maxAge or now - x.t <= maxAge) then
+                return i
+            end
+        end
+    end
+end
+-- a corpse told by the looter for money here (or nil)
+local function TakeCoin(e)
+    Prune(teamCoins, WAIT)
+    local i = Best(teamCoins, e.a, function(c) return c.a, true end, 5)
+    return i and table.remove(teamCoins, i)
+end
+-- a share here (its line was read): the looter's corpse, or wait for it
+function ShareTold(e)
+    local c = TakeCoin(e)
+    if c then e.n = c.n Notify(e) else pend[#pend + 1] = { e = e, t = GetTime() } end
+end
+-- money not explained ("other"): a share whose "Your share" line is late or
+-- unreadable (in an instance the game may hide chat text from addons)
 function OtherMoney(e)
-    -- the looter told its coins a moment ago: this is our share
-    if e.st == "other" and Plain(Safe(IsInGroup)) and Fresh(teamCoins, 4) then
-        local c = table.remove(teamCoins, 1)
+    local c = e.st == "other" and Plain(Safe(IsInGroup)) and TakeCoin(e)
+    if c then
         MakeShare(e, c.n)
         byTeam[#byTeam + 1] = GetTime()
-        return
+    else
+        pend[#pend + 1] = { e = e, t = GetTime() }
     end
-    others[#others + 1] = { e = e, t = GetTime() }
 end
 ns.On("CHAT_MSG_MONEY", function(text)
     text = Plain(text)
@@ -629,96 +645,132 @@ ns.On("CHAT_MSG_MONEY", function(text)
     for _, p in ipairs(SharePats()) do
         if text:find(p) then
             -- its share was found already by the looter's message
-            if Fresh(byTeam, 4) then table.remove(byTeam, 1) return end
+            if Prune(byTeam, 4) then table.remove(byTeam, 1) return end
             -- its money came first (booked as "other"): the oldest such is the share
-            local o = Fresh(others, 3)
-            if o then
-                table.remove(others, 1)
-                MakeShare(o.e)
-                NameShare(o.e)
-            else
-                shares[#shares + 1] = GetTime()
+            Prune(pend, WAIT)
+            local now = GetTime()
+            for i, x in ipairs(pend) do
+                if x.e.st == "other" and now - x.t <= 3 then
+                    table.remove(pend, i)
+                    MakeShare(x.e)
+                    ShareTold(x.e)
+                    return
+                end
             end
+            shares[#shares + 1] = now
             return
         end
     end
 end)
 function TeamItemSource(id)
     local x = id and teamItems[id]
-    if x and GetTime() - x.t < 15 then teamItems[id] = nil return x end
+    if x and GetTime() - x.t < WAIT then teamItems[id] = nil return x end
 end
 function TeamItemLater(id, e) if id then waitingItems[id] = { e = e, t = GetTime() } end end
--- the looter: what this window holds, for the others (in a group only)
--- read the window right away (fast loot empties it within the frame); send a frame later
+
+-- The looter: the corpses of a looting burst (and its own share of each one's coins)
+-- go out as one message, 2 s after the last loot (team messages go out at about one a
+-- second): LL2:<packed { n = { corpse names }, c = { { name index, share } }, i = { { item ID, name index } } }>
+local batch, batchAt
+local function BatchName(name)
+    for i, n in ipairs(batch.n) do if n == name then return i end end
+    batch.n[#batch.n + 1] = name
+    return #batch.n
+end
+local function Flush()
+    local b = batch
+    batch = nil
+    if not b or (#b.c == 0 and #b.i == 0) then return end
+    local c = {}
+    for _, x in ipairs(b.c) do c[#c + 1] = { x[1], x[2] } end
+    local msg = "LL2:" .. ns.Pack(ns.Serialize({ n = b.n, c = c, i = b.i }))
+    if #msg <= 240 then ns.SendToTeam(msg, true, "ALERT") else ns.SendLong(msg, nil, "ALERT") end
+end
+local function Later()
+    batchAt = GetTime()
+    C_Timer.After(2, function() if batchAt and GetTime() - batchAt >= 1.9 then pcall(Flush) end end)
+end
+-- read the window right away (fast loot empties it within the frame)
 local function ReadLoot()
     if not Plain(Safe(IsInGroup)) then return end
-    local coins, items, seen = nil, {}, {}
+    batch = batch or { n = {}, c = {}, i = {}, seen = {} }
     local moneyType = Enum and Enum.LootSlotType and Enum.LootSlotType.Money or 2
     for slot = 1, tonumber(Plain(Safe(GetNumLootItems))) or 0 do
         local from = SlotFrom(slot)
         local name = (from and from.n) or (lootFrom and lootFrom.n)
         if Plain(Safe(GetLootSlotType, slot)) == moneyType then
-            coins = coins or name
+            if name then batch.c[#batch.c + 1] = { BatchName(name) } end   -- its share: below
         else
             local link = Plain(Safe(GetLootSlotLink, slot))
             local id = type(link) == "string" and tonumber(link:match("item:(%d+)"))
             name = name or (id and lootItems[id] and lootItems[id].n)
-            if id and name and not seen[id] and #items < 10 then
-                seen[id] = true
-                items[#items + 1] = { id, name }
+            if id and name and not batch.seen[id .. name] and #batch.i < 30 then
+                batch.seen[id .. name] = true
+                batch.i[#batch.i + 1] = { id, BatchName(name) }
             end
         end
     end
-    if not coins and #items == 0 then return end
-    return "LLS:" .. ns.Pack(ns.Serialize({ c = coins, i = items }))
+    Later()
 end
-ns.On("LOOT_READY", function()
-    local ok, msg = pcall(ReadLoot)
-    if ok and msg then C_Timer.After(0, function() pcall(ns.SendToTeam, msg, true, "ALERT") end) end
-end)
+ns.On("LOOT_READY", function() pcall(ReadLoot) end)
+-- the looter's own coins from a corpse: its share (the others get the same, give or take 1 copper)
+function LooterMoney(e)
+    if not batch then return end
+    for _, x in ipairs(batch.c) do
+        if not x[2] and batch.n[x[1]] == e.n then x[2] = e.a Later() return end
+    end
+    for _, x in ipairs(batch.c) do
+        if not x[2] then x[2] = e.a Later() return end
+    end
+end
+
+-- the others: name the shares and items here
+local function TeamCorpse(n, a)
+    Prune(pend, WAIT)
+    local i = Best(pend, a, function(x) return x.e.a, x.e.st == "corpse" end, 10)
+    local x = i and pend[i]
+    if x and (a or x.e.st == "corpse" or GetTime() - x.t <= 10) then
+        table.remove(pend, i)
+        if x.e.st == "other" then
+            MakeShare(x.e, n)
+            byTeam[#byTeam + 1] = GetTime()
+        else
+            x.e.n = n
+            Notify(x.e)
+        end
+    else
+        teamCoins[#teamCoins + 1] = { n = n, a = a, t = GetTime() }
+    end
+end
+local function TeamItem(id, n)
+    local now = GetTime()
+    local w = waitingItems[id]
+    if w and now - w.t < WAIT and w.e.st == "loot" then
+        waitingItems[id] = nil
+        local amount = w.e.a or 0
+        Shift(w.e, -amount)
+        w.e.st, w.e.r = "corpse", n
+        Shift(w.e, amount)
+        Notify(w.e)
+    else
+        teamItems[id] = { n = n, t = now }
+    end
+end
 ns.Listen("TEAM_MESSAGE", function(key, _, text)
     if type(text) ~= "string" or key == Me() then return end
-    local body = text:match("^LLS:(.*)$")
+    local body = text:match("^LL2:(.*)$")
     if not body then return end
     local plain = ns.Unpack(body)
     local t = plain and ns.Deserialize(plain)
-    if type(t) ~= "table" then return end
-    local now = GetTime()
-    if type(t.c) == "string" then
-        -- a share here already, without its name: this is it
-        -- (the message can come seconds late: the team queue sends about one a second)
-        while unnamedShares[1] and now - unnamedShares[1].t > LATE do table.remove(unnamedShares, 1) end
-        local u = table.remove(unnamedShares, 1)
-        local o = not u and Fresh(others, LATE)
-        if u then
-            u.e.n = t.c
-            Save(u.e)
-            for _, fn in ipairs(listeners) do pcall(fn, u.e) end
-        elseif o and o.e.st == "other" then
-            -- money here without a share message (late or unreadable): this is it
-            table.remove(others, 1)
-            MakeShare(o.e, t.c)
-            byTeam[#byTeam + 1] = now
-        else
-            teamCoins[#teamCoins + 1] = { n = t.c, t = now }
-        end
+    if type(t) ~= "table" or type(t.n) ~= "table" then return end
+    for _, c in ipairs(type(t.c) == "table" and t.c or {}) do
+        local n = type(c) == "table" and t.n[tonumber(c[1]) or 0]
+        if type(n) == "string" then TeamCorpse(n, tonumber(c[2])) end
     end
     for _, it in ipairs(type(t.i) == "table" and t.i or {}) do
-        local id, n = tonumber(it[1]), type(it[2]) == "string" and it[2] or nil
-        if id and n then
-            local w = waitingItems[id]
-            if w and now - w.t < 15 and w.e.st == "loot" then
-                waitingItems[id] = nil
-                local amount = w.e.a or 0
-                Shift(w.e, -amount)
-                w.e.st, w.e.r = "corpse", n
-                Shift(w.e, amount)
-                Save(w.e)
-                for _, fn in ipairs(listeners) do pcall(fn, w.e) end
-            else
-                teamItems[id] = { n = n, t = now }
-            end
-        end
+        local id = type(it) == "table" and tonumber(it[1])
+        local n = id and t.n[tonumber(it[2]) or 0]
+        if id and type(n) == "string" then TeamItem(id, n) end
     end
 end)
 ns.On("LOOT_CLOSED", function()
@@ -777,6 +829,7 @@ ns.On("PLAYER_MONEY", function()
             local e = Ledger.Add(fields)
             if e and share then ShareTold(e) end
             if e and not share and (st == "other" or st == "loot") and not d and delta > 0 and OtherMoney then OtherMoney(e) end
+            if e and not share and (st == "corpse" or st == "loot") and not d and delta > 0 and LooterMoney then LooterMoney(e) end
             if e and st == "vendor" and VendorMoney then VendorMoney(e) end
             if e and st == "auction" and d == "deposit" and AuctionDeposit then AuctionDeposit(e) end
         end
