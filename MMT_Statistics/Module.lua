@@ -835,6 +835,8 @@ MMT.StatsDashboard = {
     end,
     -- this account's id (the MMT next ledger uses the same one)
     AccountId = function() return mod.AccountId() end,
+    -- an NPC's name from its GUID (learned from targets, nameplates, kills)
+    NpcNameForGuid = function(guid) return mod.NpcNameForGuid and mod.NpcNameForGuid(guid) end,
     -- every use of a craft cooldown, newest first: { { t, key, type, made, account, own }, ... }
     CraftHistory = function() return mod.CraftHistory and mod.CraftHistory() or {} end,
     -- craft cooldowns of every known character: { { key, type, readyAt (0 = ready), t }, ... }

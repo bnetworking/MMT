@@ -403,10 +403,16 @@ local function OwnWorth(link)
     if q then return price or 0, "V" end
 end
 
-M:On("LOOT_OPENED", function()
+-- the loot window's sources. Read at LOOT_READY, before a fast-loot addon (HUF's
+-- Faster Looting) takes the slots, and again at LOOT_OPENED: then only adding what
+-- is still there (the slots may be gone already, the sources stay).
+local readyAt
+local function ScanLoot(fresh)
     lootOpen = true
-    wipe(lootItems)
-    lootMoney = nil
+    if fresh then
+        wipe(lootItems)
+        lootMoney = nil
+    end
     local n = Plain(Safe(GetNumLootItems)) or 0
     local now, send = GetTime(), {}
     local money, byName = {}, {}
@@ -414,7 +420,7 @@ M:On("LOOT_OPENED", function()
         local s, name = SlotSource(slot)
         local link = Plain(Safe(GetLootSlotLink, slot))
         local id = type(link) == "string" and tonumber(link:match("item:(%d+)"))
-        if id then
+        if id and (fresh or not lootItems[id]) then
             local w, how = OwnWorth(link)
             lootItems[id] = { s = s, n = name, t = now, w = w, how = how }
             if #send < 10 then send[#send + 1] = { id, s, name, w, how } end
@@ -438,7 +444,8 @@ M:On("LOOT_OPENED", function()
             if not found then money[#money + 1] = { s = s, n = name, share = 0 } end
         end
     end
-    lootMoney = #money > 0 and money or nil
+    if #money > 0 and (fresh or not lootMoney) then lootMoney = money end
+    if #send == 0 then return end
     -- master / group loot: the items may go to another character, which doesn't know where they came from
     local method = LootMethod()
     if #send > 0 and IsInGroup() and M.db.liveShare ~= false and method and (method:find("master") or method:find("group")
@@ -446,6 +453,14 @@ M:On("LOOT_OPENED", function()
         stats.srcSent = stats.srcSent + 1
         MMT.SendToTeam("LSRC:" .. MMT.Pack(MMT.Serialize(send)), true, "NORMAL")
     end
+end
+M:On("LOOT_READY", function()
+    readyAt = GetTime()
+    ScanLoot(true)
+end)
+M:On("LOOT_OPENED", function()
+    -- right after LOOT_READY: the same loot, keep what was read then
+    ScanLoot(not (readyAt and GetTime() - readyAt < 2))
 end)
 M:On("LOOT_CLOSED", function()
     lootOpen = false

@@ -110,6 +110,7 @@ Track("trade", "TRADE_SHOW", "TRADE_CLOSED")
 Track("trainer", "TRAINER_SHOW", "TRAINER_CLOSED")
 Track("guildbank", "GUILDBANKFRAME_OPENED", "GUILDBANKFRAME_CLOSED")
 Track("loot", "LOOT_OPENED", "LOOT_CLOSED")
+M:On("LOOT_READY", function() open.loot = true end)   -- (a fast-loot addon may take it all before the window opens)
 Track("quest", "QUEST_COMPLETE", "QUEST_FINISHED")
 -- newer clients open some of these through the interaction manager
 local INTERACTION = {}

@@ -271,18 +271,80 @@ local function MoneySource(delta)
     return "other"
 end
 
--- the loot window's source: a dead NPC (target / mouseover), else an object (gathering, chest)
-local lootFrom
-ns.On("LOOT_OPENED", function()
-    lootFrom = nil
+-- the loot window's sources: each slot's corpse / object (GetLootSourceInfo), else
+-- a dead target or mouseover, else the kill of a moment ago. Read at LOOT_READY,
+-- before a fast-loot addon (HUF's Faster Looting) takes the slots, and again at
+-- LOOT_OPENED, adding only what is new.
+local lootFrom          -- { n, s }: the window's first source (coins)
+local lootItems = {}    -- [item ID] = { n, s, t }
+local lootReadyAt
+local guidNames = {}    -- [GUID] = name (kills)
+local lastKill
+local function NpcIDOf(guid)
+    return type(guid) == "string" and tonumber(guid:match("^%a+%-%d+%-%d+%-%d+%-%d+%-(%d+)%-")) or nil
+end
+local function GuidName(guid)
+    if not guid then return nil end
+    if guidNames[guid] then return guidNames[guid] end
+    local S = MMT and MMT.StatsDashboard
+    local n = S and S.NpcNameForGuid and S.NpcNameForGuid(guid)
+    if n then return n end
+    for _, unit in ipairs({ "target", "mouseover", "softinteract" }) do
+        if Plain(Safe(UnitGUID, unit)) == guid then return Plain(Safe(UnitName, unit)) end
+    end
+end
+local function SlotFrom(slot)
+    local guid
+    if type(GetLootSourceInfo) == "function" then guid = Nth(1, GetLootSourceInfo, slot) end
+    local kind = type(guid) == "string" and guid:match("^(%a+)%-")
+    if kind == "Creature" or kind == "Vehicle" then
+        local n = GuidName(guid)
+        if not n and lastKill and GetTime() - lastKill.t < 30 then n = lastKill.n end
+        return { n = n, s = NpcIDOf(guid) }
+    end
+    if kind == "GameObject" then return { n = nil, obj = true } end
+    if kind == "Item" then
+        local link = C_Item and C_Item.GetItemLinkByGUID and Plain(Safe(C_Item.GetItemLinkByGUID, guid))
+        return { n = type(link) == "string" and link:match("%[(.-)%]") or nil, s = nil, obj = true }
+    end
+    -- hidden: a dead target / mouseover, else the kill of a moment ago
     for _, unit in ipairs({ "target", "mouseover" }) do
         if Plain(Safe(UnitIsDead, unit)) and not Plain(Safe(UnitIsPlayer, unit)) then
-            local guid = Plain(Safe(UnitGUID, unit))
-            lootFrom = { n = Plain(Safe(UnitName, unit)), s = guid and tonumber(guid:match("^%a+%-%d+%-%d+%-%d+%-%d+%-(%d+)%-")) }
-            return
+            return { n = Plain(Safe(UnitName, unit)), s = NpcIDOf(Plain(Safe(UnitGUID, unit))) }
         end
     end
+    if lastKill and GetTime() - lastKill.t < 30 then return { n = lastKill.n, s = lastKill.s } end
+end
+local function ScanLoot(fresh)
+    if fresh then lootFrom = nil wipe(lootItems) end
+    local now = GetTime()
+    for slot = 1, tonumber(Plain(Safe(GetNumLootItems))) or 0 do
+        local from = SlotFrom(slot)
+        if from then
+            if not lootFrom or (not lootFrom.n and from.n) then lootFrom = from end
+            local link = Plain(Safe(GetLootSlotLink, slot))
+            local id = type(link) == "string" and tonumber(link:match("item:(%d+)"))
+            if id and (fresh or not lootItems[id] or (not lootItems[id].n and from.n)) then
+                lootItems[id] = { n = from.n, s = from.s, t = now }
+            end
+        end
+    end
+end
+ns.On("LOOT_READY", function()
+    lootReadyAt = GetTime()
+    open.loot = true
+    ScanLoot(true)
 end)
+ns.On("LOOT_OPENED", function() ScanLoot(not (lootReadyAt and GetTime() - lootReadyAt < 2)) end)
+ns.On("LOOT_CLOSED", function()
+    local now = GetTime()
+    for _, e in pairs(lootItems) do e.t = now end
+end)
+-- an item's source: from this window, or one closed a moment ago
+local function ItemFrom(id)
+    local e = id and lootItems[id]
+    if e and (Recent("loot") or GetTime() - e.t < 15) then return e end
+end
 
 ---------------------------------------------------------------------------
 -- Money
@@ -355,7 +417,6 @@ local function XPPattern()
     end
     return xpPat
 end
-local lastKill   -- { n, s, t }: the latest kill (reputation / experience go with it)
 ns.On("CHAT_MSG_COMBAT_XP_GAIN", function(text)
     text = Plain(text)
     if type(text) ~= "string" then return end
@@ -532,7 +593,9 @@ ns.On("CHAT_MSG_LOOT", function(text)
             local name = link:match("%[(.-)%]")
             local quality, value
             if id and C_Item and C_Item.GetItemQualityByID then quality = Plain(Safe(C_Item.GetItemQualityByID, id)) end
-            value = Nth(11, GetItemInfo, link)
+            local GetInfo = (C_Item and C_Item.GetItemInfo) or GetItemInfo
+            value = Nth(11, GetInfo, link)
+            quality = quality or Nth(3, GetInfo, link)
             local st = p[2]
             local now = GetTime()
             local fromQuest = lastQuest and now - lastQuest.t < 3
@@ -545,8 +608,23 @@ ns.On("CHAT_MSG_LOOT", function(text)
                 elseif Recent("auction") then st = "auction"
                 else st = "other" end
             end
-            Ledger.Add({ k = "loot", st = st, s = id, n = name, a = count, q = quality, v = tonumber(Plain(value)),
-                r = (st == "loot" and lootFrom and lootFrom.n) or (st == "quest" and lastQuest.e and lastQuest.e.n) or nil })
+            local from = st == "loot" and (ItemFrom(id) or lootFrom)
+            local e = Ledger.Add({ k = "loot", st = st, s = id, n = name, a = count, q = quality, v = tonumber(Plain(value)),
+                r = (from and from.n) or (st == "quest" and lastQuest.e and lastQuest.e.n) or nil })
+            -- price / quality not known yet (item not in the cache): filled in a moment later
+            if e and id and (e.v == nil or e.q == nil) then
+                local tries = 0
+                local function Fill()
+                    tries = tries + 1
+                    local v, q = Nth(11, GetInfo, link), Nth(3, GetInfo, link)
+                    if v ~= nil or q ~= nil then
+                        e.v, e.q = e.v or tonumber(v), e.q or tonumber(q)
+                        Save(e)
+                        for _, fn in ipairs(listeners) do pcall(fn, e) end
+                    elseif tries < 5 then C_Timer.After(1, Fill) end
+                end
+                C_Timer.After(0.5, Fill)
+            end
             -- a quest's reward: noted on the quest too
             if st == "quest" and lastQuest.e then
                 lastQuest.e.r = lastQuest.e.r and (lastQuest.e.r .. "|" .. link) or link
@@ -568,6 +646,8 @@ local recentKills = {}
 ns.Listen("STAT_KILL", function(name, guid, kind)
     local e = Ledger.Add({ k = "kill", st = kind or "normal", n = name, s = NpcID(guid), a = 1 })
     lastKill = { n = name, s = e and e.s, t = GetTime(), e = e }
+    guid = Plain(guid)
+    if guid and name and name ~= "(unknown NPC)" then guidNames[guid] = name end
     if e then
         recentKills[#recentKills + 1] = e
         if #recentKills > 20 then table.remove(recentKills, 1) end
@@ -582,6 +662,8 @@ ns.Listen("STAT_KILL_NAMED", function(name, guid)
         if e.n == nil or e.n == "(unknown NPC)" then
             e.n, e.s = name, e.s or NpcID(guid)
             Save(e)
+            guid = Plain(guid)
+            if guid then guidNames[guid] = name end
             return
         end
     end
