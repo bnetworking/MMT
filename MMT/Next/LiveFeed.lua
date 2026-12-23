@@ -349,7 +349,7 @@ local function Cells(e)
             if e.d then bits[#bits + 1] = e.d .. (e.p and (" by " .. (PartnerText(e) or e.p)) or "") end
             if e.dur then bits[#bits + 1] = ("%dm %02ds dead"):format(math.floor(e.dur / 60), e.dur % 60) end
             if e.dl then bits[#bits + 1] = "-" .. e.dl .. "% durability" end
-            t[4] = (e.n or "") .. (#bits > 0 and Grey("  " .. table.concat(bits, ", ")) or "")
+            t[4] = (e.n or Grey("killer unknown")) .. (#bits > 0 and Grey("  " .. table.concat(bits, ", ")) or "")
         elseif e.k == "loot" then
             local deal = e.d and DETAIL[e.d]
             local who = PartnerText(e)
@@ -529,6 +529,12 @@ local function Tooltip(row)
     if e.qi then
         local title = e.qi > 0 and C_QuestLog and C_QuestLog.GetTitleForQuestID and ns.Safe(C_QuestLog.GetTitleForQuestID, e.qi)
         GameTooltip:AddLine("Quest item" .. (title and (": " .. title) or (e.qi > 0 and (" (quest " .. e.qi .. ")") or "")), 1, 0.82, 0)
+    end
+    if e.k == "death" then
+        GameTooltip:AddLine("Killed by: " .. (e.n or "unknown (no enemy targeting you)"), 1, 1, 1)
+        if e.d then GameTooltip:AddLine("Back to life: " .. e.d .. (e.p and (" by " .. (PartnerText(e) or e.p)) or ""), 1, 1, 1) end
+        if e.dur then GameTooltip:AddLine(("Dead for: %dm %02ds"):format(math.floor(e.dur / 60), e.dur % 60), 1, 1, 1) end
+        if e.dl then GameTooltip:AddLine("Durability lost: " .. e.dl .. "%", 1, 1, 1) end
     end
     if e.r and e.k == "quest" then GameTooltip:AddLine("Rewards: " .. e.r:gsub("|", " "):gsub("  +", " "), 0.8, 0.8, 0.8, true) end
     if e.i and not e.from then   -- (a team event's run is in its own data)

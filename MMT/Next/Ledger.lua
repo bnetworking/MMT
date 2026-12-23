@@ -1898,8 +1898,27 @@ ns.Listen("STAT_KILL_NAMED", function(name, guid)
         end
     end
 end)
-local killer
-ns.Listen("STAT_DEATH", function(name) killer = Plain(name) end)
+-- who killed you: Statistics tells it on death (an NPC targeting you), or the same
+-- here (without Statistics); either can come first
+local killer, killerAt
+ns.Listen("STAT_DEATH", function(name)
+    name = Plain(name)
+    if name then killer, killerAt = name, GetTime() end
+end)
+local function TargetsMe(unit)
+    return Plain(Safe(UnitExists, unit)) and not Plain(Safe(UnitIsPlayer, unit)) and Plain(Safe(UnitCanAttack, "player", unit))
+        and Plain(Safe(UnitIsUnit, unit .. "target", "player"))
+end
+local function FindKiller()
+    if TargetsMe("target") then return Plain(Safe(UnitName, "target")) end
+    for i = 1, 40 do
+        local unit = "nameplate" .. i
+        if TargetsMe(unit) then return Plain(Safe(UnitName, unit)) end
+    end
+end
+-- who offers a resurrection (RESURRECT_REQUEST: the name; ResurrectGetOfferer when accepted)
+local offerer
+ns.On("RESURRECT_REQUEST", function(name) offerer = Plain(name) end)
 -- a death's details, put on its event once alive again: dur = seconds dead, dl =
 -- durability lost (%), d = corpse run | spirit healer | resurrected (p = by whom)
 local death
@@ -1913,16 +1932,19 @@ local function Durability()
     return max > 0 and (cur / max * 100) or nil
 end
 ns.On("PLAYER_DEAD", function()
-    killer = nil
     death = { t0 = GetTime(), dur0 = Durability() }
+    offerer = nil
     local this = death
+    local own = FindKiller()
     C_Timer.After(0.3, function()
-        this.e = Ledger.Add({ k = "death", st = killer and "npc" or "other", n = killer, a = 1 })
+        local name = (killerAt and GetTime() - killerAt < 2 and killer) or own
+        killer, killerAt = nil, nil
+        this.e = Ledger.Add({ k = "death", st = name and "npc" or "other", n = name, a = 1 })
     end)
 end)
 if type(AcceptResurrect) == "function" then
     hooksecurefunc("AcceptResurrect", function()
-        if death then death.how, death.p = "resurrected", Plain(Safe(ResurrectGetOfferer)) end
+        if death then death.how, death.p = "resurrected", Plain(Safe(ResurrectGetOfferer)) or offerer end
     end)
 end
 if type(AcceptXPLoss) == "function" then
