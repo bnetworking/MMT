@@ -1274,7 +1274,7 @@ local function ReadInbox()
             list[#list + 1] = { key = base .. "|" .. money, money = money,
                 fields = { st = f.st, d = f.d, r = f.n, p = f.p, tm = f.tm } }
         end
-        if (hasItem or 0) > 0 then
+        do   -- (the slots are looked at: "has item" may be a count or just true)
             f = f or MailFields(i)
             for a = 1, (ATTACHMENTS_MAX_RECEIVE or 16) do
                 local link = Plain(Safe(GetInboxItemLink, i, a))
@@ -1358,11 +1358,8 @@ if type(TakeInboxMoney) == "function" then hooksecurefunc("TakeInboxMoney", func
 if type(TakeInboxItem) == "function" then hooksecurefunc("TakeInboxItem", function(i, a) pcall(MailItem, i, a or 1) end) end
 if type(AutoLootMailItem) == "function" then
     hooksecurefunc("AutoLootMailItem", function(i)
-        local _, _, _, hasItem = MailHeader(i)
-        local n = hasItem or 0
-        for a = 1, (ATTACHMENTS_MAX_RECEIVE or 12) do
-            if n <= 0 then break end
-            if Plain(Safe(GetInboxItemLink, i, a)) then pcall(MailItem, i, a) n = n - 1 end
+        for a = 1, (ATTACHMENTS_MAX_RECEIVE or 16) do
+            if Plain(Safe(GetInboxItemLink, i, a)) then pcall(MailItem, i, a) end
         end
         pcall(MailMoney, i)
     end)

@@ -412,10 +412,18 @@ local collect = { running = false }   -- { running, wait = timer, strikes = { [f
 local collectBtn
 local COLLECT_WAIT, COLLECT_STEP = 3, 0.3
 
+local function Plain(v) if v == nil or (ns.IsSecret and ns.IsSecret(v)) then return nil end return v end
 local function Header(i)
-    local ok, _, _, sender, subject, money, cod, _, hasItem = pcall(GetInboxHeaderInfo, i)
+    local ok, _, _, sender, subject, money, cod = pcall(GetInboxHeaderInfo, i)
     if not ok then return nil end
-    return sender, subject, tonumber(money) or 0, tonumber(cod) or 0, tonumber(hasItem) or 0
+    return Plain(sender), Plain(subject), tonumber(Plain(money)) or 0, tonumber(Plain(cod)) or 0
+end
+-- a mail's first attachment (the slots are looked at: the header's "has item" may be
+-- a count or just true)
+local function FirstAttachment(i)
+    for a = 1, (ATTACHMENTS_MAX_RECEIVE or 16) do
+        if Plain(Safe(GetInboxItemLink, i, a)) or Plain(Safe(GetInboxItem, i, a)) then return a end
+    end
 end
 local function FromAuctionHouse(i, sender)
     local invoice = Safe(GetInboxInvoiceInfo, i)
@@ -430,16 +438,13 @@ end
 -- the next part to take: index, "money" | attachment number, its fingerprint; nil: nothing left
 local function NextPart()
     local cfg = ns.db.otherAuto
-    for i = 1, tonumber(Safe(GetInboxNumItems)) or 0 do
-        local sender, subject, money, cod, hasItem = Header(i)
-        local print_ = tostring(sender) .. "|" .. tostring(subject) .. "|" .. money .. "|" .. hasItem
-        if sender and cod == 0 and not collect.skip[print_] and (not cfg.mailCollectAH or FromAuctionHouse(i, sender)) then
+    for i = 1, tonumber(Plain(Safe(GetInboxNumItems))) or 0 do
+        local sender, subject, money, cod = Header(i)
+        local attach = FirstAttachment(i)
+        local print_ = tostring(sender) .. "|" .. tostring(subject) .. "|" .. money .. "|" .. tostring(attach)
+        if cod == 0 and not collect.skip[print_] and (not cfg.mailCollectAH or FromAuctionHouse(i, sender)) then
             if money > 0 then return i, "money", print_ end
-            if hasItem > 0 then
-                for a = 1, (ATTACHMENTS_MAX_RECEIVE or 16) do
-                    if Safe(GetInboxItemLink, i, a) or Safe(GetInboxItem, i, a) then return i, a, print_ end
-                end
-            end
+            if attach then return i, attach, print_ end
         end
     end
 end
@@ -464,11 +469,20 @@ local function Confirmed(what)
     collect.wait, collect.need = nil, nil
     C_Timer.After(COLLECT_STEP, CollectNext)
 end
+local CollectStep
 function CollectNext()
     if not collect.running then return end
+    -- (an error stops collecting and is shown, instead of a silent stop)
+    local ok, err = pcall(CollectStep)
+    if not ok then StopCollect("MMT: Collect stopped - " .. tostring(err)) end
+end
+function CollectStep()
     if not mailOpen then StopCollect() return end
     local i, part, fp = NextPart()
-    if not i then StopCollect() return end
+    if not i then
+        StopCollect(collect.taken > 0 and ("MMT: Collect - done (%d parts taken)."):format(collect.taken) or nil)
+        return
+    end
     -- the same part again after a try without effect: twice, then it stays
     if collect.last == fp .. "|" .. tostring(part) then
         collect.strikes[fp] = (collect.strikes[fp] or 0) + 1
@@ -480,6 +494,7 @@ function CollectNext()
         end
     end
     collect.last = fp .. "|" .. tostring(part)
+    collect.taken = (collect.taken or 0) + 1
     if part == "money" then
         collect.need = { money = true, inbox = true }
         TakeInboxMoney(i)
@@ -493,8 +508,13 @@ function CollectNext()
 end
 local function StartCollect()
     if collect.running then StopCollect() return end
-    collect.running, collect.strikes, collect.skip, collect.last = true, {}, {}, nil
+    collect.running, collect.strikes, collect.skip, collect.last, collect.taken = true, {}, {}, nil, 0
     CollectText()
+    if not NextPart() then
+        StopCollect(("MMT: Collect - nothing to take (%d mails in the inbox; mails with cash on delivery%s stay)."):format(
+            tonumber(Plain(Safe(GetInboxNumItems))) or 0, ns.db.otherAuto.mailCollectAH and " and from players" or ""))
+        return
+    end
     CollectNext()
 end
 ns.On("PLAYER_MONEY", function() Confirmed("money") end)
@@ -508,20 +528,20 @@ local function PlaceCollect()
         return
     end
     if not collectBtn then
-        collectBtn = UI.Button(UIParent, 120, "MMT: Collect", StartCollect)
+        collectBtn = UI.Button(UIParent, WIN_W, "MMT: Collect", StartCollect)
         collectBtn:SetFrameStrata("HIGH")
         UI.Tooltip(collectBtn, "MMT: Collect", "Takes the mails one part at a time (money, then each item) and waits for the game to confirm each before the next: slower than \"Open All\", but every gold and item is recorded with its mail (sender, auction sold / not sold). Mails with cash on delivery stay. Click again to stop. Automations > Miscellaneous.")
     end
+    -- below the "MMT Auto-Mailing" window, else beside the mailbox (not on the
+    -- mailbox itself: its frame clips what reaches past its edge)
     collectBtn:ClearAllPoints()
-    local openAll, inbox = _G.OpenAllMail, _G.InboxFrame
-    if openAll and openAll:IsShown() then
-        collectBtn:SetParent(openAll:GetParent() or UIParent)
-        collectBtn:SetPoint("LEFT", openAll, "RIGHT", 6, 0)
-    elseif inbox and inbox:IsShown() then
-        collectBtn:SetParent(inbox)
-        collectBtn:SetPoint("BOTTOMRIGHT", inbox, "BOTTOMRIGHT", -12, 90)
+    collectBtn:SetParent(UIParent)
+    local mailFrame = _G.MailFrame
+    if win and win:IsShown() then
+        collectBtn:SetPoint("TOPLEFT", win, "BOTTOMLEFT", 0, -6)
+    elseif mailFrame and mailFrame:IsShown() then
+        collectBtn:SetPoint("TOPLEFT", mailFrame, "TOPRIGHT", 6, 0)
     else
-        collectBtn:SetParent(UIParent)
         collectBtn:SetPoint("TOP", UIParent, "TOP", 0, -120)
     end
     collectBtn:SetFrameStrata("HIGH")
