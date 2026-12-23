@@ -34,10 +34,11 @@ local COLS = {
 }
 local MAX_COLS = 8
 
-local KIND = { xp = "XP", rep = "Rep", money = "Money", cur = "Currency", level = "Level", prof = "Profession", wskill = "Weapon skill",
+local KIND = { xp = "XP", rep = "Rep", money = "Money", cur = "Currency", level = "Level", prof = "Profession", wskill = "Weapon skill", roll = "Loot roll", ml = "Master loot", flight = "Flight",
     kill = "Kill", death = "Death", quest = "Quest", loot = "Item" }
 local SOURCE = { kill = "Kill", quest = "Quest", explore = "Exploring", other = "Other", loot = "Looted",
-    corpse = "Corpse", gathered = "Gathered", chest = "Chest/object", container = "Container", destroyed = "Destroyed", vendor = "Vendor",
+    corpse = "Corpse", gathered = "Gathered", chest = "Chest/object", container = "Container", destroyed = "Destroyed", used = "Used", need = "Need", greed = "Greed",
+    pass = "Pass", disenchant = "Disenchant", master = "Given out", vendor = "Vendor",
     repair = "Repair", flight = "Flight", training = "Training", auction = "Auction", mail = "Mail", trade = "Trade",
     guildbank = "Guild bank", create = "Created", turnin = "Turned in", accept = "Accepted", abandon = "Abandoned",
     npc = "NPC", level = "Level up", normal = "Normal", elite = "Elite", rare = "Rare", boss = "Boss",
@@ -85,6 +86,7 @@ end
 
 -- what happened (vendor, auction house, mail, trade) and with whom
 local DETAIL = { sold = "sold", bought = "bought", posted = "posted", deposit = "deposit", bid = "bid",
+    ["won roll"] = "won roll:", ["master loot"] = "master loot:", ["used for"] = "used for", ["handed in"] = "handed in for",
     won = "won", outbid = "outbid", returned = "not sold", received = "from", sent = "to", given = "to", trade = "with" }
 local function PartnerText(e)
     if not e.p then return nil end
@@ -258,7 +260,7 @@ local function KindChoices()
         return { { value = "ALL", text = "All" }, { value = "xp", text = "Experience" }, { value = "rep", text = "Reputation" } }
     end
     local l = { { value = "ALL", text = "All" } }
-    for _, k in ipairs({ "kill", "xp", "money", "loot", "quest", "rep", "cur", "death", "level", "prof", "wskill" }) do
+    for _, k in ipairs({ "kill", "xp", "money", "loot", "quest", "rep", "cur", "death", "level", "prof", "wskill", "roll", "ml", "flight" }) do
         l[#l + 1] = { value = k, text = KIND[k] }
     end
     l[#l + 1] = { value = "questitem", text = "Quest items" }
@@ -336,14 +338,29 @@ local function Cells(e)
     else
         t[2] = KIND[e.k] or tostring(e.k)
         t[3] = SourceText(e)
-        if e.k == "loot" then
+        if e.k == "roll" or e.k == "ml" then
+            -- the item, and how it went: "won", "lost to <name>", "to <name>"
+            local who = PartnerText(e)
+            local how = e.k == "ml" and (who and ("to " .. who) or "")
+                or (e.d == "lost" and who and ("lost to " .. who)) or e.d or ""
+            t[4] = ItemName(e) .. Grey("  " .. how)
+        elseif e.k == "death" then
+            local bits = {}
+            if e.d then bits[#bits + 1] = e.d .. (e.p and (" by " .. (PartnerText(e) or e.p)) or "") end
+            if e.dur then bits[#bits + 1] = ("%dm %02ds dead"):format(math.floor(e.dur / 60), e.dur % 60) end
+            if e.dl then bits[#bits + 1] = "-" .. e.dl .. "% durability" end
+            t[4] = (e.n or "") .. (#bits > 0 and Grey("  " .. table.concat(bits, ", ")) or "")
+        elseif e.k == "loot" then
             local deal = e.d and DETAIL[e.d]
             local who = PartnerText(e)
             t[4] = (deal and DETAILED[tostring(e.st)]) and (Grey(deal .. " ") .. (who and (who .. Grey(": ")) or "") .. ItemName(e)) or ItemName(e)
         else
             t[4] = (e.k == "money" and DealText(e)) or (e.n or "")
         end
-        if e.k == "money" then t[5] = Money(e.a)
+        if e.k == "roll" then t[5] = (e.st == "pass") and "-" or Group(e.a or 0)
+        elseif e.k == "ml" then t[5] = Group(e.a or 1) .. " x"
+        elseif e.k == "flight" then t[5] = e.dur and ("%dm %02ds"):format(math.floor(e.dur / 60), e.dur % 60) or ""
+        elseif e.k == "money" then t[5] = Money(e.a)
         elseif e.k == "loot" then t[5] = Group(e.a or 1) .. " x"
         elseif e.k == "prof" or e.k == "wskill" then t[5] = Group(e.s or 0)
         elseif (e.k == "xp" or e.k == "rep") and (e.a or 0) > 0 then t[5] = "+" .. Group(e.a)
@@ -398,7 +415,7 @@ local function Totals(rows)
     local count = {}
     for _, e in ipairs(rows) do count[e.k] = (count[e.k] or 0) + 1 end
     local parts = {}
-    for _, k in ipairs({ "kill", "xp", "money", "loot", "quest", "rep", "cur", "death", "level", "prof", "wskill" }) do
+    for _, k in ipairs({ "kill", "xp", "money", "loot", "quest", "rep", "cur", "death", "level", "prof", "wskill", "roll", "ml", "flight" }) do
         if count[k] then parts[#parts + 1] = "|cffaaaaaa" .. KIND[k] .. "|r " .. count[k] end
     end
     return n .. "   " .. table.concat(parts, "   ")
@@ -499,6 +516,8 @@ local function Tooltip(row)
     GameTooltip:AddLine(date("%Y-%m-%d %H:%M:%S", e.t), 1, 1, 1)
     local zone = ZoneOf(e)
     GameTooltip:AddLine(("%s, level %s%s"):format(ns.ShownName(e.c or "?"), tostring(e.lv or "?"), zone and (" - " .. zone) or ""), 0.8, 0.8, 0.8)
+    local GROUP = { s = "Solo", t = "With team members", p = "In a group with others" }
+    if e.g and GROUP[e.g] then GameTooltip:AddLine(GROUP[e.g], 0.6, 0.6, 0.6) end
     if e.from then GameTooltip:AddLine("Team data from " .. ns.Ledger.AccountName(e.acct) .. " (this session only)", 0.6, 0.6, 0.6) end
     if e.m then
         GameTooltip:AddLine((e.d == "posted" and "Deposit: " or e.m < 0 and "Paid: " or "Sold for: ") .. Money(math.abs(e.m)), 1, 1, 1)
@@ -637,7 +656,7 @@ Next.RegisterPage("livefeed", function(body)
         row:SetScript("OnClick", function(self)
             local e = self.e
             if e and e.k == "loot" and e.s and IsModifiedClick and IsModifiedClick("CHATLINK") and ChatEdit_InsertLink then
-                local link = select(2, ns.Safe(GetItemInfo, e.s))
+                local link = select(2, ns.Safe((C_Item and C_Item.GetItemInfo) or GetItemInfo, e.s))
                 if link then ChatEdit_InsertLink(link) end
             end
         end)

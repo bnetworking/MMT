@@ -33,6 +33,9 @@
 --   tm  1 = with a team member (moved between your own characters, not income)
 --   m   items: the money paid / received for them (a vendor sale or purchase)
 --   lk  money: 1 = also told by its item event (m) - shown as one row with the item
+--   g   group: "s" solo, "t" with team members only, "p" with others (a pickup group / raid)
+--   dur seconds: dead (deaths), in the air (flights)
+--   dl  durability lost in % (deaths)
 --   The account is the ledger's (acc); events of other accounts will carry it (later).
 -- Kinds and source types:
 --   xp     kill | quest | explore | other (the rest of what the game added)
@@ -40,6 +43,10 @@
 --   rep    kill | quest | other                         cur    the game's source number, or "other"
 --   level  level                                         prof   the profession (n), s = rank reached
 --   wskill a weapon skill or Defense (n), s = rank reached
+--   roll   a loot roll of this character: st = need | greed | disenchant | pass, a = its roll,
+--          s / n = the item, p = the winner, d = won | lost | all passed
+--   ml     master loot given out by this character: s / n = the item, a = count, p = to whom
+--   flight st = flight, n = "<from> - <to>", dur = seconds in the air (its cost: the money event)
 --   kill   normal | elite | rare | boss | dungeon boss | critter (from Statistics)
 --   death  npc | other                                   quest  turnin | accept | abandon
 --   loot   (items; a negative amount: items that left - sold, posted, sent, given)
@@ -96,6 +103,8 @@ end
 local function Me() return ns.PlayerFull() end
 local function Level() return Plain(Safe(UnitLevel, "player")) end
 local function Today(t) return date("%Y-%m-%d", t or time()) end
+local GroupKind, Explained   -- (below: the group, items that left the bags for a known reason)
+local LootMark, FlightDest   -- (below: master loot / roll won, the flight being taken)
 
 ---------------------------------------------------------------------------
 -- Zone: the instance, else the main zone of the map (Goldshire -> Elwynn Forest)
@@ -139,8 +148,8 @@ local lastQuest   -- { e = the quest event, t }: rewards, money and reputation t
 local listeners = {}
 
 -- packing: one line per event
-local FIELDS = { "t", "c", "z", "lv", "k", "st", "s", "n", "a", "r", "q", "v", "rb", "gb", "i", "qi", "d", "p", "tm", "m", "lk" }
-local NUMERIC = { t = true, lv = true, a = true, q = true, v = true, rb = true, gb = true, i = true, qi = true, tm = true, m = true, lk = true }
+local FIELDS = { "t", "c", "z", "lv", "k", "st", "s", "n", "a", "r", "q", "v", "rb", "gb", "i", "qi", "d", "p", "tm", "m", "lk", "g", "dur", "dl" }
+local NUMERIC = { t = true, lv = true, a = true, q = true, v = true, rb = true, gb = true, i = true, qi = true, tm = true, m = true, lk = true, dur = true, dl = true }
 local charIndex
 local function CharNo(key)
     local d = DB()
@@ -189,6 +198,7 @@ local function Save(e)
     if list and list[e._idx] then list[e._idx] = Pack(e) end
 end
 
+local LevelRec   -- (below: a character's record of a level)
 -- lifetime totals per character since the ledger began (never pruned):
 -- life[char] = { since, sec, rested, n = { [kind] = events }, [kind] = { [source type] = amount } }
 local function Life(c)
@@ -206,6 +216,8 @@ local function AddRested(e, amount)
     if r then r.rested = (r.rested or 0) + amount end
     local l = Life(e.c)
     l.rested = (l.rested or 0) + amount
+    local lr = LevelRec(e.c, e.lv)
+    if lr then lr.rested = (lr.rested or 0) + amount end
 end
 
 -- moves `delta` of an event's amount in its day and lifetime totals (an event changed later)
@@ -230,7 +242,32 @@ local function Fits(n, e)
     return n.k == e.k and (not n.sign or ((e.a or 0) > 0) == (n.sign > 0)) and (not n.a or n.a == e.a)
 end
 
+-- a character's record of a level (levels[char][L]; never pruned): start, done, t =
+-- seconds online on it, q / k / d = quests / kills / deaths, xp = { [source] = amount },
+-- money (without team transfers), rested, z = { [zone] = seconds }; imported = from
+-- Statistics' level history (Statistics' own fields, as it kept them)
+function LevelRec(c, L)
+    if not (c and L) then return nil end
+    local d = DB()
+    d.levels = d.levels or {}
+    d.levels[c] = d.levels[c] or {}
+    local r = d.levels[c][L]
+    if not r then r = { start = time(), t = 0, q = 0, k = 0, d = 0, xp = {}, money = 0, rested = 0, z = {} } d.levels[c][L] = r end
+    r.xp, r.z = r.xp or {}, r.z or {}
+    return r
+end
+local function LevelAdd(e)
+    local r = LevelRec(e.c, e.lv)
+    if not r then return end
+    if e.k == "kill" then r.k = (r.k or 0) + 1
+    elseif e.k == "death" then r.d = (r.d or 0) + 1
+    elseif e.k == "quest" and e.st == "turnin" then r.q = (r.q or 0) + 1
+    elseif e.k == "xp" then r.xp[e.st or "other"] = (r.xp[e.st or "other"] or 0) + (e.a or 0)
+    elseif e.k == "money" and not e.tm then r.money = (r.money or 0) + (e.a or 0) end
+end
+
 local function AddDaily(e)
+    LevelAdd(e)
     local l = Life(e.c)
     l[e.k] = l[e.k] or {}
     l[e.k][e.st or "other"] = (l[e.k][e.st or "other"] or 0) + (e.a or 0)
@@ -270,7 +307,10 @@ function Ledger.Add(e)
     end
     e.z = e.z or Zone()
     e.lv = e.lv or Level()
+    if e.c == me and GroupKind then e.g = e.g or GroupKind() end
     if run and not run.e and e.c == me then e.i = run.id end
+    -- items that left the bags for a known reason: not "used" (Consumables below)
+    if e.k == "loot" and (e.a or 0) < 0 and e.s and not e._used and Explained then Explained(e.s, -e.a) end
     local d = DB()
     local day = Today(e.t)
     d.ev[day] = d.ev[day] or {}
@@ -342,7 +382,7 @@ local INTERACTION = {}
 if Enum and Enum.PlayerInteractionType then
     local E = Enum.PlayerInteractionType
     for name, ctx in pairs({ Merchant = "vendor", TaxiNode = "flight", MailInfo = "mail", Auctioneer = "auction",
-        TradePartner = "trade", Trainer = "training", GuildBanker = "guildbank" }) do
+        TradePartner = "trade", Trainer = "training", GuildBanker = "guildbank", Banker = "bank" }) do
         if E[name] then INTERACTION[E[name]] = ctx end
     end
 end
@@ -534,7 +574,8 @@ ns.On("PLAYER_MONEY", function()
         elseif st == "quest" and lastQuest and GetTime() - lastQuest.t < 5 and lastQuest.e then n, src = lastQuest.e.n, lastQuest.e.s end
         local d
         if st == "vendor" then n, d = VendorName(), delta > 0 and "sold" or "bought"
-        elseif st == "repair" then n = shop.name
+        elseif st == "repair" then n = VendorName()
+        elseif st == "flight" and FlightDest then n = FlightDest()
         elseif st == "auction" and delta < 0 then d = (bidAt and GetTime() - bidAt < 5) and "bid" or "deposit" end
         local fields = { k = "money", st = st, a = delta, n = n, s = src, d = d }
         -- money taken from a mail: its mail's details (auction sold / outbid, the sender);
@@ -741,6 +782,11 @@ end)
 ---------------------------------------------------------------------------
 ns.On("PLAYER_LEVEL_UP", function(level)
     level = tonumber(Plain(level))
+    if level and Me() then
+        local old = LevelRec(Me(), level - 1)
+        if old and not old.done then old.done = time() end
+        LevelRec(Me(), level)
+    end
     if level then Ledger.Add({ k = "level", st = "level", n = "Level " .. level, s = level, a = 1, lv = level }) end
 end)
 
@@ -1007,7 +1053,8 @@ ns.On("CHAT_MSG_LOOT", function(text)
             if from and from.kind then st = from.kind end
             local d, r
             if st == "vendor" then d, r = "bought", VendorName()
-            elseif st == "create" then r = MadeBy() end
+            elseif st == "create" then r = MadeBy()
+            elseif (st == "corpse" or st == "loot") and LootMark then d = LootMark(id, quality) end
             local e = Ledger.Add({ k = "loot", st = st, s = id, n = name, a = count, q = quality, v = tonumber(Plain(value)), qi = qi, d = d,
                 r = r or (from and from.n) or (st == "quest" and lastQuest.e and lastQuest.e.n) or nil })
             if e and d == "bought" and VendorItem then VendorItem(e) end
@@ -1610,12 +1657,362 @@ ns.Listen("STAT_KILL_NAMED", function(name, guid)
 end)
 local killer
 ns.Listen("STAT_DEATH", function(name) killer = Plain(name) end)
+-- a death's details, put on its event once alive again: dur = seconds dead, dl =
+-- durability lost (%), d = corpse run | spirit healer | resurrected (p = by whom)
+local death
+local function Durability()
+    local cur, max = 0, 0
+    for slot = 1, 19 do
+        local c, m = Safe(GetInventoryItemDurability, slot)
+        c, m = tonumber(Plain(c)), tonumber(Plain(m))
+        if c and m and m > 0 then cur, max = cur + c, max + m end
+    end
+    return max > 0 and (cur / max * 100) or nil
+end
 ns.On("PLAYER_DEAD", function()
     killer = nil
+    death = { t0 = GetTime(), dur0 = Durability() }
+    local this = death
     C_Timer.After(0.3, function()
-        Ledger.Add({ k = "death", st = killer and "npc" or "other", n = killer, a = 1 })
+        this.e = Ledger.Add({ k = "death", st = killer and "npc" or "other", n = killer, a = 1 })
     end)
 end)
+if type(AcceptResurrect) == "function" then
+    hooksecurefunc("AcceptResurrect", function()
+        if death then death.how, death.p = "resurrected", Plain(Safe(ResurrectGetOfferer)) end
+    end)
+end
+if type(AcceptXPLoss) == "function" then
+    hooksecurefunc("AcceptXPLoss", function() if death then death.how = "spirit healer" end end)
+end
+local function Revived()
+    if not death or not death.e or Plain(Safe(UnitIsDeadOrGhost, "player")) then return end
+    local this = death
+    death = nil
+    -- (durability changes a moment after a spirit healer's resurrection)
+    C_Timer.After(1.5, function()
+        local e = this.e
+        e.dur = math.floor(GetTime() - this.t0 + 0.5)
+        local now = Durability()
+        if this.dur0 and now and this.dur0 - now >= 0.5 then e.dl = math.floor(this.dur0 - now + 0.5) end
+        e.d = this.how or (this.ghost and "corpse run") or "resurrected"
+        if this.p then
+            local who, team = Partner(this.p)
+            e.p, e.tm = who, team and 1 or nil
+        end
+        Save(e)
+        for _, fn in ipairs(listeners) do pcall(fn, e) end
+    end)
+end
+ns.On("PLAYER_ALIVE", function()
+    -- released: a ghost now (the corpse run starts), or alive again
+    if death and Plain(Safe(UnitIsGhost, "player")) then death.ghost = true return end
+    Revived()
+end)
+ns.On("PLAYER_UNGHOST", Revived)
+
+---------------------------------------------------------------------------
+-- The group: solo, with team members only, or with others (on every event: g)
+---------------------------------------------------------------------------
+local groupKind = "s"
+local function ReadGroup()
+    if not Plain(Safe(IsInGroup)) then groupKind = "s" return end
+    local raid = Plain(Safe(IsInRaid))
+    local n = tonumber(Plain(Safe(GetNumGroupMembers))) or 0
+    local allTeam = true
+    for i = 1, raid and n or (n - 1) do
+        local unit = (raid and "raid" or "party") .. i
+        if Plain(Safe(UnitExists, unit)) and not Plain(Safe(UnitIsUnit, unit, "player")) then
+            local name, realm = Safe(UnitName, unit)
+            name, realm = Plain(name), Plain(realm)
+            local full = name and ((realm and realm ~= "") and (name .. "-" .. realm) or name)
+            if not (full and ns.Resolve and ns.Resolve(full)) then allTeam = false break end
+        end
+    end
+    groupKind = allTeam and "t" or "p"
+end
+function GroupKind() return groupKind end
+ns.On("GROUP_ROSTER_UPDATE", function() C_Timer.After(0.5, ReadGroup) end)
+ns.On("PLAYER_ENTERING_WORLD", function() C_Timer.After(2, ReadGroup) end)
+
+---------------------------------------------------------------------------
+-- Consumables: items that left the bags (or the equipment) with no other reason
+-- told (sold, posted, sent, given, destroyed, ...): "used" - a potion, food, ammo,
+-- or the reagents of a craft ("create", d = used for, r = the profession) or items
+-- handed in for a quest ("quest", d = handed in, r = the quest). The same item used
+-- again within 2 minutes adds to its event (ammo: one row, not hundreds). Not looked
+-- at while the mailbox, the bank or the guild bank is open (items move there).
+---------------------------------------------------------------------------
+local held            -- [item ID] = { n, link }: bags + equipped items + bags worn
+local pendingUsed = {}   -- { { id, link, n, t, ctx } }
+local explained = {}  -- [item ID] = { n, t }: left for a known reason (an event told it)
+local lastUsed = {}   -- [id .. source] = the used event to add to
+local USED_WAIT, USED_MERGE = 3.5, 120
+local function Holdings()
+    local out = Bags()
+    for slot = 1, 23 do
+        local id = tonumber(Plain(Safe(GetInventoryItemID, "player", slot)))
+        if id then
+            local b = out[id] or { n = 0, link = Plain(Safe(GetInventoryItemLink, "player", slot)) }
+            b.n = b.n + 1
+            out[id] = b
+        end
+    end
+    return out
+end
+local function Suspended() return open.mail or open.bank or open.guildbank end
+function Explained(id, n)
+    -- a decrease waiting already: this is its reason
+    for i = #pendingUsed, 1, -1 do
+        local p = pendingUsed[i]
+        if p.id == id and n > 0 then
+            local take = math.min(n, p.n)
+            p.n, n = p.n - take, n - take
+            if p.n <= 0 then table.remove(pendingUsed, i) end
+        end
+    end
+    if n <= 0 then return end
+    local x = explained[id]
+    if x and GetTime() - x.t < 15 then x.n, x.t = x.n + n, GetTime()
+    else explained[id] = { n = n, t = GetTime() } end
+end
+-- why it left, as far as the moment tells
+local function UseContext()
+    local now = GetTime()
+    if lastQuest and now - lastQuest.t < 3 then
+        return { st = "quest", d = "handed in", r = lastQuest.e and lastQuest.e.n }
+    end
+    if cast and cast.prof and (not cast.done or now - cast.done < 3) and now - cast.t < 600 then
+        return { st = "create", d = "used for", r = cast.prof }
+    end
+    if craft and craft.open and craft.name then return { st = "create", d = "used for", r = craft.name } end
+    if cast and now - (cast.done or cast.t) < 3 then return { st = "used", r = cast.name } end
+    return { st = "used" }
+end
+local function UsedEvent(p)
+    local key = p.id .. "|" .. p.ctx.st .. "|" .. tostring(p.ctx.r)
+    local last = lastUsed[key]
+    if last and time() - last.t < USED_MERGE then
+        last.a = (last.a or 0) - p.n
+        Shift(last, -p.n)
+        Save(last)
+        for _, fn in ipairs(listeners) do pcall(fn, last) end
+        return
+    end
+    local e = AddItem(p.link or ("item:" .. p.id), -p.n, { st = p.ctx.st, d = p.ctx.d, r = p.ctx.r, _used = true })
+    if e then lastUsed[key] = e end
+end
+local function ResolveUsed()
+    local now = GetTime()
+    for i = #pendingUsed, 1, -1 do
+        local p = pendingUsed[i]
+        if now - p.t >= USED_WAIT then
+            table.remove(pendingUsed, i)
+            local x = explained[p.id]
+            if x and now - x.t < 15 then
+                local take = math.min(x.n, p.n)
+                p.n, x.n = p.n - take, x.n - take
+                if x.n <= 0 then explained[p.id] = nil end
+            end
+            if p.n > 0 then UsedEvent(p) end
+        end
+    end
+end
+local function HeldCheck()
+    if not held or Suspended() then return end
+    local now, t = Holdings(), GetTime()
+    for id, b in pairs(held) do
+        local gone = b.n - (now[id] and now[id].n or 0)
+        if gone > 0 then
+            pendingUsed[#pendingUsed + 1] = { id = id, link = b.link, n = gone, t = t, ctx = UseContext() }
+        end
+    end
+    held = now
+    C_Timer.After(USED_WAIT + 0.2, ResolveUsed)
+end
+local function Rebase() held = Holdings() end
+ns.On("BAG_UPDATE_DELAYED", HeldCheck)
+ns.On("PLAYER_EQUIPMENT_CHANGED", function() C_Timer.After(0.2, HeldCheck) end)
+ns.On("BANKFRAME_OPENED", function() open.bank = true end)
+ns.On("BANKFRAME_CLOSED", function() open.bank = nil C_Timer.After(1, Rebase) end)
+for _, ev in ipairs({ "MAIL_CLOSED", "GUILDBANKFRAME_CLOSED" }) do ns.On(ev, function() C_Timer.After(1, Rebase) end) end
+ns.On("PLAYER_INTERACTION_MANAGER_FRAME_HIDE", function() C_Timer.After(1, function() if not Suspended() then Rebase() end end) end)
+ns.On("PLAYER_LOGIN", function() C_Timer.After(5, Rebase) end)
+
+---------------------------------------------------------------------------
+-- Loot rolls (group loot) and master loot
+---------------------------------------------------------------------------
+local function Pat(fmt)
+    if type(fmt) ~= "string" then return nil end
+    local p = fmt:gsub("[%^%$%(%)%.%[%]%*%+%-%?]", "%%%0")
+    local count = select(2, p:gsub("%%%d?%$?[sd]", ""))
+    local n = 0
+    p = p:gsub("%%(%d?%$?)([sd])", function(_, kind)
+        n = n + 1
+        if kind == "d" then return "(%d+)" end
+        return n == count and "(.+)" or "(.-)"
+    end)
+    return "^" .. p .. "$"
+end
+local ROLL = {}
+local function RollPatterns()
+    if ROLL.done then return ROLL end
+    ROLL.done = true
+    ROLL.choice = {}
+    for key, choice in pairs({ LOOT_ROLL_NEED_SELF = "need", LOOT_ROLL_GREED_SELF = "greed",
+        LOOT_ROLL_DISENCHANT_SELF = "disenchant", LOOT_ROLL_PASSED_SELF = "pass", LOOT_ROLL_PASSED_SELF_AUTO = "pass" }) do
+        local p = Pat(_G[key])
+        if p then ROLL.choice[#ROLL.choice + 1] = { p, choice } end
+    end
+    ROLL.rolled = {}
+    for _, key in ipairs({ "LOOT_ROLL_ROLLED_NEED", "LOOT_ROLL_ROLLED_GREED", "LOOT_ROLL_ROLLED_DE",
+        "LOOT_ROLL_ROLLED_NEED_ROLE_BONUS" }) do
+        local p = Pat(_G[key])
+        if p then ROLL.rolled[#ROLL.rolled + 1] = p end
+    end
+    ROLL.won, ROLL.youWon, ROLL.allPassed = Pat(LOOT_ROLL_WON), Pat(LOOT_ROLL_YOU_WON), Pat(LOOT_ROLL_ALL_PASSED)
+    return ROLL
+end
+local rolls = {}      -- [item link] = { choice, roll, t }
+local wonItems = {}   -- [item ID] = GetTime(): won a moment ago (its loot is marked)
+local function RollDone(link, winner, how)
+    local r = rolls[link]
+    rolls[link] = nil
+    if not r then return end
+    local id = tonumber(link:match("item:(%d+)"))
+    local who, team = Partner(winner)
+    Ledger.Add({ k = "roll", st = r.choice or "need", s = id, n = link:match("%[(.-)%]"), a = r.roll or 0,
+        p = who, tm = team and 1 or nil, d = how,
+        q = id and C_Item and C_Item.GetItemQualityByID and tonumber(Plain(Safe(C_Item.GetItemQualityByID, id))) or nil })
+end
+ns.On("CHAT_MSG_LOOT", function(text)
+    text = Plain(text)
+    if type(text) ~= "string" then return end
+    local P = RollPatterns()
+    for _, c in ipairs(P.choice) do
+        local link = text:match(c[1])
+        if link then rolls[link] = { choice = c[2], t = GetTime() } return end
+    end
+    local me = Plain(Safe(UnitName, "player"))
+    for _, p in ipairs(P.rolled) do
+        local roll, link, who = text:match(p)
+        if roll then
+            if who == me and rolls[link] then rolls[link].roll = tonumber(roll) end
+            return
+        end
+    end
+    local link = P.youWon and text:match(P.youWon)
+    if link then
+        local id = tonumber(link:match("item:(%d+)"))
+        if id then wonItems[id] = GetTime() end
+        RollDone(link, Me(), "won")
+        return
+    end
+    if P.won then
+        local winner, l = text:match(P.won)
+        if winner and l then RollDone(l, winner, "lost") return end
+    end
+    link = P.allPassed and text:match(P.allPassed)
+    if link then RollDone(link, nil, "all passed") end
+end)
+-- the loot method: master loot items marked on their loot event (also a roll won)
+local function Method()
+    local fn = GetLootMethod or (C_PartyInfo and C_PartyInfo.GetLootMethod)
+    if not fn then return nil end
+    local m = Plain(Safe(fn))
+    if type(m) == "number" and Enum and Enum.LootMethod then
+        for name, v in pairs(Enum.LootMethod) do if v == m then m = name:lower() end end
+    end
+    return m
+end
+function LootMark(id, quality)
+    if id and wonItems[id] and GetTime() - wonItems[id] < 30 then
+        wonItems[id] = nil
+        return "won roll"
+    end
+    local m = Method()
+    if m == "master" or m == "masterlooter" then
+        local threshold = tonumber(Plain(Safe(GetLootThreshold))) or 2
+        if quality and quality >= threshold then return "master loot" end
+    end
+end
+-- items this character gives out as master looter (MMT's Loot Distribution or by hand)
+if type(GiveMasterLoot) == "function" then
+    hooksecurefunc("GiveMasterLoot", function(slot, index)
+        local link = Plain(Safe(GetLootSlotLink, slot))
+        if type(link) ~= "string" then return end
+        local name = Plain(Safe(GetMasterLootCandidate, slot, index))
+        local who, team = Partner(name)
+        local id = tonumber(link:match("item:(%d+)"))
+        Ledger.Add({ k = "ml", st = "master", s = id, n = link:match("%[(.-)%]"), a = tonumber(Nth(3, GetLootSlotInfo, slot)) or 1,
+            q = tonumber(Nth(5, GetLootSlotInfo, slot)), p = who, tm = team and 1 or nil })
+    end)
+end
+
+---------------------------------------------------------------------------
+-- Flights: from where, to where, how long (the cost: the money event, named by its
+-- destination)
+---------------------------------------------------------------------------
+local flight   -- { from, to, taken, t0 }
+if type(TakeTaxiNode) == "function" then
+    hooksecurefunc("TakeTaxiNode", function(index)
+        local from
+        for i = 1, tonumber(Plain(Safe(NumTaxiNodes))) or 0 do
+            if Plain(Safe(TaxiNodeGetType, i)) == "CURRENT" then from = Plain(Safe(TaxiNodeName, i)) break end
+        end
+        flight = { from = from, to = Plain(Safe(TaxiNodeName, index)), taken = GetTime() }
+    end)
+end
+function FlightDest() return flight and GetTime() - flight.taken < 10 and flight.to or nil end
+ns.On("PLAYER_CONTROL_LOST", function()
+    C_Timer.After(0.5, function()
+        if flight and not flight.t0 and Plain(Safe(UnitOnTaxi, "player")) then flight.t0 = GetTime() end
+    end)
+end)
+ns.On("PLAYER_CONTROL_GAINED", function()
+    local f = flight
+    if not (f and f.t0) or Plain(Safe(UnitOnTaxi, "player")) then return end
+    flight = nil
+    local function Short(n) return n and (n:match("^([^,]+)") or n) end
+    Ledger.Add({ k = "flight", st = "flight", n = (Short(f.from) or "?") .. " - " .. (Short(f.to) or "?"), a = 1,
+        dur = math.floor(GetTime() - f.t0 + 0.5) })
+end)
+
+---------------------------------------------------------------------------
+-- Levels: Statistics' level history imported once per character (kept, not shown:
+-- the MMT next statistics build on it)
+---------------------------------------------------------------------------
+local function Copy(t)
+    if type(t) ~= "table" then return t end
+    local o = {}
+    for k, v in pairs(t) do o[k] = Copy(v) end
+    return o
+end
+local function ImportLevels()
+    local S = MMT and MMT.StatsDashboard
+    if not (S and S.LevelHistory) then return end
+    local d = DB()
+    d.levelsImported = d.levelsImported or {}
+    d.levels = d.levels or {}
+    for key, levels in pairs(S.LevelHistory() or {}) do
+        if not d.levelsImported[key] and type(levels) == "table" then
+            d.levels[key] = d.levels[key] or {}
+            for L, r in pairs(levels) do
+                local ours = d.levels[key][L]
+                if not ours then
+                    ours = Copy(r)
+                    ours.imported = true
+                    d.levels[key][L] = ours
+                else
+                    ours.stats = Copy(r)   -- (begun here already: Statistics' record beside it)
+                end
+            end
+            d.levelsImported[key] = time()
+        end
+    end
+end
+ns.On("PLAYER_LOGIN", function() C_Timer.After(12, function() pcall(ImportLevels) end) end)
+function Ledger.Levels(c) local d = DB() d.levels = d.levels or {} if c then return d.levels[c] end return d.levels end
 
 ---------------------------------------------------------------------------
 -- Instance runs
@@ -1694,6 +2091,12 @@ C_Timer.NewTicker(TICK, function()
     r.sec = (r.sec or 0) + step
     local life = Life(me)
     life.sec = (life.sec or 0) + step
+    local lr = LevelRec(me, Level())
+    if lr then
+        lr.t = (lr.t or 0) + step
+        local zk = Zone()
+        if zk then lr.z[zk] = (lr.z[zk] or 0) + step end
+    end
     local z = Zone()
     if z then
         r.z[z] = r.z[z] or { sec = 0 }

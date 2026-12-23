@@ -835,6 +835,12 @@ MMT.StatsDashboard = {
     end,
     -- this account's id (the MMT next ledger uses the same one)
     AccountId = function() return mod.AccountId() end,
+    -- the level history of this account's characters (the MMT next ledger imports it once)
+    LevelHistory = function()
+        local out = {}
+        for key, c in pairs(Store().chars or {}) do if type(c.levels) == "table" then out[key] = c.levels end end
+        return out
+    end,
     -- an NPC's name from its GUID (learned from targets, nameplates, kills)
     NpcNameForGuid = function(guid) return mod.NpcNameForGuid and mod.NpcNameForGuid(guid) end,
     -- every use of a craft cooldown, newest first: { { t, key, type, made, account, own }, ... }
