@@ -65,11 +65,36 @@ end
 local GREY = "|cff888888%s|r"
 local function Grey(s) return GREY:format(s) end
 
-local function ItemText(e)
+local function ItemName(e)
     local name = e.n or ("item " .. tostring(e.s or "?"))
     local c = e.q and ITEM_QUALITY_COLORS and ITEM_QUALITY_COLORS[e.q]
     local hex = c and c.hex or "|cffffffff"
-    return ("%d x %s[%s]|r"):format(e.a or 1, hex, name) .. (e.qi and Grey(" quest item") or "")
+    return ("%s[%s]|r"):format(hex, name) .. (e.qi and Grey(" quest item") or "")
+end
+-- "3 x [Linen Cloth]"; items that left: "-3 x" in red
+local function ItemCount(e)
+    local a = e.a or 1
+    return a < 0 and ("|cffff7070%d x|r "):format(a) or (a .. " x ")
+end
+
+-- what happened (vendor, auction house, mail, trade) and with whom
+local DETAIL = { sold = "sold", bought = "bought", posted = "posted", deposit = "deposit", bid = "bid",
+    won = "won", outbid = "outbid", returned = "returned", received = "from", sent = "to", given = "to", trade = "with" }
+local function PartnerText(e)
+    if not e.p then return nil end
+    if e.tm then return ns.ShownName(e.p) .. Grey(" (team)") end
+    return e.p
+end
+-- the Source Name of a vendor / auction / mail / trade row (nil: none of these)
+local function DealText(e)
+    if not e.d then return nil end
+    local who = PartnerText(e)
+    local what = who or (e.k == "money" and (e.r or e.n)) or (e.k == "loot" and e.r) or nil
+    local label = DETAIL[e.d] or e.d
+    -- auction mail: "sold: Linen Cloth"; vendor: "sold to Farley"
+    if e.st == "auction" and what then return Grey(label .. ": ") .. what end
+    if e.st == "vendor" and what then return Grey(label .. (e.d == "sold" and " to " or " from ")) .. what end
+    return what and (Grey(label .. " ") .. what) or Grey(label)
 end
 local equipCache = {}
 local function IsEquip(id)
@@ -123,8 +148,10 @@ local function Matches(e)
         end
         if state.kind == "QUEST" then return e.k == "loot" and e.qi ~= nil end
         if state.kind == "NOQUEST" then return e.qi == nil end
-        if state.kind == "IN" then return e.k == "loot" or (e.a or 0) > 0 end
-        if state.kind == "OUT" then return e.k == "money" and (e.a or 0) < 0 end
+        if state.kind == "IN" then return (e.a or 0) > 0 end
+        if state.kind == "OUT" then return (e.a or 0) < 0 end
+        if state.kind == "TEAM" then return e.tm ~= nil end
+        if state.kind == "NOTEAM" then return e.tm == nil end
         return true
     end
     if state.kind == "questitem" then return e.k == "loot" and e.qi ~= nil end
@@ -162,7 +189,8 @@ local function SourceChoices()
 end
 local function KindChoices()
     if state.tab == "ITEMS" then
-        return { { value = "ALL", text = "All" }, { value = "IN", text = "Gains" }, { value = "OUT", text = "Money spent" },
+        return { { value = "ALL", text = "All" }, { value = "IN", text = "Gains" }, { value = "OUT", text = "Losses (spent, sold, sent)" },
+                 { value = "TEAM", text = "Team transfers" }, { value = "NOTEAM", text = "Without team transfers" },
                  { value = "MONEY", text = "Money" }, { value = "EQUIP", text = "Equipment" }, { value = "OTHER", text = "Other Items" },
                  { value = "QUEST", text = "Quest items" }, { value = "NOQUEST", text = "Without quest items" } }
     end
@@ -208,14 +236,14 @@ local function Cells(e)
         local looted = e.st == "loot" or e.st == "corpse" or e.st == "gathered" or e.st == "chest" or e.st == "container"
         if e.k == "money" then
             -- coins: "Money", the amount in the Worth column
-            t[3] = e.n or (looted and unknown or "")
+            t[3] = DealText(e) or e.n or (looted and unknown or "")
             t[4] = "|cffffd100Money|r"
             t[5] = (e.a or 0) < 0 and ("|cffff7070%s|r"):format(Money(e.a)) or Money(e.a)
         else
-            t[3] = e.r and not (e.r):find("|H") and e.r or (looted and unknown or "")
-            t[4] = ItemText(e)
+            t[3] = DealText(e) or (e.r and not (e.r):find("|H") and e.r) or (looted and unknown or "")
+            t[4] = ItemCount(e) .. ItemName(e)
             local w = (e.v or 0) * (e.a or 1)
-            t[5] = w > 0 and Grey(Money(w)) or "-"
+            t[5] = w ~= 0 and Grey(Money(w)) or "-"
         end
         t[6] = char
     elseif state.tab == "XP" then
@@ -235,7 +263,7 @@ local function Cells(e)
     else
         t[2] = KIND[e.k] or tostring(e.k)
         t[3] = SourceText(e)
-        t[4] = e.k == "loot" and ItemText(e):gsub("^%d+ x ", "") or (e.n or "")
+        t[4] = e.k == "loot" and ItemName(e) or (e.k == "money" and DealText(e)) or (e.n or "")
         if e.k == "money" then t[5] = Money(e.a)
         elseif e.k == "loot" then t[5] = Group(e.a or 1) .. " x"
         elseif e.k == "prof" then t[5] = Group(e.s or 0)
@@ -253,16 +281,19 @@ local function Totals(rows)
     local n = ("%d %s"):format(#rows, #rows == 1 and "entry" or "entries")
     local function L(s) return "   |cffaaaaaa" .. s .. "|r " end
     if state.tab == "ITEMS" then
-        local mIn, mOut, items, worth = 0, 0, 0, 0
+        local mIn, mOut, items, itemsOut, worth = 0, 0, 0, 0, 0
         for _, e in ipairs(rows) do
             if e.k == "money" then
                 if (e.a or 0) > 0 then mIn = mIn + e.a else mOut = mOut - (e.a or 0) end
+            elseif (e.a or 1) < 0 then
+                itemsOut = itemsOut - e.a
             else
                 items = items + (e.a or 1)
                 worth = worth + (e.v or 0) * (e.a or 1)
             end
         end
         return n .. L("Money in") .. Money(mIn) .. L("Money out") .. Money(mOut) .. L("Items") .. Group(items)
+            .. (itemsOut > 0 and (L("Items out") .. Group(itemsOut)) or "")
             .. L("Worth (vendor)") .. Money(worth) .. L("Total in") .. Money(mIn + worth)
     elseif state.tab == "XP" then
         local xp, rested, group, rep = 0, 0, 0, 0
@@ -346,6 +377,10 @@ local function Tooltip(row)
     GameTooltip:AddLine(date("%Y-%m-%d %H:%M:%S", e.t), 1, 1, 1)
     local zone = ns.Ledger.ZoneName(e.z)
     GameTooltip:AddLine(("%s, level %s%s"):format(ns.ShownName(e.c or "?"), tostring(e.lv or "?"), zone and (" - " .. zone) or ""), 0.8, 0.8, 0.8)
+    if e.p then
+        GameTooltip:AddLine((e.d == "sent" or e.d == "given") and "To: " .. PartnerText(e) or (e.d == "trade" and "With: " or "From: ") .. PartnerText(e), 1, 1, 1)
+        if e.tm then GameTooltip:AddLine("Between your own characters: not income.", 0.6, 0.6, 0.6, true) end
+    end
     if e.qi then
         local title = e.qi > 0 and C_QuestLog and C_QuestLog.GetTitleForQuestID and ns.Safe(C_QuestLog.GetTitleForQuestID, e.qi)
         GameTooltip:AddLine("Quest item" .. (title and (": " .. title) or (e.qi > 0 and (" (quest " .. e.qi .. ")") or "")), 1, 0.82, 0)

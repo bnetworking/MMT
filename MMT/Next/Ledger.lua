@@ -26,6 +26,11 @@
 --   q   item quality             v   worth: vendor price per item (copper)
 --   rb  rested bonus (xp)        gb  group bonus (xp)       i   instance run id
 --   qi  a quest item: its quest's ID, 0 when the game doesn't tell which quest
+--   d   detail: vendor sold / bought, auction posted / deposit / bid / sold / won / outbid /
+--       returned, mail received / sent, trade received / given
+--   p   the partner: a mail's sender or recipient, the trade partner (a team member's
+--       full name, else the name as the game gives it)
+--   tm  1 = with a team member (moved between your own characters, not income)
 --   The account is the ledger's (acc); events of other accounts will carry it (later).
 -- Kinds and source types:
 --   xp     kill | quest | explore | other (the rest of what the game added)
@@ -34,7 +39,8 @@
 --   level  level                                         prof   the profession (n), s = rank reached
 --   kill   normal | elite | rare | boss | dungeon boss | critter (from Statistics)
 --   death  npc | other                                   quest  turnin | accept | abandon
---   loot   corpse | gathered (herbs, ore, skinning, fishing) | chest (chests and other objects) |
+--   loot   (items; a negative amount: items that left - sold, posted, sent, given)
+--          corpse | gathered (herbs, ore, skinning, fishing) | chest (chests and other objects) |
 --          container (clams, sacks, lockboxes) | loot (looted, source unknown) | quest | create |
 --          vendor | mail | trade | auction | other
 --
@@ -129,8 +135,8 @@ local lastQuest   -- { e = the quest event, t }: rewards, money and reputation t
 local listeners = {}
 
 -- packing: one line per event
-local FIELDS = { "t", "c", "z", "lv", "k", "st", "s", "n", "a", "r", "q", "v", "rb", "gb", "i", "qi" }
-local NUMERIC = { t = true, lv = true, a = true, q = true, v = true, rb = true, gb = true, i = true, qi = true }
+local FIELDS = { "t", "c", "z", "lv", "k", "st", "s", "n", "a", "r", "q", "v", "rb", "gb", "i", "qi", "d", "p", "tm" }
+local NUMERIC = { t = true, lv = true, a = true, q = true, v = true, rb = true, gb = true, i = true, qi = true, tm = true }
 local charIndex
 local function CharNo(key)
     local d = DB()
@@ -208,6 +214,14 @@ local function Shift(e, delta)
     l[e.k][st] = (l[e.k][st] or 0) + delta
 end
 
+-- details told around a change of money (a mail taken, a trade done), put on the
+-- money event they belong to: the one of the next / last seconds of that sign
+local notes = {}        -- { { k, sign, a, fields, t } }
+local recentEvents = {} -- the last events added (to put a late note on)
+local function Fits(n, e)
+    return n.k == e.k and (not n.sign or ((e.a or 0) > 0) == (n.sign > 0)) and (not n.a or n.a == e.a)
+end
+
 local function AddDaily(e)
     local l = Life(e.c)
     l[e.k] = l[e.k] or {}
@@ -236,6 +250,16 @@ function Ledger.Add(e)
     if not me or type(e) ~= "table" or not e.k then return nil end
     e.t = e.t or time()
     e.c = e.c or me
+    local now = GetTime()
+    for i = #notes, 1, -1 do
+        local n = notes[i]
+        if now - n.t > 5 then table.remove(notes, i)
+        elseif Fits(n, e) then
+            for k, v in pairs(n.fields) do e[k] = v end
+            table.remove(notes, i)
+            break
+        end
+    end
     e.z = e.z or Zone()
     e.lv = e.lv or Level()
     if run and not run.e and e.c == me then e.i = run.id end
@@ -246,10 +270,33 @@ function Ledger.Add(e)
     list[#list + 1] = Pack(e)
     e._day, e._idx = day, #list
     AddDaily(e)
+    recentEvents[#recentEvents + 1] = { e = e, t = now }
+    if #recentEvents > 20 then table.remove(recentEvents, 1) end
     for _, fn in ipairs(listeners) do pcall(fn, e) end
     return e
 end
 function Ledger.Listen(fn) listeners[#listeners + 1] = fn end
+
+-- details for a money event: put on the matching one of the last 3 seconds, else on
+-- the next within 5 seconds. sign: 1 / -1 (nil: either), a: the exact amount (or nil)
+local function Note(k, sign, a, fields)
+    local now = GetTime()
+    for i = #recentEvents, 1, -1 do
+        local r = recentEvents[i]
+        if now - r.t > 3 then break end
+        local e = r.e
+        if not e.d and Fits({ k = k, sign = sign, a = a }, e) then
+            local amount = e.a or 0
+            Shift(e, -amount)
+            for key, v in pairs(fields) do e[key] = v end
+            Shift(e, amount)
+            Save(e)
+            for _, fn in ipairs(listeners) do pcall(fn, e) end
+            return
+        end
+    end
+    notes[#notes + 1] = { k = k, sign = sign, a = a, fields = fields, t = now }
+end
 
 -- old events / days / runs go
 local function Prune()
@@ -297,6 +344,9 @@ ns.On("PLAYER_INTERACTION_MANAGER_FRAME_HIDE", function(kind)
     if ctx then open[ctx] = nil closedAt[ctx] = GetTime() end
 end)
 if RepairAllItems then hooksecurefunc("RepairAllItems", function() Hint("repair") end) end
+
+local shop = {}   -- the vendor open now: { name }
+local bidAt      -- an auction bid / buyout was placed (GetTime())
 
 local function MoneySource(delta)
     local earned = delta > 0
@@ -438,7 +488,11 @@ ns.On("PLAYER_MONEY", function()
         local n, src
         if st == "loot" and lootFrom then n, src, st = lootFrom.n, lootFrom.s, lootFrom.kind or "loot"
         elseif st == "quest" and lastQuest and GetTime() - lastQuest.t < 5 and lastQuest.e then n, src = lastQuest.e.n, lastQuest.e.s end
-        Ledger.Add({ k = "money", st = st, a = delta, n = n, s = src })
+        local d
+        if st == "vendor" then n, d = shop.name, delta > 0 and "sold" or "bought"
+        elseif st == "repair" then n = shop.name
+        elseif st == "auction" and delta < 0 then d = (bidAt and GetTime() - bidAt < 5) and "bid" or "deposit" end
+        Ledger.Add({ k = "money", st = st, a = delta, n = n, s = src, d = d })
     end
     lastMoney = m
 end)
@@ -455,6 +509,7 @@ local function ReadXP()
 end
 local Reconcile
 local recentOther = {}  -- { { e, t } } experience booked as "other" a moment ago
+local questXP           -- { a, t }: a quest's experience just counted (its chat line is not counted again)
 -- the rested bonus of kills when the chat line doesn't tell it: the rested pool
 -- (GetXPExhaustion) before and after a moment of experience; its drop is the bonus.
 -- (Depending on the game's rules the pool shrinks by the bonus or by all of the
@@ -577,10 +632,20 @@ ns.On("CHAT_MSG_COMBAT_XP_GAIN", function(text)
     end
     local rb = tonumber(text:match("%+(%d+) exp [Rr]ested")) or tonumber(text:match("%+(%d+)[^,%)]*[Rr]ested"))
     local gb = tonumber(text:match("%+(%d+) [Gg]roup")) or tonumber(text:match("%+(%d+)[^,%)]*[Gg]roup"))
+    -- a quest's experience told once more in the chat (unnamed): already counted
+    if not name and questXP and questXP.a == xp and GetTime() - questXP.t < 5 then
+        questXP = nil
+        return
+    end
     local s = lastKill and name and lastKill.n == name and GetTime() - lastKill.t < 3 and lastKill.s or nil
     Explain(xp)
     local e = Ledger.Add({ k = "xp", st = name and "kill" or "other", n = name, s = s, a = xp, rb = rb, gb = gb })
-    if e and not rb then pending[#pending + 1] = e end
+    if e and not rb and name then pending[#pending + 1] = e end
+    -- unnamed: a quest told a moment later takes it over (Claim)
+    if e and not name then
+        recentOther[#recentOther + 1] = { e = e, t = GetTime() }
+        if #recentOther > 10 then table.remove(recentOther, 1) end
+    end
 end)
 
 -- exploring: "Discovered Goldshire: 120 experience gained"
@@ -655,6 +720,7 @@ ns.On("QUEST_TURNED_IN", function(questID, xp, money)
         if not Claim(xp, fields) then
             Explain(xp)
             Ledger.Add(fields)
+            questXP = { a = xp, t = GetTime() }
         end
     end
 end)
@@ -720,6 +786,33 @@ end)
 ---------------------------------------------------------------------------
 -- Items: "You receive loot: [Linen Cloth]x2." / "You receive item: ..." / "You create: ..."
 ---------------------------------------------------------------------------
+local expectItem = {}   -- [item ID] = GetTime(): recorded from a mail / trade, its chat line is skipped
+
+-- an item event from a link: quality and vendor price (filled in a moment later when not cached)
+local function AddItem(link, count, fields)
+    if type(link) ~= "string" then return end
+    local id = tonumber(link:match("item:(%d+)"))
+    local GetInfo = (C_Item and C_Item.GetItemInfo) or GetItemInfo
+    local e = { k = "loot", s = id, n = link:match("%[(.-)%]"), a = count,
+        q = tonumber(Nth(3, GetInfo, link)), v = tonumber(Nth(11, GetInfo, link)) }
+    for k, v in pairs(fields) do e[k] = v end
+    e = Ledger.Add(e)
+    if e and (e.v == nil or e.q == nil) then
+        local tries = 0
+        local function Fill()
+            tries = tries + 1
+            local v, q = Nth(11, GetInfo, link), Nth(3, GetInfo, link)
+            if v ~= nil or q ~= nil then
+                e.v, e.q = e.v or tonumber(v), e.q or tonumber(q)
+                Save(e)
+                for _, fn in ipairs(listeners) do pcall(fn, e) end
+            elseif tries < 5 then C_Timer.After(1, Fill) end
+        end
+        C_Timer.After(0.5, Fill)
+    end
+    return e
+end
+
 local lootPats
 local function LootPatterns()
     if lootPats then return lootPats end
@@ -751,6 +844,12 @@ ns.On("CHAT_MSG_LOOT", function(text)
             quality = quality or Nth(3, GetInfo, link)
             local st = p[2]
             local now = GetTime()
+            -- taken from a mail / received in a trade: recorded there already
+            local x = id and expectItem[id]
+            if x and now - x < 5 and st == "pushed" then
+                expectItem[id] = nil
+                return
+            end
             local fromQuest = lastQuest and now - lastQuest.t < 3
             if st == "pushed" or st == "loot" then
                 if fromQuest then st = "quest"
@@ -770,8 +869,10 @@ ns.On("CHAT_MSG_LOOT", function(text)
                 if classID == (Enum and Enum.ItemClass and Enum.ItemClass.Questitem or 12) then qi = 0 end
             end
             if from and from.kind then st = from.kind end
-            local e = Ledger.Add({ k = "loot", st = st, s = id, n = name, a = count, q = quality, v = tonumber(Plain(value)), qi = qi,
-                r = (from and from.n) or (st == "quest" and lastQuest.e and lastQuest.e.n) or nil })
+            local d, r
+            if st == "vendor" then d, r = "bought", shop.name end
+            local e = Ledger.Add({ k = "loot", st = st, s = id, n = name, a = count, q = quality, v = tonumber(Plain(value)), qi = qi, d = d,
+                r = r or (from and from.n) or (st == "quest" and lastQuest.e and lastQuest.e.n) or nil })
             -- price / quality not known yet (item not in the cache): filled in a moment later
             if e and id and (e.v == nil or e.q == nil) then
                 local tries = 0
@@ -794,6 +895,229 @@ ns.On("CHAT_MSG_LOOT", function(text)
             return
         end
     end
+end)
+
+---------------------------------------------------------------------------
+-- Vendors, the auction house, mail and trades
+---------------------------------------------------------------------------
+-- a partner's name: a team member's full name (and true), else the name as given
+local function Partner(name)
+    name = Plain(name)
+    if type(name) ~= "string" or name == "" then return nil, false end
+    local key = ns.Resolve and ns.Resolve(name)
+    if key then return key, true end
+    return name, false
+end
+
+-- bag contents: [item ID] = { n = count, link }
+local function Bags()
+    local out = {}
+    local GetSlots = (C_Container and C_Container.GetContainerNumSlots) or GetContainerNumSlots
+    local GetInfo = C_Container and C_Container.GetContainerItemInfo
+    for bag = 0, (NUM_BAG_SLOTS or 4) do
+        for slot = 1, (tonumber(Safe(GetSlots, bag)) or 0) do
+            local info = GetInfo and Safe(GetInfo, bag, slot)
+            local id = type(info) == "table" and Plain(info.itemID)
+            if id then
+                local b = out[id] or { n = 0, link = Plain(info.hyperlink) }
+                b.n = b.n + (tonumber(Plain(info.stackCount)) or 1)
+                out[id] = b
+            end
+        end
+    end
+    return out
+end
+-- what left the bags since `before`, as item events (sold to a vendor, posted at the auction house)
+local function BagsLeft(before, fields)
+    if not before then return end
+    local now = Bags()
+    for id, b in pairs(before) do
+        local gone = b.n - (now[id] and now[id].n or 0)
+        if gone > 0 then
+            local f = { a = -gone }
+            for k, v in pairs(fields) do f[k] = v end
+            AddItem(b.link or ("item:" .. id), -gone, f)
+        end
+    end
+end
+
+-- vendor: its name (money and purchases), what was sold (the bags when it closed)
+ns.On("MERCHANT_SHOW", function()
+    shop.name = Plain(Safe(UnitName, "npc"))
+    shop.bags = Bags()
+end)
+ns.On("MERCHANT_CLOSED", function()
+    local bags, name = shop.bags, shop.name
+    shop.bags = nil
+    C_Timer.After(0.5, function()
+        BagsLeft(bags, { st = "vendor", d = "sold", r = name })
+        if not shop.bags then shop.name = nil end
+    end)
+end)
+
+-- auction house: what was posted (the bags when it closed), bids and buyouts
+local ahBags
+ns.On("AUCTION_HOUSE_SHOW", function() ahBags = Bags() end)
+ns.On("AUCTION_HOUSE_CLOSED", function()
+    local bags = ahBags
+    ahBags = nil
+    C_Timer.After(0.5, function() BagsLeft(bags, { st = "auction", d = "posted" }) end)
+end)
+local function Bid() bidAt = GetTime() end
+if type(PlaceAuctionBid) == "function" then hooksecurefunc("PlaceAuctionBid", Bid) end
+if C_AuctionHouse then
+    for _, f in ipairs({ "PlaceBid", "ConfirmCommoditiesPurchase" }) do
+        if type(C_AuctionHouse[f]) == "function" then hooksecurefunc(C_AuctionHouse, f, Bid) end
+    end
+end
+
+-- mail taken: auction house mail (sold / won / outbid / returned) or from a player
+local AH_SUBJECTS
+local function AHSubject(subject)
+    if not AH_SUBJECTS then
+        AH_SUBJECTS = {}
+        for key, kind in pairs({ AUCTION_SOLD_MAIL_SUBJECT = "sold", AUCTION_WON_MAIL_SUBJECT = "won",
+            AUCTION_EXPIRED_MAIL_SUBJECT = "returned", AUCTION_REMOVED_MAIL_SUBJECT = "returned", AUCTION_OUTBID_MAIL_SUBJECT = "outbid" }) do
+            local fmt = _G[key]
+            if type(fmt) == "string" then
+                AH_SUBJECTS[#AH_SUBJECTS + 1] = { "^" .. fmt:gsub("[%^%$%(%)%.%[%]%*%+%-%?]", "%%%0"):gsub("%%%d?%$?s", "(.+)"), kind }
+            end
+        end
+    end
+    if type(subject) ~= "string" then return nil end
+    for _, p in ipairs(AH_SUBJECTS) do
+        local item = subject:match(p[1])
+        if item then return p[2], item end
+    end
+end
+local function MailHeader(index)
+    local ok, _, _, sender, subject, money, _, _, hasItem = pcall(GetInboxHeaderInfo, index)
+    if not ok then return nil end
+    return Plain(sender), Plain(subject), tonumber(Plain(money)) or 0, tonumber(Plain(hasItem)) or 0
+end
+-- a mail's fields: { st, d, n (the auction's item), p, tm }
+local function MailFields(index)
+    local sender, subject = MailHeader(index)
+    local kind, item = AHSubject(subject)
+    local invoice, invoiceItem = Safe(GetInboxInvoiceInfo, index)
+    invoice = Plain(invoice)
+    if invoice == "seller" then kind = "sold" elseif invoice == "buyer" then kind = "won" end
+    if kind then return { st = "auction", d = kind, n = Plain(invoiceItem) or item } end
+    local who, team = Partner(sender)
+    return { st = "mail", d = "received", p = who, tm = team and 1 or nil }
+end
+local takenAt = {}   -- [mail index .. part] = GetTime() (a click twice in a row)
+local function Once(key)
+    local now = GetTime()
+    if takenAt[key] and now - takenAt[key] < 2 then return false end
+    takenAt[key] = now
+    return true
+end
+local function MailMoney(index)
+    local _, _, money = MailHeader(index)
+    if not money or money <= 0 or not Once(index .. ":m") then return end
+    local f = MailFields(index)
+    -- the money event (PLAYER_MONEY) gets the mail's details; an auction's item name goes to r
+    Note("money", 1, money, { st = f.st, d = f.d, r = f.n, p = f.p, tm = f.tm })
+end
+local function MailItem(index, attach)
+    if not Once(index .. ":" .. attach) then return end
+    local link = Plain(Safe(GetInboxItemLink, index, attach))
+    if type(link) ~= "string" then return end
+    local _, _, _, count = Safe(GetInboxItem, index, attach)
+    count = tonumber(Plain(count)) or 1
+    local f = MailFields(index)
+    local id = tonumber(link:match("item:(%d+)"))
+    if id then expectItem[id] = GetTime() end
+    AddItem(link, count, { st = f.st, d = f.d, p = f.p, tm = f.tm })
+end
+if type(TakeInboxMoney) == "function" then hooksecurefunc("TakeInboxMoney", function(i) pcall(MailMoney, i) end) end
+if type(TakeInboxItem) == "function" then hooksecurefunc("TakeInboxItem", function(i, a) pcall(MailItem, i, a or 1) end) end
+if type(AutoLootMailItem) == "function" then
+    hooksecurefunc("AutoLootMailItem", function(i)
+        local _, _, _, hasItem = MailHeader(i)
+        local n = hasItem or 0
+        for a = 1, (ATTACHMENTS_MAX_RECEIVE or 12) do
+            if n <= 0 then break end
+            if Plain(Safe(GetInboxItemLink, i, a)) then pcall(MailItem, i, a) n = n - 1 end
+        end
+        pcall(MailMoney, i)
+    end)
+end
+
+-- mail sent: its items and money (recorded when the game says it was sent)
+local sending
+if type(SendMail) == "function" then
+    hooksecurefunc("SendMail", function(recipient)
+        local who, team = Partner(recipient)
+        local items = {}
+        for i = 1, (ATTACHMENTS_MAX_SEND or 12) do
+            local link = Plain(Safe(GetSendMailItemLink, i))
+            if type(link) == "string" then
+                local _, _, _, count = Safe(GetSendMailItem, i)
+                items[#items + 1] = { link = link, n = tonumber(Plain(count)) or 1 }
+            end
+        end
+        sending = { p = who, tm = team and 1 or nil, items = items, t = GetTime() }
+        -- the money and postage leave now
+        Note("money", -1, nil, { st = "mail", d = "sent", p = who, tm = team and 1 or nil })
+    end)
+end
+ns.On("MAIL_SEND_SUCCESS", function()
+    local m = sending
+    sending = nil
+    if not m or GetTime() - m.t > 30 then return end
+    for _, it in ipairs(m.items) do AddItem(it.link, -it.n, { st = "mail", d = "sent", p = m.p, tm = m.tm }) end
+end)
+ns.On("MAIL_FAILED", function() sending = nil end)
+
+-- trades: both sides, recorded when the trade is done
+local trade
+local function TradeSnapshot()
+    if not trade then return end
+    local mine, theirs = {}, {}
+    for i = 1, (MAX_TRADABLE_ITEMS or 6) do
+        local link = Plain(Safe(GetTradeTargetItemLink, i))
+        if type(link) == "string" then
+            local _, _, n = Safe(GetTradeTargetItemInfo, i)
+            theirs[#theirs + 1] = { link = link, n = tonumber(Plain(n)) or 1 }
+        end
+        link = Plain(Safe(GetTradePlayerItemLink, i))
+        if type(link) == "string" then
+            local _, _, n = Safe(GetTradePlayerItemInfo, i)
+            mine[#mine + 1] = { link = link, n = tonumber(Plain(n)) or 1 }
+        end
+    end
+    trade.mine, trade.theirs = mine, theirs
+end
+ns.On("TRADE_SHOW", function()
+    local _, _, key = ns.SplitUnit("npc")
+    local who, team = Partner(key or Safe(UnitName, "npc"))
+    trade = { p = who, tm = team and 1 or nil, mine = {}, theirs = {} }
+end)
+for _, ev in ipairs({ "TRADE_PLAYER_ITEM_CHANGED", "TRADE_TARGET_ITEM_CHANGED", "TRADE_MONEY_CHANGED", "TRADE_ACCEPT_UPDATE" }) do
+    ns.On(ev, TradeSnapshot)
+end
+ns.On("TRADE_CLOSED", function()
+    local t = trade
+    C_Timer.After(3, function() if trade == t then trade = nil end end)
+end)
+ns.On("UI_INFO_MESSAGE", function(_, msg)
+    if not trade or Plain(msg) ~= ERR_TRADE_COMPLETE then return end
+    local t = trade
+    trade = nil
+    local f = { st = "trade", p = t.p, tm = t.tm }
+    for _, it in ipairs(t.theirs) do
+        local id = tonumber(it.link:match("item:(%d+)"))
+        if id then expectItem[id] = GetTime() end
+        f.d = "received"
+        AddItem(it.link, it.n, f)
+    end
+    for _, it in ipairs(t.mine) do
+        f.d = "given"
+        AddItem(it.link, -it.n, f)
+    end
+    Note("money", nil, nil, { st = "trade", d = "trade", p = t.p, tm = t.tm })
 end)
 
 ---------------------------------------------------------------------------
