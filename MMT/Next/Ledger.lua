@@ -31,6 +31,8 @@
 --   p   the partner: a mail's sender or recipient, the trade partner (a team member's
 --       full name, else the name as the game gives it)
 --   tm  1 = with a team member (moved between your own characters, not income)
+--   m   items: the money paid / received for them (a vendor sale or purchase)
+--   lk  money: 1 = also told by its item event (m) - shown as one row with the item
 --   The account is the ledger's (acc); events of other accounts will carry it (later).
 -- Kinds and source types:
 --   xp     kill | quest | explore | other (the rest of what the game added)
@@ -135,8 +137,8 @@ local lastQuest   -- { e = the quest event, t }: rewards, money and reputation t
 local listeners = {}
 
 -- packing: one line per event
-local FIELDS = { "t", "c", "z", "lv", "k", "st", "s", "n", "a", "r", "q", "v", "rb", "gb", "i", "qi", "d", "p", "tm" }
-local NUMERIC = { t = true, lv = true, a = true, q = true, v = true, rb = true, gb = true, i = true, qi = true, tm = true }
+local FIELDS = { "t", "c", "z", "lv", "k", "st", "s", "n", "a", "r", "q", "v", "rb", "gb", "i", "qi", "d", "p", "tm", "m", "lk" }
+local NUMERIC = { t = true, lv = true, a = true, q = true, v = true, rb = true, gb = true, i = true, qi = true, tm = true, m = true, lk = true }
 local charIndex
 local function CharNo(key)
     local d = DB()
@@ -345,7 +347,8 @@ ns.On("PLAYER_INTERACTION_MANAGER_FRAME_HIDE", function(kind)
 end)
 if RepairAllItems then hooksecurefunc("RepairAllItems", function() Hint("repair") end) end
 
-local shop = {}   -- the vendor open now: { name }
+local shop = {}   -- the vendor open now: { name, bags }
+local VendorMoney, VendorItem   -- (below)
 local bidAt      -- an auction bid / buyout was placed (GetTime())
 
 local function MoneySource(delta)
@@ -492,7 +495,8 @@ ns.On("PLAYER_MONEY", function()
         if st == "vendor" then n, d = shop.name, delta > 0 and "sold" or "bought"
         elseif st == "repair" then n = shop.name
         elseif st == "auction" and delta < 0 then d = (bidAt and GetTime() - bidAt < 5) and "bid" or "deposit" end
-        Ledger.Add({ k = "money", st = st, a = delta, n = n, s = src, d = d })
+        local e = Ledger.Add({ k = "money", st = st, a = delta, n = n, s = src, d = d })
+        if e and st == "vendor" and VendorMoney then VendorMoney(e) end
     end
     lastMoney = m
 end)
@@ -873,6 +877,7 @@ ns.On("CHAT_MSG_LOOT", function(text)
             if st == "vendor" then d, r = "bought", shop.name end
             local e = Ledger.Add({ k = "loot", st = st, s = id, n = name, a = count, q = quality, v = tonumber(Plain(value)), qi = qi, d = d,
                 r = r or (from and from.n) or (st == "quest" and lastQuest.e and lastQuest.e.n) or nil })
+            if e and d == "bought" and VendorItem then VendorItem(e) end
             -- price / quality not known yet (item not in the cache): filled in a moment later
             if e and id and (e.v == nil or e.q == nil) then
                 local tries = 0
@@ -941,17 +946,78 @@ local function BagsLeft(before, fields)
     end
 end
 
--- vendor: its name (money and purchases), what was sold (the bags when it closed)
+-- vendor: each sale / purchase as it happens. A sale: the money (PLAYER_MONEY) and
+-- what left the bags (BAG_UPDATE_DELAYED) are paired, in order, within a few
+-- seconds; the item event gets the money (m), the money event is marked (lk) - one
+-- row. A purchase: the money and the item ("You receive item") likewise.
+local sale = { money = {}, items = {} }   -- not paired yet: money events / { link, n, t }
+local buy = { money = {}, items = {} }    -- money events / item events
+local PAIR_WAIT = 3
+local function Link(money, item)
+    item.m = money.a
+    money.lk = 1
+    Save(item)
+    Save(money)
+    for _, fn in ipairs(listeners) do pcall(fn, item) pcall(fn, money) end
+end
+local function SoldItem(it, money)
+    local e = AddItem(it.link, -it.n, { st = "vendor", d = "sold", r = shop.name or it.vendor })
+    if e and money then Link(money, e) end
+end
+local function PairUp()
+    while #sale.money > 0 and #sale.items > 0 do
+        SoldItem(table.remove(sale.items, 1), table.remove(sale.money, 1).e)
+    end
+    while #buy.money > 0 and #buy.items > 0 do
+        Link(table.remove(buy.money, 1).e, table.remove(buy.items, 1).e)
+    end
+end
+-- what is left unpaired after a while: items sold on their own, money stays as it is
+local function Flush(all)
+    local now = GetTime()
+    for _, q in ipairs({ sale.money, buy.money, buy.items }) do
+        for i = #q, 1, -1 do if all or now - q[i].t > PAIR_WAIT then table.remove(q, i) end end
+    end
+    for i = #sale.items, 1, -1 do
+        if all or now - sale.items[i].t > PAIR_WAIT then SoldItem(table.remove(sale.items, i)) end
+    end
+end
+local function FlushSoon() C_Timer.After(PAIR_WAIT + 0.5, function() Flush(false) end) end
+-- bags compared with the last look: what left them goes to the sales
+local function BagCheck()
+    if not shop.bags then return end
+    local now, t = Bags(), GetTime()
+    for id, b in pairs(shop.bags) do
+        local gone = b.n - (now[id] and now[id].n or 0)
+        if gone > 0 then sale.items[#sale.items + 1] = { link = b.link or ("item:" .. id), n = gone, t = t, vendor = shop.name } end
+    end
+    shop.bags = now
+    PairUp()
+    FlushSoon()
+end
+function VendorMoney(e)
+    local q = (e.a or 0) > 0 and sale.money or buy.money
+    q[#q + 1] = { e = e, t = GetTime() }
+    PairUp()
+    FlushSoon()
+end
+function VendorItem(e)
+    buy.items[#buy.items + 1] = { e = e, t = GetTime() }
+    PairUp()
+    FlushSoon()
+end
 ns.On("MERCHANT_SHOW", function()
     shop.name = Plain(Safe(UnitName, "npc"))
     shop.bags = Bags()
 end)
+ns.On("BAG_UPDATE_DELAYED", function() if shop.bags then BagCheck() end end)
 ns.On("MERCHANT_CLOSED", function()
-    local bags, name = shop.bags, shop.name
-    shop.bags = nil
-    C_Timer.After(0.5, function()
-        BagsLeft(bags, { st = "vendor", d = "sold", r = name })
-        if not shop.bags then shop.name = nil end
+    if not shop.bags then return end   -- (the game may tell it twice)
+    -- a last look (the bags may update late), then what is left
+    C_Timer.After(1, function()
+        BagCheck()
+        Flush(true)
+        shop.bags, shop.name = nil, nil
     end)
 end)
 

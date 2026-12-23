@@ -138,6 +138,8 @@ local function InTab(e)
 end
 local function Matches(e)
     if not InTab(e) then return false end
+    -- money told by its item's row (a vendor sale / purchase): shown there, unless money only is asked for
+    if e.k == "money" and e.lk and state.kind ~= "MONEY" and state.kind ~= "money" then return false end
     if state.char ~= "ALL" and e.c ~= state.char then return false end
     if state.src ~= "ALL" and tostring(e.st) ~= state.src then return false end
     if state.tab == "ITEMS" then
@@ -242,8 +244,13 @@ local function Cells(e)
         else
             t[3] = DealText(e) or (e.r and not (e.r):find("|H") and e.r) or (looted and unknown or "")
             t[4] = ItemCount(e) .. ItemName(e)
-            local w = (e.v or 0) * (e.a or 1)
-            t[5] = w ~= 0 and Grey(Money(w)) or "-"
+            if e.m then
+                -- the money paid / received for it
+                t[5] = e.m < 0 and ("|cffff7070%s|r"):format(Money(e.m)) or Money(e.m)
+            else
+                local w = (e.v or 0) * (e.a or 1)
+                t[5] = w ~= 0 and Grey(Money(w)) or "-"
+            end
         end
         t[6] = char
     elseif state.tab == "XP" then
@@ -287,9 +294,14 @@ local function Totals(rows)
                 if (e.a or 0) > 0 then mIn = mIn + e.a else mOut = mOut - (e.a or 0) end
             elseif (e.a or 1) < 0 then
                 itemsOut = itemsOut - e.a
+                if e.m then if e.m > 0 then mIn = mIn + e.m else mOut = mOut - e.m end end
             else
                 items = items + (e.a or 1)
-                worth = worth + (e.v or 0) * (e.a or 1)
+                if e.m then
+                    if e.m > 0 then mIn = mIn + e.m else mOut = mOut - e.m end
+                else
+                    worth = worth + (e.v or 0) * (e.a or 1)
+                end
             end
         end
         return n .. L("Money in") .. Money(mIn) .. L("Money out") .. Money(mOut) .. L("Items") .. Group(items)
@@ -377,6 +389,9 @@ local function Tooltip(row)
     GameTooltip:AddLine(date("%Y-%m-%d %H:%M:%S", e.t), 1, 1, 1)
     local zone = ns.Ledger.ZoneName(e.z)
     GameTooltip:AddLine(("%s, level %s%s"):format(ns.ShownName(e.c or "?"), tostring(e.lv or "?"), zone and (" - " .. zone) or ""), 0.8, 0.8, 0.8)
+    if e.m then
+        GameTooltip:AddLine((e.m < 0 and "Paid: " or "Sold for: ") .. Money(math.abs(e.m)), 1, 1, 1)
+    end
     if e.p then
         GameTooltip:AddLine((e.d == "sent" or e.d == "given") and "To: " .. PartnerText(e) or (e.d == "trade" and "With: " or "From: ") .. PartnerText(e), 1, 1, 1)
         if e.tm then GameTooltip:AddLine("Between your own characters: not income.", 0.6, 0.6, 0.6, true) end
