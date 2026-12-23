@@ -522,7 +522,11 @@ local function Tooltip(row)
     if e.m then
         GameTooltip:AddLine((e.d == "posted" and "Deposit: " or e.m < 0 and "Paid: " or "Sold for: ") .. Money(math.abs(e.m)), 1, 1, 1)
     end
-    if e.p then
+    if e.p and e.k == "roll" then
+        GameTooltip:AddLine((e.d == "won" and "Won" or "Won by: " .. PartnerText(e)), 1, 1, 1)
+    elseif e.p and e.k == "ml" then
+        GameTooltip:AddLine("To: " .. PartnerText(e), 1, 1, 1)
+    elseif e.p and e.k ~= "death" then
         GameTooltip:AddLine((e.d == "sent" or e.d == "given") and "To: " .. PartnerText(e) or (e.d == "trade" and "With: " or "From: ") .. PartnerText(e), 1, 1, 1)
         if e.tm then GameTooltip:AddLine("Between your own characters: not income.", 0.6, 0.6, 0.6, true) end
     end
