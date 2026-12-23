@@ -866,7 +866,12 @@ end)
 -- Items: "You receive loot: [Linen Cloth]x2." / "You receive item: ..." / "You create: ..."
 ---------------------------------------------------------------------------
 local MadeBy
-local expectItem = {}   -- [item ID] = GetTime(): recorded from a mail / trade, its chat line is skipped
+local expectItem = {}   -- [item ID] = { t, n }: n recorded from a mail / trade, their chat lines are skipped
+local function Expect(id)
+    local x = expectItem[id]
+    if x and GetTime() - x.t < 5 then x.n, x.t = x.n + 1, GetTime()
+    else expectItem[id] = { t = GetTime(), n = 1 } end
+end
 
 -- what made a created item: the profession of the crafting window (open, or closed a
 -- moment ago), else the spell cast a moment ago (conjuring and the like)
@@ -959,8 +964,9 @@ ns.On("CHAT_MSG_LOOT", function(text)
             local now = GetTime()
             -- taken from a mail / received in a trade: recorded there already
             local x = id and expectItem[id]
-            if x and now - x < 5 and st == "pushed" then
-                expectItem[id] = nil
+            if x and now - x.t < 5 and st == "pushed" then
+                x.n = x.n - 1
+                if x.n <= 0 then expectItem[id] = nil end
                 return
             end
             -- an item at the mailbox the hook couldn't read (the game emptied the mail
@@ -1349,7 +1355,7 @@ local function MailItem(index, attach)
     local f = MailFields(index)
     local id = tonumber(link:match("item:(%d+)"))
     if id then
-        expectItem[id] = GetTime()
+        Expect(id)
         MailItemFields(id)   -- (recorded here: not again from the inbox list)
     end
     AddItem(link, count, { st = f.st, d = f.d, p = f.p, tm = f.tm })
@@ -1429,7 +1435,7 @@ ns.On("UI_INFO_MESSAGE", function(_, msg)
     local f = { st = "trade", p = t.p, tm = t.tm }
     for _, it in ipairs(t.theirs) do
         local id = tonumber(it.link:match("item:(%d+)"))
-        if id then expectItem[id] = GetTime() end
+        if id then Expect(id) end
         f.d = "received"
         AddItem(it.link, it.n, f)
     end

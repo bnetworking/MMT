@@ -450,6 +450,22 @@ local function NextPart()
         end
     end
 end
+-- the inbox's money and attachments in all (a mail fully taken: both went down by its part)
+local function Attachments(i)
+    local n = 0
+    for a = 1, (ATTACHMENTS_MAX_RECEIVE or 16) do
+        if Plain(Safe(GetInboxItemLink, i, a)) or Plain(Safe(GetInboxItem, i, a)) then n = n + 1 end
+    end
+    return n
+end
+local function InboxTotals()
+    local money, items = 0, 0
+    for i = 1, tonumber(Plain(Safe(GetInboxNumItems))) or 0 do
+        local _, _, m = Header(i)
+        money, items = money + (m or 0), items + Attachments(i)
+    end
+    return money, items
+end
 local function CollectText()
     if not collectBtn then return end
     collectBtn.label:SetText(collect.running and "Stop collecting" or "MMT: Collect")
@@ -465,6 +481,11 @@ local CollectNext
 -- -> the bags and the inbox; both told, the next part a moment later
 local function Confirmed(what)
     if not collect.running or not collect.wait or not collect.need then return end
+    -- a whole mail: the inbox counts only once its money and items are gone from it
+    if what == "inbox" and collect.target then
+        local money, items = InboxTotals()
+        if money > collect.target.money or items > collect.target.items then return end
+    end
     collect.need[what] = nil
     if next(collect.need) then return end
     collect.wait:Cancel()
@@ -482,7 +503,7 @@ function CollectStep()
     if not mailOpen then StopCollect() return end
     local i, part, fp = NextPart()
     if not i then
-        StopCollect(collect.taken > 0 and ("Collect - done (%d parts taken)."):format(collect.taken) or nil)
+        StopCollect(collect.taken > 0 and ("Collect - done (%d taken)."):format(collect.taken) or nil)
         return
     end
     -- the same part again after a try without effect: twice, then it stays
@@ -497,7 +518,18 @@ function CollectStep()
     end
     collect.last = fp .. "|" .. tostring(part)
     collect.taken = (collect.taken or 0) + 1
-    if part == "money" then
+    collect.target = nil
+    -- the whole mail at once (its money and all items): the tracking puts each item
+    -- to the mail that held it; waiting for the mail's money before the next keeps
+    -- two mails' money apart. Not enough bag room: one item at a time.
+    local _, _, money = Header(i)
+    local count = Attachments(i)
+    if AutoLootMailItem and count <= FreeSlots() then
+        local totalMoney, totalItems = InboxTotals()
+        collect.target = { money = totalMoney - money, items = totalItems - count }
+        collect.need = { inbox = true, money = money > 0 or nil }
+        AutoLootMailItem(i)
+    elseif part == "money" then
         collect.need = { money = true, inbox = true }
         TakeInboxMoney(i)
     else
