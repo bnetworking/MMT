@@ -408,13 +408,54 @@ local function ReadXP()
     return tonumber(Plain(Safe(UnitXP, "player"))), tonumber(Plain(Safe(UnitXPMax, "player"))), Level()
 end
 local Reconcile
+-- the rested bonus of kills when the chat line doesn't tell it: the rested pool
+-- (GetXPExhaustion) before and after a moment of experience; its drop is the bonus.
+-- (Depending on the game's rules the pool shrinks by the bonus or by all of the
+-- experience gained: learned from a kill that didn't empty the pool.)
+local pool              -- the rested pool before this moment of experience
+local pending = {}      -- kill experience of this moment without a known bonus
+local function ReadPool() return tonumber(Plain(Safe(GetXPExhaustion))) or 0 end
+local function RestedBonus()
+    local now = ReadPool()
+    local before = pool
+    pool = now
+    if not before or #pending == 0 then return end
+    local drop = before - now
+    local total = 0
+    for _, e in ipairs(pending) do total = total + (e.a or 0) end
+    if drop <= 0 or total <= 0 then return end
+    local d = DB()
+    -- one kill, pool left: how the pool shrinks (1 = by the bonus, 0.5 = by everything gained)
+    if #pending == 1 and now > 0 then
+        local r = drop / total
+        if r > 0.9 and r < 1.1 then d.restFactor = 0.5
+        elseif r > 0.45 and r < 0.55 then d.restFactor = 1 end
+    end
+    local bonus = d.restFactor and drop * d.restFactor or drop
+    bonus = math.min(bonus, total / 2)   -- the bonus is never more than the kill's own experience
+    for _, e in ipairs(pending) do
+        e.rb = math.floor(bonus * (e.a or 0) / total + 0.5)
+        if e.rb > 0 then
+            Save(e)
+            for _, fn in ipairs(listeners) do pcall(fn, e) end
+        else e.rb = nil end
+    end
+end
+-- the pool changed without experience (resting): taken a moment later, so a change
+-- that comes just before a kill's experience still counts as that kill's
+ns.On("UPDATE_EXHAUSTION", function()
+    C_Timer.After(3, function() if not reconcile then pool = ReadPool() end end)
+end)
 local function Later()
+    if not reconcile and not pool then pool = ReadPool() end
     if reconcile then reconcile:Cancel() end
     reconcile = C_Timer.NewTimer(2, Reconcile)
 end
 local function Explain(amount) explained = explained + (amount or 0) Later() end
 function Reconcile()
     reconcile = nil
+    RestedBonus()
+    wipe(pending)
     local rest = observed - explained
     if rest > 0 then Ledger.Add({ k = "xp", st = "other", a = rest }) end
     observed, explained = 0, 0
@@ -459,7 +500,8 @@ ns.On("CHAT_MSG_COMBAT_XP_GAIN", function(text)
     local gb = tonumber(text:match("%+(%d+) [Gg]roup")) or tonumber(text:match("%+(%d+)[^,%)]*[Gg]roup"))
     local s = lastKill and name and lastKill.n == name and GetTime() - lastKill.t < 3 and lastKill.s or nil
     Explain(xp)
-    Ledger.Add({ k = "xp", st = name and "kill" or "other", n = name, s = s, a = xp, rb = rb, gb = gb })
+    local e = Ledger.Add({ k = "xp", st = name and "kill" or "other", n = name, s = s, a = xp, rb = rb, gb = gb })
+    if e and not rb then pending[#pending + 1] = e end
 end)
 
 -- exploring: "Discovered Goldshire: 120 experience gained"
@@ -799,6 +841,7 @@ ns.On("PLAYER_LOGIN", function()
         local id = S and S.AccountId and S.AccountId()
         if id then DB().acc = id end
         lastXP, lastMax, lastLevel = ReadXP()
+        pool = ReadPool()
     end)
 end)
 ns.On("PLAYER_LOGOUT", function() CloseRun() end)
