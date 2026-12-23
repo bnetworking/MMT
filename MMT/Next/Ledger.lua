@@ -1537,9 +1537,18 @@ ns.On("TRADE_SHOW", function()
     local who, team = Partner(key or Safe(UnitName, "npc"))
     trade = { p = who, tm = team and 1 or nil, mine = {}, theirs = {} }
 end)
-for _, ev in ipairs({ "TRADE_PLAYER_ITEM_CHANGED", "TRADE_TARGET_ITEM_CHANGED", "TRADE_MONEY_CHANGED", "TRADE_ACCEPT_UPDATE" }) do
+for _, ev in ipairs({ "TRADE_PLAYER_ITEM_CHANGED", "TRADE_TARGET_ITEM_CHANGED", "TRADE_MONEY_CHANGED" }) do
     ns.On(ev, TradeSnapshot)
 end
+-- an accept (by either side): what is in the window now is what will be traded (a
+-- change of items takes the accepts back) - kept, because the game empties the window
+-- when the trade completes, which may come before "Trade complete"
+ns.On("TRADE_ACCEPT_UPDATE", function(playerAccepted, targetAccepted)
+    TradeSnapshot()
+    if trade and (Plain(playerAccepted) == 1 or Plain(targetAccepted) == 1) and (#trade.mine > 0 or #trade.theirs > 0) then
+        trade.final = { mine = trade.mine, theirs = trade.theirs }
+    end
+end)
 ns.On("TRADE_CLOSED", function()
     local t = trade
     C_Timer.After(3, function() if trade == t then trade = nil end end)
@@ -1548,6 +1557,11 @@ ns.On("UI_INFO_MESSAGE", function(_, msg)
     if not trade or Plain(msg) ~= ERR_TRADE_COMPLETE then return end
     local t = trade
     trade = nil
+    -- (the window may be empty already: what was there at the last accept)
+    if t.final then
+        if #t.mine == 0 then t.mine = t.final.mine end
+        if #t.theirs == 0 then t.theirs = t.final.theirs end
+    end
     local f = { st = "trade", p = t.p, tm = t.tm }
     for _, it in ipairs(t.theirs) do
         local id = tonumber(it.link:match("item:(%d+)"))
