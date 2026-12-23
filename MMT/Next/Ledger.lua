@@ -354,7 +354,7 @@ if RepairAllItems then hooksecurefunc("RepairAllItems", function() Hint("repair"
 
 local shop = {}   -- the vendor open now: { name, bags }
 local MailMoneyFields   -- (below: the mail a mailbox money change came from)
-local VendorMoney, VendorItem   -- (below)
+local VendorMoney, VendorItem, AuctionDeposit   -- (below)
 local bidAt      -- an auction bid / buyout was placed (GetTime())
 
 local function MoneySource(delta)
@@ -543,6 +543,7 @@ ns.On("PLAYER_MONEY", function()
         end
         local e = Ledger.Add(fields)
         if e and st == "vendor" and VendorMoney then VendorMoney(e) end
+        if e and st == "auction" and d == "deposit" and AuctionDeposit then AuctionDeposit(e) end
     end
     lastMoney = m
 end)
@@ -1126,13 +1127,53 @@ ns.On("MERCHANT_CLOSED", function()
     end)
 end)
 
--- auction house: what was posted (the bags when it closed), bids and buyouts
+-- auction house: each auction posted as it happens - its deposit (PLAYER_MONEY) and
+-- what left the bags (BAG_UPDATE_DELAYED) are paired in order, like a vendor sale:
+-- one row, the item event with the deposit (m), the money event marked (lk).
+-- Bids and buyouts below.
 local ahBags
+local post = { money = {}, items = {} }   -- not paired yet: deposit events / { link, n, t }
+local function PostedItem(it, money)
+    local e = AddItem(it.link, -it.n, { st = "auction", d = "posted" })
+    if e and money then Link(money, e) end
+end
+local function PostPair()
+    while #post.money > 0 and #post.items > 0 do
+        PostedItem(table.remove(post.items, 1), table.remove(post.money, 1).e)
+    end
+end
+local function PostFlush(all)
+    local now = GetTime()
+    for i = #post.money, 1, -1 do if all or now - post.money[i].t > PAIR_WAIT then table.remove(post.money, i) end end
+    for i = #post.items, 1, -1 do
+        if all or now - post.items[i].t > PAIR_WAIT then PostedItem(table.remove(post.items, i)) end
+    end
+end
+local function PostCheck()
+    if not ahBags then return end
+    local now, t = Bags(), GetTime()
+    for id, b in pairs(ahBags) do
+        local gone = b.n - (now[id] and now[id].n or 0)
+        if gone > 0 then post.items[#post.items + 1] = { link = b.link or ("item:" .. id), n = gone, t = t } end
+    end
+    ahBags = now
+    PostPair()
+    C_Timer.After(PAIR_WAIT + 0.5, function() PostFlush(false) end)
+end
+function AuctionDeposit(e)
+    post.money[#post.money + 1] = { e = e, t = GetTime() }
+    PostPair()
+    C_Timer.After(PAIR_WAIT + 0.5, function() PostFlush(false) end)
+end
 ns.On("AUCTION_HOUSE_SHOW", function() ahBags = Bags() end)
+ns.On("BAG_UPDATE_DELAYED", function() if ahBags then PostCheck() end end)
 ns.On("AUCTION_HOUSE_CLOSED", function()
-    local bags = ahBags
-    ahBags = nil
-    C_Timer.After(0.5, function() BagsLeft(bags, { st = "auction", d = "posted" }) end)
+    if not ahBags then return end   -- (the game may tell it twice)
+    C_Timer.After(1, function()
+        PostCheck()
+        PostFlush(true)
+        ahBags = nil
+    end)
 end)
 local function Bid() bidAt = GetTime() end
 if type(PlaceAuctionBid) == "function" then hooksecurefunc("PlaceAuctionBid", Bid) end

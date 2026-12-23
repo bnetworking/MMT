@@ -501,7 +501,7 @@ local function Tooltip(row)
     GameTooltip:AddLine(("%s, level %s%s"):format(ns.ShownName(e.c or "?"), tostring(e.lv or "?"), zone and (" - " .. zone) or ""), 0.8, 0.8, 0.8)
     if e.from then GameTooltip:AddLine("Team data from " .. ns.Ledger.AccountName(e.acct) .. " (this session only)", 0.6, 0.6, 0.6) end
     if e.m then
-        GameTooltip:AddLine((e.m < 0 and "Paid: " or "Sold for: ") .. Money(math.abs(e.m)), 1, 1, 1)
+        GameTooltip:AddLine((e.d == "posted" and "Deposit: " or e.m < 0 and "Paid: " or "Sold for: ") .. Money(math.abs(e.m)), 1, 1, 1)
     end
     if e.p then
         GameTooltip:AddLine((e.d == "sent" or e.d == "given") and "To: " .. PartnerText(e) or (e.d == "trade" and "With: " or "From: ") .. PartnerText(e), 1, 1, 1)
