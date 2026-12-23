@@ -34,7 +34,7 @@ local COLS = {
 }
 local MAX_COLS = 8
 
-local KIND = { xp = "XP", rep = "Rep", money = "Money", cur = "Currency", level = "Level", prof = "Profession",
+local KIND = { xp = "XP", rep = "Rep", money = "Money", cur = "Currency", level = "Level", prof = "Profession", wskill = "Weapon skill",
     kill = "Kill", death = "Death", quest = "Quest", loot = "Item" }
 local SOURCE = { kill = "Kill", quest = "Quest", explore = "Exploring", other = "Other", loot = "Looted",
     corpse = "Corpse", gathered = "Gathered", chest = "Chest/object", container = "Container", vendor = "Vendor",
@@ -45,7 +45,7 @@ local SOURCE = { kill = "Kill", quest = "Quest", explore = "Exploring", other = 
 local function SourceText(e)
     local st = e.st
     if e.k == "cur" then return st == "other" and "Other" or ("Game (" .. tostring(st) .. ")") end
-    if e.k == "prof" then return "Skill up" end
+    if e.k == "prof" or e.k == "wskill" then return "Skill up" end
     return SOURCE[st] or tostring(st or "")
 end
 
@@ -200,7 +200,7 @@ local function KindChoices()
         return { { value = "ALL", text = "All" }, { value = "xp", text = "Experience" }, { value = "rep", text = "Reputation" } }
     end
     local l = { { value = "ALL", text = "All" } }
-    for _, k in ipairs({ "kill", "xp", "money", "loot", "quest", "rep", "cur", "death", "level", "prof" }) do
+    for _, k in ipairs({ "kill", "xp", "money", "loot", "quest", "rep", "cur", "death", "level", "prof", "wskill" }) do
         l[#l + 1] = { value = k, text = KIND[k] }
     end
     l[#l + 1] = { value = "questitem", text = "Quest items" }
@@ -273,7 +273,7 @@ local function Cells(e)
         t[4] = e.k == "loot" and ItemName(e) or (e.k == "money" and DealText(e)) or (e.n or "")
         if e.k == "money" then t[5] = Money(e.a)
         elseif e.k == "loot" then t[5] = Group(e.a or 1) .. " x"
-        elseif e.k == "prof" then t[5] = Group(e.s or 0)
+        elseif e.k == "prof" or e.k == "wskill" then t[5] = Group(e.s or 0)
         elseif (e.k == "xp" or e.k == "rep") and (e.a or 0) > 0 then t[5] = "+" .. Group(e.a)
         else t[5] = Group(e.a or 0) end
         t[6] = Grey(ns.Ledger.ZoneName(e.z) or e.z or "")
@@ -326,7 +326,7 @@ local function Totals(rows)
     local count = {}
     for _, e in ipairs(rows) do count[e.k] = (count[e.k] or 0) + 1 end
     local parts = {}
-    for _, k in ipairs({ "kill", "xp", "money", "loot", "quest", "rep", "cur", "death", "level", "prof" }) do
+    for _, k in ipairs({ "kill", "xp", "money", "loot", "quest", "rep", "cur", "death", "level", "prof", "wskill" }) do
         if count[k] then parts[#parts + 1] = "|cffaaaaaa" .. KIND[k] .. "|r " .. count[k] end
     end
     return n .. "   " .. table.concat(parts, "   ")
@@ -406,7 +406,7 @@ local function Tooltip(row)
             if run.id == e.i then GameTooltip:AddLine("In the instance run: " .. tostring(run.n), A[1], A[2], A[3]) break end
         end
     end
-    if e.s and e.k ~= "loot" and e.k ~= "prof" and e.k ~= "level" then GameTooltip:AddLine("Source ID: " .. tostring(e.s), 0.6, 0.6, 0.6) end
+    if e.s and e.k ~= "loot" and e.k ~= "prof" and e.k ~= "wskill" and e.k ~= "level" then GameTooltip:AddLine("Source ID: " .. tostring(e.s), 0.6, 0.6, 0.6) end
     GameTooltip:Show()
 end
 

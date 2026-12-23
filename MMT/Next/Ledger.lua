@@ -39,6 +39,7 @@
 --   money  corpse | gathered | chest | container | loot (looted, source unknown) | quest | vendor | repair | flight | training | auction | mail | trade | guildbank | other
 --   rep    kill | quest | other                         cur    the game's source number, or "other"
 --   level  level                                         prof   the profession (n), s = rank reached
+--   wskill a weapon skill or Defense (n), s = rank reached
 --   kill   normal | elite | rare | boss | dungeon boss | critter (from Statistics)
 --   death  npc | other                                   quest  turnin | accept | abandon
 --   loot   (items; a negative amount: items that left - sold, posted, sent, given)
@@ -728,6 +729,29 @@ ns.On("PLAYER_LEVEL_UP", function(level)
     if level then Ledger.Add({ k = "level", st = "level", n = "Level " .. level, s = level, a = 1, lv = level }) end
 end)
 
+-- weapon skills and Defense (the same message as professions): the skill list's
+-- "Weapon Skills" section, else the known names
+local WEAPON = {}
+for _, n in ipairs({ "Swords", "Two-Handed Swords", "Axes", "Two-Handed Axes", "Maces", "Two-Handed Maces",
+    "Daggers", "Staves", "Polearms", "Fist Weapons", "Unarmed", "Bows", "Guns", "Crossbows", "Thrown", "Wands",
+    "Defense", "Dual Wield" }) do WEAPON[n] = true end
+local function IsWeaponSkill(name)
+    if WEAPON[name] then return true end
+    if type(GetNumSkillLines) ~= "function" or type(GetSkillLineInfo) ~= "function" then return false end
+    local header
+    for i = 1, tonumber(Plain(Safe(GetNumSkillLines))) or 0 do
+        local skill, isHeader = Safe(GetSkillLineInfo, i)
+        skill = Plain(skill)
+        if isHeader then header = skill
+        elseif skill == name then
+            local h = type(header) == "string" and header or ""
+            local weaponHeader = _G.SKILL_TYPE_WEAPON or "Weapon Skills"
+            return h == weaponHeader or h:lower():find("weapon", 1, true) ~= nil
+        end
+    end
+    return false
+end
+
 -- "Your skill in Mining has increased to 248."
 local skillPat
 ns.On("CHAT_MSG_SKILL", function(text)
@@ -747,7 +771,8 @@ ns.On("CHAT_MSG_SKILL", function(text)
         local key = Me() .. "|" .. prof
         local before = d.ranks[key]
         d.ranks[key] = rank
-        Ledger.Add({ k = "prof", st = prof, n = prof, s = rank, a = before and math.max(1, rank - before) or 1 })
+        Ledger.Add({ k = IsWeaponSkill(prof) and "wskill" or "prof", st = prof, n = prof, s = rank,
+            a = before and math.max(1, rank - before) or 1 })
     end
 end)
 
