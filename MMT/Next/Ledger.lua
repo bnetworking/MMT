@@ -2135,6 +2135,16 @@ local function PlainName(who)
     if type(who) ~= "string" then return who end
     return who:match("|Hplayer:([^:|]+)") or who:match("^%[(.-)%]$") or who
 end
+local doneRolls = {}   -- [roll ID or item link] = { e, t }: its own roll number may come after
+local function IsMe(who)
+    if type(who) ~= "string" then return false end
+    who = PlainName(who)
+    if who == YOU or who == "You" then return true end
+    local me = Plain(Safe(UnitName, "player"))
+    if who == me or who:match("^([^%-]+)") == me then return true end
+    local key = ns.Resolve and ns.Resolve(who)
+    return key ~= nil and key == Me()
+end
 local function RollDone(key, link, winner, how)
     local r = rolls[key]
     rolls[key] = nil
@@ -2142,9 +2152,10 @@ local function RollDone(key, link, winner, how)
     winner = PlainName(winner)
     local id = tonumber(link:match("item:(%d+)"))
     local who, team = Partner(winner)
-    Ledger.Add({ k = "roll", st = r.choice or "need", s = id, n = link:match("%[(.-)%]"), a = r.roll or 0,
+    local e = Ledger.Add({ k = "roll", st = r.choice or "need", s = id, n = link:match("%[(.-)%]"), a = r.roll or 0,
         p = who, tm = team and 1 or nil, d = how,
         q = id and C_Item and C_Item.GetItemQualityByID and tonumber(Plain(Safe(C_Item.GetItemQualityByID, id))) or nil })
+    if e and not r.roll then doneRolls[key] = { e = e, t = GetTime() } end
 end
 ns.On("CHAT_MSG_LOOT", function(text)
     text = Plain(text)
@@ -2157,13 +2168,22 @@ ns.On("CHAT_MSG_LOOT", function(text)
         local link = text:match(c[1])
         if link then rolls[Key(link)] = { choice = c[2], t = GetTime() } return end
     end
-    local me = Plain(Safe(UnitName, "player"))
     for _, p in ipairs(P.rolled) do
         local roll, link, who = text:match(p)
         if roll then
-            who = PlainName(who)
-            local r = rolls[Key(link)]
-            if r and (who == me or (type(who) == "string" and who:match("^([^%-]+)") == me)) then r.roll = tonumber(roll) end
+            if IsMe(who) then
+                local r = rolls[Key(link)]
+                local x = doneRolls[Key(link)]
+                if r then
+                    r.roll = tonumber(roll)
+                elseif x and GetTime() - x.t < 30 then
+                    -- the roll is over already ("You won" came first)
+                    doneRolls[Key(link)] = nil
+                    x.e.a = tonumber(roll) or 0
+                    Save(x.e)
+                    for _, fn in ipairs(listeners) do pcall(fn, x.e) end
+                end
+            end
             return
         end
     end
@@ -2187,7 +2207,8 @@ ns.On("CHAT_MSG_LOOT", function(text)
         if winner and l then RollDone(Key(l), l, winner, "lost") return end
     end
     link = P.allPassed and text:match(P.allPassed)
-    if link then RollDone(Key(link), link, nil, "all passed") end
+    if link then RollDone(Key(link), link, nil, "all passed") return end
+    if hist and ns.Debug then ns.Debug("ledger: roll line not read: %s", (text:gsub("|", "||"))) end
 end)
 -- the loot method: master loot items marked on their loot event (also a roll won)
 local function Method()
