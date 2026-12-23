@@ -69,7 +69,7 @@ local function ItemText(e)
     local name = e.n or ("item " .. tostring(e.s or "?"))
     local c = e.q and ITEM_QUALITY_COLORS and ITEM_QUALITY_COLORS[e.q]
     local hex = c and c.hex or "|cffffffff"
-    return ("%d x %s[%s]|r"):format(e.a or 1, hex, name)
+    return ("%d x %s[%s]|r"):format(e.a or 1, hex, name) .. (e.qi and Grey(" quest item") or "")
 end
 local equipCache = {}
 local function IsEquip(id)
@@ -121,10 +121,14 @@ local function Matches(e)
         if state.kind == "EQUIP" or state.kind == "OTHER" then
             return e.k == "loot" and IsEquip(e.s) == (state.kind == "EQUIP")
         end
+        if state.kind == "QUEST" then return e.k == "loot" and e.qi ~= nil end
+        if state.kind == "NOQUEST" then return e.qi == nil end
         if state.kind == "IN" then return e.k == "loot" or (e.a or 0) > 0 end
         if state.kind == "OUT" then return e.k == "money" and (e.a or 0) < 0 end
         return true
     end
+    if state.kind == "questitem" then return e.k == "loot" and e.qi ~= nil end
+    if state.kind == "noquestitem" then return e.qi == nil end
     if state.kind ~= "ALL" then return e.k == state.kind end
     return true
 end
@@ -159,7 +163,8 @@ end
 local function KindChoices()
     if state.tab == "ITEMS" then
         return { { value = "ALL", text = "All" }, { value = "IN", text = "Gains" }, { value = "OUT", text = "Money spent" },
-                 { value = "MONEY", text = "Money" }, { value = "EQUIP", text = "Equipment" }, { value = "OTHER", text = "Other Items" } }
+                 { value = "MONEY", text = "Money" }, { value = "EQUIP", text = "Equipment" }, { value = "OTHER", text = "Other Items" },
+                 { value = "QUEST", text = "Quest items" }, { value = "NOQUEST", text = "Without quest items" } }
     end
     if state.tab == "XP" then
         return { { value = "ALL", text = "All" }, { value = "xp", text = "Experience" }, { value = "rep", text = "Reputation" } }
@@ -168,6 +173,8 @@ local function KindChoices()
     for _, k in ipairs({ "kill", "xp", "money", "loot", "quest", "rep", "cur", "death", "level", "prof" }) do
         l[#l + 1] = { value = k, text = KIND[k] }
     end
+    l[#l + 1] = { value = "questitem", text = "Quest items" }
+    l[#l + 1] = { value = "noquestitem", text = "Without quest items" }
     return l
 end
 local RARITY = { { 0, "Poor" }, { 1, "Common" }, { 2, "Uncommon" }, { 3, "Rare" }, { 4, "Epic" }, { 5, "Legendary" } }
@@ -339,6 +346,10 @@ local function Tooltip(row)
     GameTooltip:AddLine(date("%Y-%m-%d %H:%M:%S", e.t), 1, 1, 1)
     local zone = ns.Ledger.ZoneName(e.z)
     GameTooltip:AddLine(("%s, level %s%s"):format(ns.ShownName(e.c or "?"), tostring(e.lv or "?"), zone and (" - " .. zone) or ""), 0.8, 0.8, 0.8)
+    if e.qi then
+        local title = e.qi > 0 and C_QuestLog and C_QuestLog.GetTitleForQuestID and ns.Safe(C_QuestLog.GetTitleForQuestID, e.qi)
+        GameTooltip:AddLine("Quest item" .. (title and (": " .. title) or (e.qi > 0 and (" (quest " .. e.qi .. ")") or "")), 1, 0.82, 0)
+    end
     if e.r and e.k == "quest" then GameTooltip:AddLine("Rewards: " .. e.r:gsub("|", " "):gsub("  +", " "), 0.8, 0.8, 0.8, true) end
     if e.i then
         for _, run in ipairs(ns.Ledger.Runs()) do

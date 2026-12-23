@@ -25,6 +25,7 @@
 --       from (the looted NPC, the quest, the killed NPC)
 --   q   item quality             v   worth: vendor price per item (copper)
 --   rb  rested bonus (xp)        gb  group bonus (xp)       i   instance run id
+--   qi  a quest item: its quest's ID, 0 when the game doesn't tell which quest
 --   The account is the ledger's (acc); events of other accounts will carry it (later).
 -- Kinds and source types:
 --   xp     kill | quest | explore | other (the rest of what the game added)
@@ -128,8 +129,8 @@ local lastQuest   -- { e = the quest event, t }: rewards, money and reputation t
 local listeners = {}
 
 -- packing: one line per event
-local FIELDS = { "t", "c", "z", "lv", "k", "st", "s", "n", "a", "r", "q", "v", "rb", "gb", "i" }
-local NUMERIC = { t = true, lv = true, a = true, q = true, v = true, rb = true, gb = true, i = true }
+local FIELDS = { "t", "c", "z", "lv", "k", "st", "s", "n", "a", "r", "q", "v", "rb", "gb", "i", "qi" }
+local NUMERIC = { t = true, lv = true, a = true, q = true, v = true, rb = true, gb = true, i = true, qi = true }
 local charIndex
 local function CharNo(key)
     local d = DB()
@@ -390,13 +391,17 @@ local function ScanLoot(fresh)
     local now = GetTime()
     for slot = 1, tonumber(Plain(Safe(GetNumLootItems))) or 0 do
         local from = SlotFrom(slot)
-        if from then
-            if not lootFrom or (not lootFrom.n and from.n) then lootFrom = from end
-            local link = Plain(Safe(GetLootSlotLink, slot))
-            local id = type(link) == "string" and tonumber(link:match("item:(%d+)"))
-            if id and (fresh or not lootItems[id] or (not lootItems[id].n and from.n)) then
-                lootItems[id] = { kind = from.kind, n = from.n, s = from.s, t = now }
-            end
+        if from and (not lootFrom or (not lootFrom.n and from.n)) then lootFrom = from end
+        from = from or {}
+        local link = Plain(Safe(GetLootSlotLink, slot))
+        local id = type(link) == "string" and tonumber(link:match("item:(%d+)"))
+        -- a quest item (GetLootSlotInfo: ..., isQuestItem, questID)
+        local isQuest, questID = Nth(7, GetLootSlotInfo, slot), tonumber(Nth(8, GetLootSlotInfo, slot))
+        local qi = (questID and questID > 0 and questID) or (isQuest and 0) or nil
+        local old = id and lootItems[id]
+        if id and (fresh or not old or (not old.n and from.n) or (qi and not old.qi)) then
+            lootItems[id] = { kind = from.kind or (old and old.kind), n = from.n or (old and old.n),
+                s = from.s or (old and old.s), qi = qi or (old and old.qi), t = now }
         end
     end
 end
@@ -756,9 +761,16 @@ ns.On("CHAT_MSG_LOOT", function(text)
                 elseif Recent("auction") then st = "auction"
                 else st = "other" end
             end
-            local from = st == "loot" and (ItemFrom(id) or lootFrom)
+            local slotInfo = ItemFrom(id)
+            local from = st == "loot" and (slotInfo and slotInfo.kind and slotInfo or lootFrom)
+            -- a quest item: told by the loot window, else the item's class "Quest"
+            local qi = slotInfo and slotInfo.qi
+            if qi == nil and id and C_Item and C_Item.GetItemInfoInstant then
+                local classID = select(6, ns.Safe(C_Item.GetItemInfoInstant, id))
+                if classID == (Enum and Enum.ItemClass and Enum.ItemClass.Questitem or 12) then qi = 0 end
+            end
             if from and from.kind then st = from.kind end
-            local e = Ledger.Add({ k = "loot", st = st, s = id, n = name, a = count, q = quality, v = tonumber(Plain(value)),
+            local e = Ledger.Add({ k = "loot", st = st, s = id, n = name, a = count, q = quality, v = tonumber(Plain(value)), qi = qi,
                 r = (from and from.n) or (st == "quest" and lastQuest.e and lastQuest.e.n) or nil })
             -- price / quality not known yet (item not in the cache): filled in a moment later
             if e and id and (e.v == nil or e.q == nil) then
