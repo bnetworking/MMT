@@ -648,22 +648,33 @@ function TeamItemSource(id)
 end
 function TeamItemLater(id, e) if id then waitingItems[id] = { e = e, t = GetTime() } end end
 -- the looter: what this window holds, for the others (in a group only)
-local function TellLoot()
+-- read the window right away (fast loot empties it within the frame); send a frame later
+local function ReadLoot()
     if not Plain(Safe(IsInGroup)) then return end
-    local coins
+    local coins, items, seen = nil, {}, {}
     local moneyType = Enum and Enum.LootSlotType and Enum.LootSlotType.Money or 2
     for slot = 1, tonumber(Plain(Safe(GetNumLootItems))) or 0 do
+        local from = SlotFrom(slot)
+        local name = (from and from.n) or (lootFrom and lootFrom.n)
         if Plain(Safe(GetLootSlotType, slot)) == moneyType then
-            local from = SlotFrom(slot)
-            coins = from and from.n or (lootFrom and lootFrom.n)
+            coins = coins or name
+        else
+            local link = Plain(Safe(GetLootSlotLink, slot))
+            local id = type(link) == "string" and tonumber(link:match("item:(%d+)"))
+            name = name or (id and lootItems[id] and lootItems[id].n)
+            if id and name and not seen[id] and #items < 10 then
+                seen[id] = true
+                items[#items + 1] = { id, name }
+            end
         end
     end
-    local items = {}
-    for id, x in pairs(lootItems) do if x.n and #items < 10 then items[#items + 1] = { id, x.n } end end
     if not coins and #items == 0 then return end
-    ns.SendToTeam("LLS:" .. ns.Pack(ns.Serialize({ c = coins, i = items })), true, "NORMAL")
+    return "LLS:" .. ns.Pack(ns.Serialize({ c = coins, i = items }))
 end
-ns.On("LOOT_READY", function() C_Timer.After(0, function() pcall(TellLoot) end) end)
+ns.On("LOOT_READY", function()
+    local ok, msg = pcall(ReadLoot)
+    if ok and msg then C_Timer.After(0, function() pcall(ns.SendToTeam, msg, true, "NORMAL") end) end
+end)
 ns.Listen("TEAM_MESSAGE", function(key, _, text)
     if type(text) ~= "string" or key == Me() then return end
     local body = text:match("^LLS:(.*)$")
