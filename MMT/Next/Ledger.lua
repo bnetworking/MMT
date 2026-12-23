@@ -104,6 +104,7 @@ local function Me() return ns.PlayerFull() end
 local function Level() return Plain(Safe(UnitLevel, "player")) end
 local function Today(t) return date("%Y-%m-%d", t or time()) end
 local GroupKind, Explained   -- (below: the group, items that left the bags for a known reason)
+local LootLater   -- (below: an item looted before its "You won" line)
 local LootMark, FlightDest   -- (below: master loot / roll won, the flight being taken)
 local ItemFrom   -- (below: an item's source from the loot window)
 local lastKill
@@ -1298,6 +1299,7 @@ ns.On("CHAT_MSG_LOOT", function(text)
             local e = Ledger.Add({ k = "loot", st = st, s = id, n = name, a = count, q = quality, v = tonumber(Plain(value)), qi = qi, d = d,
                 r = r or (teamSrc and teamSrc.n) or (from and from.n) or (st == "quest" and lastQuest.e and lastQuest.e.n) or nil })
             if e and st == "loot" and TeamItemLater then TeamItemLater(id, e) end
+            if e and id and (st == "corpse" or st == "loot") and d == nil and LootLater then LootLater(id, e) end
             if e and d == "bought" and VendorItem then VendorItem(e) end
             -- price / quality not known yet (item not in the cache): filled in a moment later
             if e and id and (e.v == nil or e.q == nil) then
@@ -2090,8 +2092,12 @@ do
 ---------------------------------------------------------------------------
 -- Loot rolls (group loot) and master loot
 ---------------------------------------------------------------------------
+-- (the roll lines start with a loot history link, "|HlootHistory:<roll ID>|h[Loot]|h: ":
+-- left out of the pattern, taken off the line - its roll ID kept)
+local HISTORY = "^|HlootHistory:(%d+)|h.-|h:%s*"
 local function Pat(fmt)
     if type(fmt) ~= "string" then return nil end
+    fmt = fmt:gsub("^|HlootHistory:%%d|h.-|h:%s*", "")
     local p = fmt:gsub("[%^%$%(%)%.%[%]%*%+%-%?]", "%%%0")
     local count = select(2, p:gsub("%%%d?%$?[sd]", ""))
     local n = 0
@@ -2121,12 +2127,19 @@ local function RollPatterns()
     ROLL.won, ROLL.youWon, ROLL.allPassed = Pat(LOOT_ROLL_WON), Pat(LOOT_ROLL_YOU_WON), Pat(LOOT_ROLL_ALL_PASSED)
     return ROLL
 end
-local rolls = {}      -- [item link] = { choice, roll, t }
+local rolls = {}      -- [roll ID or item link] = { choice, roll, t }
 local wonItems = {}   -- [item ID] = GetTime(): won a moment ago (its loot is marked)
-local function RollDone(link, winner, how)
-    local r = rolls[link]
-    rolls[link] = nil
+local lootedItems = {}   -- [item ID] = { e, t }: looted unmarked (its "You won" line may come after)
+function LootLater(id, e) lootedItems[id] = { e = e, t = GetTime() } end
+local function PlainName(who)
+    if type(who) ~= "string" then return who end
+    return who:match("|Hplayer:([^:|]+)") or who:match("^%[(.-)%]$") or who
+end
+local function RollDone(key, link, winner, how)
+    local r = rolls[key]
+    rolls[key] = nil
     if not r then return end
+    winner = PlainName(winner)
     local id = tonumber(link:match("item:(%d+)"))
     local who, team = Partner(winner)
     Ledger.Add({ k = "roll", st = r.choice or "need", s = id, n = link:match("%[(.-)%]"), a = r.roll or 0,
@@ -2136,32 +2149,45 @@ end
 ns.On("CHAT_MSG_LOOT", function(text)
     text = Plain(text)
     if type(text) ~= "string" then return end
+    local hist = text:match(HISTORY)
+    text = text:gsub(HISTORY, "")
+    local function Key(link) return hist and ("#" .. hist) or link end
     local P = RollPatterns()
     for _, c in ipairs(P.choice) do
         local link = text:match(c[1])
-        if link then rolls[link] = { choice = c[2], t = GetTime() } return end
+        if link then rolls[Key(link)] = { choice = c[2], t = GetTime() } return end
     end
     local me = Plain(Safe(UnitName, "player"))
     for _, p in ipairs(P.rolled) do
         local roll, link, who = text:match(p)
         if roll then
-            if who == me and rolls[link] then rolls[link].roll = tonumber(roll) end
+            who = PlainName(who)
+            local r = rolls[Key(link)]
+            if r and (who == me or (type(who) == "string" and who:match("^([^%-]+)") == me)) then r.roll = tonumber(roll) end
             return
         end
     end
     local link = P.youWon and text:match(P.youWon)
     if link then
         local id = tonumber(link:match("item:(%d+)"))
-        if id then wonItems[id] = GetTime() end
-        RollDone(link, Me(), "won")
+        local x = id and lootedItems[id]
+        if x and GetTime() - x.t < 10 and x.e.d == nil then
+            lootedItems[id] = nil
+            x.e.d = "won roll"
+            Save(x.e)
+            for _, fn in ipairs(listeners) do pcall(fn, x.e) end
+        elseif id then
+            wonItems[id] = GetTime()
+        end
+        RollDone(Key(link), link, Me(), "won")
         return
     end
     if P.won then
         local winner, l = text:match(P.won)
-        if winner and l then RollDone(l, winner, "lost") return end
+        if winner and l then RollDone(Key(l), l, winner, "lost") return end
     end
     link = P.allPassed and text:match(P.allPassed)
-    if link then RollDone(link, nil, "all passed") end
+    if link then RollDone(Key(link), link, nil, "all passed") end
 end)
 -- the loot method: master loot items marked on their loot event (also a roll won)
 local function Method()
