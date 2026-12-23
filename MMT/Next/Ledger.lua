@@ -1159,6 +1159,8 @@ local function MailFields(index)
     return { st = "mail", d = "received", p = who, tm = team and 1 or nil }
 end
 local takenAt = {}   -- [mail index .. part] = GetTime() (a click twice in a row)
+-- the inbox changed (a mail taken, the rest moved up): its indexes mean other mails now
+ns.On("MAIL_INBOX_UPDATE", function() wipe(takenAt) end)
 local function Once(key)
     local now = GetTime()
     if takenAt[key] and now - takenAt[key] < 2 then return false end

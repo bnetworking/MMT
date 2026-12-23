@@ -79,7 +79,7 @@ end
 
 -- what happened (vendor, auction house, mail, trade) and with whom
 local DETAIL = { sold = "sold", bought = "bought", posted = "posted", deposit = "deposit", bid = "bid",
-    won = "won", outbid = "outbid", returned = "returned", received = "from", sent = "to", given = "to", trade = "with" }
+    won = "won", outbid = "outbid", returned = "not sold", received = "from", sent = "to", given = "to", trade = "with" }
 local function PartnerText(e)
     if not e.p then return nil end
     if e.tm then return ns.ShownName(e.p) .. Grey(" (team)") end
@@ -146,7 +146,13 @@ local function Matches(e)
             if tostring(e.acct) ~= acc then return false end
         elseif e.c ~= state.char then return false end
     end
-    if state.src ~= "ALL" and tostring(e.st) ~= state.src then return false end
+    if state.src ~= "ALL" then
+        -- "auction:sold": a source and its detail
+        local st, d = state.src:match("^(.-):(.+)$")
+        if st then
+            if tostring(e.st) ~= st or e.d ~= d then return false end
+        elseif tostring(e.st) ~= state.src then return false end
+    end
     if state.tab == "ITEMS" then
         if state.rarity ~= "ALL" and (e.k ~= "loot" or e.q ~= state.rarity) then return false end
         if state.kind == "MONEY" then return e.k == "money" end
@@ -207,6 +213,11 @@ local function Rows()
 end
 local function ZoneOf(e) return ns.Ledger.ZoneName(e.z) or ns.Ledger.TeamZoneName(e) end
 
+-- the details a source can be narrowed to (auction: sold / not sold, ...)
+local DETAIL_FILTER = { sold = "sold", returned = "not sold (returned)", won = "won", outbid = "outbid",
+    posted = "posted", deposit = "deposit", bid = "bid / buyout", bought = "bought", received = "received",
+    sent = "sent", given = "given", trade = "money" }
+local DETAILED = { auction = true, vendor = true, mail = true, trade = true }
 local function SourceChoices()
     local l = { { value = "ALL", text = "All" } }
     local seen = {}
@@ -215,6 +226,13 @@ local function SourceChoices()
         if e.st ~= nil and not seen[v] then
             seen[v] = true
             l[#l + 1] = { value = v, text = SourceText(e) }
+        end
+        if e.d and DETAILED[v] and DETAIL_FILTER[e.d] then
+            local dv = v .. ":" .. e.d
+            if not seen[dv] then
+                seen[dv] = true
+                l[#l + 1] = { value = dv, text = SourceText(e) .. " - " .. DETAIL_FILTER[e.d] }
+            end
         end
     end
     table.sort(l, function(a, b)
@@ -312,7 +330,13 @@ local function Cells(e)
     else
         t[2] = KIND[e.k] or tostring(e.k)
         t[3] = SourceText(e)
-        t[4] = e.k == "loot" and ItemName(e) or (e.k == "money" and DealText(e)) or (e.n or "")
+        if e.k == "loot" then
+            local deal = e.d and DETAIL[e.d]
+            local who = PartnerText(e)
+            t[4] = (deal and DETAILED[tostring(e.st)]) and (Grey(deal .. " ") .. (who and (who .. Grey(": ")) or "") .. ItemName(e)) or ItemName(e)
+        else
+            t[4] = (e.k == "money" and DealText(e)) or (e.n or "")
+        end
         if e.k == "money" then t[5] = Money(e.a)
         elseif e.k == "loot" then t[5] = Group(e.a or 1) .. " x"
         elseif e.k == "prof" or e.k == "wskill" then t[5] = Group(e.s or 0)
