@@ -105,6 +105,7 @@ local function Level() return Plain(Safe(UnitLevel, "player")) end
 local function Today(t) return date("%Y-%m-%d", t or time()) end
 local GroupKind, Explained   -- (below: the group, items that left the bags for a known reason)
 local LootMark, FlightDest   -- (below: master loot / roll won, the flight being taken)
+local ItemFrom   -- (below: an item's source from the loot window)
 local lastKill
 
 ---------------------------------------------------------------------------
@@ -394,45 +395,8 @@ ns.On("PLAYER_INTERACTION_MANAGER_FRAME_HIDE", function(kind)
 end)
 if RepairAllItems then hooksecurefunc("RepairAllItems", function() Hint("repair") end) end
 
--- "Your share of the loot is ..." (a group's coins split): told a moment ago / now
-local shareAt
-local SHARE_PATS
-local function SharePats()
-    if SHARE_PATS then return SHARE_PATS end
-    SHARE_PATS = {}
-    for _, key in ipairs({ "LOOT_MONEY_SPLIT", "LOOT_MONEY_SPLIT_GUILD" }) do
-        local fmt = _G[key]
-        if type(fmt) == "string" then
-            SHARE_PATS[#SHARE_PATS + 1] = "^" .. fmt:gsub("[%^%$%(%)%.%[%]%*%+%-%?]", "%%%0"):gsub("%%%d?%$?s", ".+")
-        end
-    end
-    if #SHARE_PATS == 0 then SHARE_PATS[1] = "^Your share of the loot is" end
-    return SHARE_PATS
-end
-local function ShareMoney() return shareAt and GetTime() - shareAt < 3 end
+local ShareMoney, ShareTold, TeamItemSource, TeamItemLater   -- (below: a group's looted coins / items, Team loot)
 local recentMoney   -- the last money event (the share message may come after it)
-ns.On("CHAT_MSG_MONEY", function(text)
-    text = Plain(text)
-    if type(text) ~= "string" then return end
-    for _, p in ipairs(SharePats()) do
-        if text:find(p) then
-            shareAt = GetTime()
-            -- its money told already, as "other": it is the share
-            local e = recentMoney
-            if e and GetTime() - (e._at or 0) < 3 and (e.st == "other" or e.st == "loot") and not e.d and (e.a or 0) > 0 then
-                local amount = e.a
-                Shift(e, -amount)
-                e.st, e.d = "corpse", "share"
-                if not e.n and lastKill and GetTime() - lastKill.t < 60 then e.n, e.s = lastKill.n, lastKill.s end
-                Shift(e, amount)
-                Save(e)
-                for _, fn in ipairs(listeners) do pcall(fn, e) end
-                shareAt = nil
-            end
-            return
-        end
-    end
-end)
 
 local shop = {}   -- the vendor open now: { name, bags, last = { name, t } }
 -- the vendor's name: the one open, or the one closed a moment ago (money of a sale
@@ -585,14 +549,144 @@ ns.On("LOOT_READY", function()
     ScanLoot(true)
 end)
 ns.On("LOOT_OPENED", function() ScanLoot(not (lootReadyAt and GetTime() - lootReadyAt < 2)) end)
+
+do
+---------------------------------------------------------------------------
+-- Team loot: in a group, the looter tells the others what its loot window held and
+-- where from (LLS:<packed { c = the coins' corpse, i = { { item ID, corpse }, ... } }>):
+-- the others' share of the coins ("Your share of the loot is ...", no loot window
+-- of theirs) and items given to them (master loot, a roll won) get that corpse.
+-- Without the looter's message they stay without a name (rather than a wrong one).
+---------------------------------------------------------------------------
+local shares = {}         -- GetTime() of share messages whose money is not here yet
+local unnamedShares = {}  -- { { e, t } } share money events waiting for the looter's message
+local teamCoins = {}      -- { { n, t } } coin sources told by the looter, not used yet
+local teamItems = {}      -- [item ID] = { n, t }
+local waitingItems = {}   -- [item ID] = { e, t }: items here before the looter's message
+local SHARE_PATS
+local function SharePats()
+    if SHARE_PATS then return SHARE_PATS end
+    SHARE_PATS = {}
+    for _, key in ipairs({ "LOOT_MONEY_SPLIT", "LOOT_MONEY_SPLIT_GUILD" }) do
+        local fmt = _G[key]
+        if type(fmt) == "string" then
+            SHARE_PATS[#SHARE_PATS + 1] = "^" .. fmt:gsub("[%^%$%(%)%.%[%]%*%+%-%?]", "%%%0"):gsub("%%%d?%$?s", ".+")
+        end
+    end
+    if #SHARE_PATS == 0 then SHARE_PATS[1] = "^Your share of the loot is" end
+    return SHARE_PATS
+end
+-- a share message waiting for its money (each message one money change)
+function ShareMoney()
+    local now = GetTime()
+    while shares[1] and now - shares[1] > 3 do table.remove(shares, 1) end
+    if shares[1] then table.remove(shares, 1) return true end
+end
+local function NameShare(e)
+    local now = GetTime()
+    while teamCoins[1] and now - teamCoins[1].t > 5 do table.remove(teamCoins, 1) end
+    local c = table.remove(teamCoins, 1)
+    if c then
+        e.n = c.n
+        Save(e)
+        for _, fn in ipairs(listeners) do pcall(fn, e) end
+    else
+        unnamedShares[#unnamedShares + 1] = { e = e, t = now }
+    end
+end
+function ShareTold(e) NameShare(e) end
+ns.On("CHAT_MSG_MONEY", function(text)
+    text = Plain(text)
+    if type(text) ~= "string" then return end
+    for _, p in ipairs(SharePats()) do
+        if text:find(p) then
+            -- its money came first (booked as "other"): that is the share
+            local e = recentMoney
+            if e and GetTime() - (e._at or 0) < 3 and (e.st == "other" or e.st == "loot") and not e.d and (e.a or 0) > 0 then
+                local amount = e.a
+                Shift(e, -amount)
+                e.st, e.d = "corpse", "share"
+                Shift(e, amount)
+                Save(e)
+                recentMoney = nil
+                NameShare(e)
+            else
+                shares[#shares + 1] = GetTime()
+            end
+            return
+        end
+    end
+end)
+function TeamItemSource(id)
+    local x = id and teamItems[id]
+    if x and GetTime() - x.t < 15 then teamItems[id] = nil return x end
+end
+function TeamItemLater(id, e) if id then waitingItems[id] = { e = e, t = GetTime() } end end
+-- the looter: what this window holds, for the others (in a group only)
+local function TellLoot()
+    if not Plain(Safe(IsInGroup)) then return end
+    local coins
+    local moneyType = Enum and Enum.LootSlotType and Enum.LootSlotType.Money or 2
+    for slot = 1, tonumber(Plain(Safe(GetNumLootItems))) or 0 do
+        if Plain(Safe(GetLootSlotType, slot)) == moneyType then
+            local from = SlotFrom(slot)
+            coins = from and from.n or (lootFrom and lootFrom.n)
+        end
+    end
+    local items = {}
+    for id, x in pairs(lootItems) do if x.n and #items < 10 then items[#items + 1] = { id, x.n } end end
+    if not coins and #items == 0 then return end
+    ns.SendToTeam("LLS:" .. ns.Pack(ns.Serialize({ c = coins, i = items })), true, "NORMAL")
+end
+ns.On("LOOT_READY", function() C_Timer.After(0, function() pcall(TellLoot) end) end)
+ns.Listen("TEAM_MESSAGE", function(key, _, text)
+    if type(text) ~= "string" or key == Me() then return end
+    local body = text:match("^LLS:(.*)$")
+    if not body then return end
+    local plain = ns.Unpack(body)
+    local t = plain and ns.Deserialize(plain)
+    if type(t) ~= "table" then return end
+    local now = GetTime()
+    if type(t.c) == "string" then
+        -- a share here already, without its name: this is it
+        while unnamedShares[1] and now - unnamedShares[1].t > 5 do table.remove(unnamedShares, 1) end
+        local u = table.remove(unnamedShares, 1)
+        if u then
+            u.e.n = t.c
+            Save(u.e)
+            for _, fn in ipairs(listeners) do pcall(fn, u.e) end
+        else
+            teamCoins[#teamCoins + 1] = { n = t.c, t = now }
+        end
+    end
+    for _, it in ipairs(type(t.i) == "table" and t.i or {}) do
+        local id, n = tonumber(it[1]), type(it[2]) == "string" and it[2] or nil
+        if id and n then
+            local w = waitingItems[id]
+            if w and now - w.t < 15 and w.e.st == "loot" then
+                waitingItems[id] = nil
+                local amount = w.e.a or 0
+                Shift(w.e, -amount)
+                w.e.st, w.e.r = "corpse", n
+                Shift(w.e, amount)
+                Save(w.e)
+                for _, fn in ipairs(listeners) do pcall(fn, w.e) end
+            else
+                teamItems[id] = { n = n, t = now }
+            end
+        end
+    end
+end)
 ns.On("LOOT_CLOSED", function()
     local now = GetTime()
     for _, e in pairs(lootItems) do e.t = now end
 end)
 -- an item's source: from this window, or one closed a moment ago
-local function ItemFrom(id)
+function ItemFrom(id)
     local e = id and lootItems[id]
     if e and (Recent("loot") or GetTime() - e.t < 15) then return e end
+end
+
 end
 
 ---------------------------------------------------------------------------
@@ -619,10 +713,8 @@ ns.On("PLAYER_MONEY", function()
         elseif st == "auction" and delta < 0 then d = (bidAt and GetTime() - bidAt < 5) and "bid" or "deposit" end
         -- a group's looted coins: the looter's corpse money is shared - the others get
         -- their share without a loot window ("Your share of the loot is ...")
-        if delta > 0 and (st == "other" or st == "loot") and not d and ShareMoney() then
-            st, d = "corpse", "share"
-            n, src = n or (lastKill and GetTime() - lastKill.t < 60 and lastKill.n or nil), src or (lastKill and lastKill.s)
-        end
+        local share = delta > 0 and (st == "other" or st == "loot") and not d and ShareMoney and ShareMoney()
+        if share then st, d, n = "corpse", "share", nil end
         local fields = { k = "money", st = st, a = delta, n = n, s = src, d = d }
         -- money taken from a mail: its mail's details (auction sold / outbid, the sender);
         -- several mails' money told at once: one event per mail
@@ -640,7 +732,7 @@ ns.On("PLAYER_MONEY", function()
         else
             local e = Ledger.Add(fields)
             if e then e._at = GetTime() recentMoney = e end
-            if d == "share" then shareAt = nil end
+            if e and share then ShareTold(e) end
             if e and st == "vendor" and VendorMoney then VendorMoney(e) end
             if e and st == "auction" and d == "deposit" and AuctionDeposit then AuctionDeposit(e) end
         end
@@ -1099,12 +1191,16 @@ ns.On("CHAT_MSG_LOOT", function(text)
                 if classID == (Enum and Enum.ItemClass and Enum.ItemClass.Questitem or 12) then qi = 0 end
             end
             if from and from.kind then st = from.kind end
+            -- not looted here (master loot, a roll won): the looter told its corpse
+            local teamSrc = st == "loot" and TeamItemSource and TeamItemSource(id)
+            if teamSrc then st = "corpse" end
             local d, r
             if st == "vendor" then d, r = "bought", VendorName()
             elseif st == "create" then r = MadeBy()
             elseif (st == "corpse" or st == "loot") and LootMark then d = LootMark(id, quality) end
             local e = Ledger.Add({ k = "loot", st = st, s = id, n = name, a = count, q = quality, v = tonumber(Plain(value)), qi = qi, d = d,
-                r = r or (from and from.n) or (st == "quest" and lastQuest.e and lastQuest.e.n) or nil })
+                r = r or (teamSrc and teamSrc.n) or (from and from.n) or (st == "quest" and lastQuest.e and lastQuest.e.n) or nil })
+            if e and st == "loot" and TeamItemLater then TeamItemLater(id, e) end
             if e and d == "bought" and VendorItem then VendorItem(e) end
             -- price / quality not known yet (item not in the cache): filled in a moment later
             if e and id and (e.v == nil or e.q == nil) then
@@ -1759,6 +1855,7 @@ ns.On("PLAYER_ALIVE", function()
 end)
 ns.On("PLAYER_UNGHOST", Revived)
 
+do
 ---------------------------------------------------------------------------
 -- The group: solo, with team members only, or with others (on every event: g)
 ---------------------------------------------------------------------------
@@ -1783,6 +1880,9 @@ function GroupKind() return groupKind end
 ns.On("GROUP_ROSTER_UPDATE", function() C_Timer.After(0.5, ReadGroup) end)
 ns.On("PLAYER_ENTERING_WORLD", function() C_Timer.After(2, ReadGroup) end)
 
+end
+
+do
 ---------------------------------------------------------------------------
 -- Consumables: items that left the bags (or the equipment) with no other reason
 -- told (sold, posted, sent, given, destroyed, ...): "used" - a potion, food, ammo,
@@ -1887,6 +1987,9 @@ for _, ev in ipairs({ "MAIL_CLOSED", "GUILDBANKFRAME_CLOSED" }) do ns.On(ev, fun
 ns.On("PLAYER_INTERACTION_MANAGER_FRAME_HIDE", function() C_Timer.After(1, function() if not Suspended() then Rebase() end end) end)
 ns.On("PLAYER_LOGIN", function() C_Timer.After(5, Rebase) end)
 
+end
+
+do
 ---------------------------------------------------------------------------
 -- Loot rolls (group loot) and master loot
 ---------------------------------------------------------------------------
@@ -1997,6 +2100,9 @@ if type(GiveMasterLoot) == "function" then
     end)
 end
 
+end
+
+do
 ---------------------------------------------------------------------------
 -- Flights: from where, to where, how long (the cost: the money event, named by its
 -- destination)
@@ -2026,6 +2132,9 @@ ns.On("PLAYER_CONTROL_GAINED", function()
         dur = math.floor(GetTime() - f.t0 + 0.5) })
 end)
 
+end
+
+do
 ---------------------------------------------------------------------------
 -- Levels: Statistics' level history imported once per character (kept, not shown:
 -- the MMT next statistics build on it)
@@ -2061,6 +2170,8 @@ local function ImportLevels()
 end
 ns.On("PLAYER_LOGIN", function() C_Timer.After(12, function() pcall(ImportLevels) end) end)
 function Ledger.Levels(c) local d = DB() d.levels = d.levels or {} if c then return d.levels[c] end return d.levels end
+
+end
 
 ---------------------------------------------------------------------------
 -- Instance runs
