@@ -1158,12 +1158,14 @@ local function MailFields(index)
     local who, team = Partner(sender)
     return { st = "mail", d = "received", p = who, tm = team and 1 or nil }
 end
-local takenAt = {}   -- [mail index .. part] = GetTime() (a click twice in a row)
--- the inbox changed (a mail taken, the rest moved up): its indexes mean other mails now
-ns.On("MAIL_INBOX_UPDATE", function() wipe(takenAt) end)
+-- the same mail told twice in one frame (two hooks of one action: AutoLootMailItem and
+-- TakeInboxMoney / TakeInboxItem). Only that frame: "Open All" takes the next mail a
+-- moment later at the same inbox position (the taken one is gone), and identical
+-- mails (the same item sold at the same price) are separate mails.
+local takenAt = {}   -- [mail index .. part] = GetTime() (constant within a frame)
 local function Once(key)
     local now = GetTime()
-    if takenAt[key] and now - takenAt[key] < 2 then return false end
+    if takenAt[key] == now then return false end
     takenAt[key] = now
     return true
 end
