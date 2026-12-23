@@ -557,6 +557,7 @@ do
 -- of theirs) and items given to them (master loot, a roll won) get that corpse.
 -- Without the looter's message they stay without a name (rather than a wrong one).
 ---------------------------------------------------------------------------
+local LATE = 10           -- seconds the looter's message may come after the money
 local shares = {}         -- GetTime() of share messages whose money is not here yet
 local unnamedShares = {}  -- { { e, t } } share money events waiting for the looter's message
 local teamCoins = {}      -- { { n, t } } coin sources told by the looter, not used yet
@@ -673,7 +674,7 @@ local function ReadLoot()
 end
 ns.On("LOOT_READY", function()
     local ok, msg = pcall(ReadLoot)
-    if ok and msg then C_Timer.After(0, function() pcall(ns.SendToTeam, msg, true, "NORMAL") end) end
+    if ok and msg then C_Timer.After(0, function() pcall(ns.SendToTeam, msg, true, "ALERT") end) end
 end)
 ns.Listen("TEAM_MESSAGE", function(key, _, text)
     if type(text) ~= "string" or key == Me() then return end
@@ -685,9 +686,10 @@ ns.Listen("TEAM_MESSAGE", function(key, _, text)
     local now = GetTime()
     if type(t.c) == "string" then
         -- a share here already, without its name: this is it
-        while unnamedShares[1] and now - unnamedShares[1].t > 5 do table.remove(unnamedShares, 1) end
+        -- (the message can come seconds late: the team queue sends about one a second)
+        while unnamedShares[1] and now - unnamedShares[1].t > LATE do table.remove(unnamedShares, 1) end
         local u = table.remove(unnamedShares, 1)
-        local o = not u and Fresh(others, 4)
+        local o = not u and Fresh(others, LATE)
         if u then
             u.e.n = t.c
             Save(u.e)
