@@ -530,20 +530,24 @@ ns.On("PLAYER_MONEY", function()
         elseif st == "repair" then n = shop.name
         elseif st == "auction" and delta < 0 then d = (bidAt and GetTime() - bidAt < 5) and "bid" or "deposit" end
         local fields = { k = "money", st = st, a = delta, n = n, s = src, d = d }
-        -- money taken from a mail: its mail's details (auction sold / outbid, the sender)
-        if st == "mail" and delta > 0 and MailMoneyFields then
-            local f = MailMoneyFields(delta)
-            if f then
-                for k, v in pairs(f) do fields[k] = v end
+        -- money taken from a mail: its mail's details (auction sold / outbid, the sender);
+        -- several mails' money told at once: one event per mail
+        local parts = st == "mail" and delta > 0 and MailMoneyFields and MailMoneyFields(delta)
+        if parts then
+            for _, part in ipairs(parts) do
+                local f = { k = "money", st = st, a = part.money }
+                for k, v in pairs(part.fields) do f[k] = v end
                 -- (its note from the hook is not needed any more)
                 for i = #notes, 1, -1 do
-                    if notes[i].k == "money" and notes[i].a == delta then table.remove(notes, i) break end
+                    if notes[i].k == "money" and notes[i].a == part.money then table.remove(notes, i) break end
                 end
+                Ledger.Add(f)
             end
+        else
+            local e = Ledger.Add(fields)
+            if e and st == "vendor" and VendorMoney then VendorMoney(e) end
+            if e and st == "auction" and d == "deposit" and AuctionDeposit then AuctionDeposit(e) end
         end
-        local e = Ledger.Add(fields)
-        if e and st == "vendor" and VendorMoney then VendorMoney(e) end
-        if e and st == "auction" and d == "deposit" and AuctionDeposit then AuctionDeposit(e) end
     end
     lastMoney = m
 end)
@@ -1259,13 +1263,38 @@ end
 ns.On("MAIL_SHOW", function() inboxMoney = {} ReadInbox() end)
 ns.On("MAIL_INBOX_UPDATE", ReadInbox)
 -- money of this amount came at the mailbox: the details of its mail
-function MailMoneyFields(amount)
-    for i, m in ipairs(inboxMoney) do
-        if m.money == amount then
-            table.remove(inboxMoney, i)
-            return m.fields
-        end
+-- money of this amount came at the mailbox: its mail, or - when "Open All" takes
+-- mails faster than the game tells the money - the 2 to 4 mails that add up to it
+-- exactly (taken ones first). Returns { { money, fields }, ... } or nil.
+local function Take(list)
+    for _, m in ipairs(list) do
+        for i, x in ipairs(inboxMoney) do if x == m then table.remove(inboxMoney, i) break end end
     end
+    return list
+end
+function MailMoneyFields(amount)
+    for _, m in ipairs(inboxMoney) do
+        if m.money == amount then return Take({ m }) end
+    end
+    local cand = {}
+    for _, m in ipairs(inboxMoney) do if m.gone and m.money < amount then cand[#cand + 1] = m end end
+    for _, m in ipairs(inboxMoney) do if not m.gone and m.money < amount then cand[#cand + 1] = m end end
+    while #cand > 24 do table.remove(cand) end
+    local n, pick = #cand, {}
+    local function Search(start, left, depth)
+        if left == 0 then return depth > 1 end
+        if depth == 4 then return false end
+        for i = start, n do
+            local m = cand[i]
+            if m.money <= left then
+                pick[depth + 1] = m
+                if Search(i + 1, left - m.money, depth + 1) then return true end
+                pick[depth + 1] = nil
+            end
+        end
+        return false
+    end
+    if Search(1, amount, 0) then return Take(pick) end
 end
 local function MailMoney(index)
     local _, _, money = MailHeader(index)
