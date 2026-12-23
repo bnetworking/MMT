@@ -391,13 +391,19 @@ local function GuidName(guid)
     end
 end
 -- the last spell cast: a gathering spell, "Opening" a chest - and on what
-local cast   -- { t, target, name }
+local cast   -- { t, target, name, prof, done }
+local craft = {}   -- the crafting window: { name, open, closedAt }
 ns.On("UNIT_SPELLCAST_SENT", function(unit, target, _, spellID)
     if unit ~= "player" then return end
     spellID = Plain(spellID)
     local name = spellID and C_Spell and C_Spell.GetSpellName and Plain(Safe(C_Spell.GetSpellName, spellID))
     target = Plain(target)
-    cast = { t = GetTime(), target = target ~= "" and target or nil, name = name }
+    cast = { t = GetTime(), target = target ~= "" and target or nil, name = name,
+        prof = craft and craft.open and craft.name or nil }   -- a craft: its profession
+end)
+-- the cast's end (a long craft: what it makes comes then)
+ns.On("UNIT_SPELLCAST_SUCCEEDED", function(unit)
+    if unit == "player" and cast then cast.done = GetTime() end
 end)
 local GATHER = { "skinning", "herb gathering", "herbalism", "mining", "fishing" }
 -- a cast of the last few seconds: "gathered" | "chest", its target (or the spell's name)
@@ -795,7 +801,6 @@ local expectItem = {}   -- [item ID] = GetTime(): recorded from a mail / trade, 
 
 -- what made a created item: the profession of the crafting window (open, or closed a
 -- moment ago), else the spell cast a moment ago (conjuring and the like)
-local craft = {}   -- { name, open, closedAt }
 local function ProfessionName()
     local T = C_TradeSkillUI
     if T and T.GetBaseProfessionInfo then
@@ -817,7 +822,8 @@ for _, ev in ipairs({ "TRADE_SKILL_SHOW", "TRADE_SKILL_LIST_UPDATE", "CRAFT_SHOW
 for _, ev in ipairs({ "TRADE_SKILL_CLOSE", "CRAFT_CLOSE" }) do ns.On(ev, CraftClosed) end
 function MadeBy()
     if craft.name and (craft.open or (craft.closedAt and GetTime() - craft.closedAt < 10)) then return craft.name end
-    if cast and GetTime() - cast.t < 10 then return cast.name end
+    -- the cast of a moment ago (counted from its end: a long craft), its profession if it was a craft
+    if cast and GetTime() - (cast.done or cast.t) < 10 then return cast.prof or cast.name end
 end
 
 -- an item event from a link: quality and vendor price (filled in a moment later when not cached)
