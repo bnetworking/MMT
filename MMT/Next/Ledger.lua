@@ -25,12 +25,14 @@
 --   The account is the ledger's (acc); events of other accounts will carry it (later).
 -- Kinds and source types:
 --   xp     kill | quest | explore | other (the rest of what the game added)
---   money  loot | quest | vendor | repair | flight | training | auction | mail | trade | guildbank | other
+--   money  corpse | gathered | chest | container | loot (looted, source unknown) | quest | vendor | repair | flight | training | auction | mail | trade | guildbank | other
 --   rep    kill | quest | other                         cur    the game's source number, or "other"
 --   level  level                                         prof   the profession (n), s = rank reached
 --   kill   normal | elite | rare | boss | dungeon boss | critter (from Statistics)
 --   death  npc | other                                   quest  turnin | accept | abandon
---   loot   loot | quest | create | vendor | mail | trade | auction | other
+--   loot   corpse | gathered (herbs, ore, skinning, fishing) | chest (chests and other objects) |
+--          container (clams, sacks, lockboxes) | loot (looted, source unknown) | quest | create |
+--          vendor | mail | trade | auction | other
 --
 -- Day record: { [kind] = { [source type] = amount }, n = { [kind] = events },
 --               sec = seconds online, z = { [zone key] = { sec = seconds, [kind] = amount } } }
@@ -293,27 +295,54 @@ local function GuidName(guid)
         if Plain(Safe(UnitGUID, unit)) == guid then return Plain(Safe(UnitName, unit)) end
     end
 end
+-- the last spell cast: a gathering spell, "Opening" a chest - and on what
+local cast   -- { t, target, name }
+ns.On("UNIT_SPELLCAST_SENT", function(unit, target, _, spellID)
+    if unit ~= "player" then return end
+    spellID = Plain(spellID)
+    local name = spellID and C_Spell and C_Spell.GetSpellName and Plain(Safe(C_Spell.GetSpellName, spellID))
+    target = Plain(target)
+    cast = { t = GetTime(), target = target ~= "" and target or nil, name = name }
+end)
+local GATHER = { "skinning", "herb gathering", "herbalism", "mining", "fishing" }
+-- a cast of the last few seconds: "gathered" | "chest", its target (or the spell's name)
+local function CastKind()
+    if not cast or GetTime() - cast.t > 8 then return nil end
+    local low = (cast.name or ""):lower()
+    for _, w in ipairs(GATHER) do
+        if low:find(w, 1, true) then return "gathered", cast.target or cast.name end
+    end
+    return "chest", cast.target
+end
+
+-- a slot's source: { kind = "corpse" | "gathered" | "chest" | "container", n, s }
 local function SlotFrom(slot)
     local guid
     if type(GetLootSourceInfo) == "function" then guid = Nth(1, GetLootSourceInfo, slot) end
     local kind = type(guid) == "string" and guid:match("^(%a+)%-")
+    local castKind, castTarget = CastKind()
     if kind == "Creature" or kind == "Vehicle" then
         local n = GuidName(guid)
         if not n and lastKill and GetTime() - lastKill.t < 30 then n = lastKill.n end
-        return { n = n, s = NpcIDOf(guid) }
+        -- skinning (a gathering cast on it): gathered
+        return { kind = castKind == "gathered" and "gathered" or "corpse", n = n or castTarget, s = NpcIDOf(guid) }
     end
-    if kind == "GameObject" then return { n = nil, obj = true } end
+    if kind == "GameObject" then
+        return { kind = castKind == "gathered" and "gathered" or "chest", n = castTarget }
+    end
     if kind == "Item" then
         local link = C_Item and C_Item.GetItemLinkByGUID and Plain(Safe(C_Item.GetItemLinkByGUID, guid))
-        return { n = type(link) == "string" and link:match("%[(.-)%]") or nil, s = nil, obj = true }
+        return { kind = "container", n = type(link) == "string" and link:match("%[(.-)%]") or nil }
     end
-    -- hidden: a dead target / mouseover, else the kill of a moment ago
+    -- hidden: a gathering cast, a dead target / mouseover, the kill of a moment ago, "Opening" something
+    if castKind == "gathered" then return { kind = "gathered", n = castTarget } end
     for _, unit in ipairs({ "target", "mouseover" }) do
         if Plain(Safe(UnitIsDead, unit)) and not Plain(Safe(UnitIsPlayer, unit)) then
-            return { n = Plain(Safe(UnitName, unit)), s = NpcIDOf(Plain(Safe(UnitGUID, unit))) }
+            return { kind = "corpse", n = Plain(Safe(UnitName, unit)), s = NpcIDOf(Plain(Safe(UnitGUID, unit))) }
         end
     end
-    if lastKill and GetTime() - lastKill.t < 30 then return { n = lastKill.n, s = lastKill.s } end
+    if lastKill and GetTime() - lastKill.t < 30 then return { kind = "corpse", n = lastKill.n, s = lastKill.s } end
+    if castKind == "chest" and castTarget then return { kind = "chest", n = castTarget } end
 end
 local function ScanLoot(fresh)
     if fresh then lootFrom = nil wipe(lootItems) end
@@ -325,7 +354,7 @@ local function ScanLoot(fresh)
             local link = Plain(Safe(GetLootSlotLink, slot))
             local id = type(link) == "string" and tonumber(link:match("item:(%d+)"))
             if id and (fresh or not lootItems[id] or (not lootItems[id].n and from.n)) then
-                lootItems[id] = { n = from.n, s = from.s, t = now }
+                lootItems[id] = { kind = from.kind, n = from.n, s = from.s, t = now }
             end
         end
     end
@@ -361,7 +390,7 @@ ns.On("PLAYER_MONEY", function()
         local delta = m - lastMoney
         local st = MoneySource(delta)
         local n, src
-        if st == "loot" and lootFrom then n, src = lootFrom.n, lootFrom.s
+        if st == "loot" and lootFrom then n, src, st = lootFrom.n, lootFrom.s, lootFrom.kind or "loot"
         elseif st == "quest" and lastQuest and GetTime() - lastQuest.t < 5 and lastQuest.e then n, src = lastQuest.e.n, lastQuest.e.s end
         Ledger.Add({ k = "money", st = st, a = delta, n = n, s = src })
     end
@@ -609,6 +638,7 @@ ns.On("CHAT_MSG_LOOT", function(text)
                 else st = "other" end
             end
             local from = st == "loot" and (ItemFrom(id) or lootFrom)
+            if from and from.kind then st = from.kind end
             local e = Ledger.Add({ k = "loot", st = st, s = id, n = name, a = count, q = quality, v = tonumber(Plain(value)),
                 r = (from and from.n) or (st == "quest" and lastQuest.e and lastQuest.e.n) or nil })
             -- price / quality not known yet (item not in the cache): filled in a moment later

@@ -36,7 +36,8 @@ local MAX_COLS = 8
 
 local KIND = { xp = "XP", rep = "Rep", money = "Money", cur = "Currency", level = "Level", prof = "Profession",
     kill = "Kill", death = "Death", quest = "Quest", loot = "Item" }
-local SOURCE = { kill = "Kill", quest = "Quest", explore = "Exploring", other = "Other", loot = "Loot", vendor = "Vendor",
+local SOURCE = { kill = "Kill", quest = "Quest", explore = "Exploring", other = "Other", loot = "Looted",
+    corpse = "Corpse", gathered = "Gathered", chest = "Chest/object", container = "Container", vendor = "Vendor",
     repair = "Repair", flight = "Flight", training = "Training", auction = "Auction", mail = "Mail", trade = "Trade",
     guildbank = "Guild bank", create = "Created", turnin = "Turned in", accept = "Accepted", abandon = "Abandoned",
     npc = "NPC", level = "Level up", normal = "Normal", elite = "Elite", rare = "Rare", boss = "Boss",
@@ -197,12 +198,14 @@ local function Cells(e)
     local unknown = Grey("unknown")
     if state.tab == "ITEMS" then
         t[2] = SourceText(e)
+        local looted = e.st == "loot" or e.st == "corpse" or e.st == "gathered" or e.st == "chest" or e.st == "container"
         if e.k == "money" then
-            t[3] = e.n or (e.st == "loot" and unknown or "")
-            t[4] = (e.a or 0) < 0 and ("|cffff7070%s|r"):format(Money(e.a)) or Money(e.a)
-            t[5] = ""
+            -- coins: "Money", the amount in the Worth column
+            t[3] = e.n or (looted and unknown or "")
+            t[4] = "|cffffd100Money|r"
+            t[5] = (e.a or 0) < 0 and ("|cffff7070%s|r"):format(Money(e.a)) or Money(e.a)
         else
-            t[3] = e.r and not (e.r):find("|H") and e.r or (e.st == "loot" and unknown or "")
+            t[3] = e.r and not (e.r):find("|H") and e.r or (looted and unknown or "")
             t[4] = ItemText(e)
             local w = (e.v or 0) * (e.a or 1)
             t[5] = w > 0 and Grey(Money(w)) or "-"
