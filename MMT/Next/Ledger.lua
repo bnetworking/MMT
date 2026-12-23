@@ -193,6 +193,20 @@ local function AddRested(e, amount)
     l.rested = (l.rested or 0) + amount
 end
 
+-- moves `delta` of an event's amount in its day and lifetime totals (an event changed later)
+local function Shift(e, delta)
+    local st = e.st or "other"
+    local day = DB().daily[Today(e.t)]
+    local r = day and day[e.c]
+    if r and r[e.k] then
+        r[e.k][st] = (r[e.k][st] or 0) + delta
+        if e.z and r.z[e.z] then r.z[e.z][e.k] = (r.z[e.z][e.k] or 0) + delta end
+    end
+    local l = Life(e.c)
+    l[e.k] = l[e.k] or {}
+    l[e.k][st] = (l[e.k][st] or 0) + delta
+end
+
 local function AddDaily(e)
     local l = Life(e.c)
     l[e.k] = l[e.k] or {}
@@ -435,6 +449,7 @@ local function ReadXP()
     return tonumber(Plain(Safe(UnitXP, "player"))), tonumber(Plain(Safe(UnitXPMax, "player"))), Level()
 end
 local Reconcile
+local recentOther = {}  -- { { e, t } } experience booked as "other" a moment ago
 -- the rested bonus of kills when the chat line doesn't tell it: the rested pool
 -- (GetXPExhaustion) before and after a moment of experience; its drop is the bonus.
 -- (Depending on the game's rules the pool shrinks by the bonus or by all of the
@@ -485,8 +500,39 @@ function Reconcile()
     RestedBonus()
     wipe(pending)
     local rest = observed - explained
-    if rest > 0 then Ledger.Add({ k = "xp", st = "other", a = rest }) end
+    if rest > 0 then
+        local e = Ledger.Add({ k = "xp", st = "other", a = rest })
+        if e then
+            recentOther[#recentOther + 1] = { e = e, t = GetTime() }
+            if #recentOther > 10 then table.remove(recentOther, 1) end
+        end
+    end
     observed, explained = 0, 0
+end
+-- experience told late (a quest's turn-in can come seconds after its experience):
+-- taken from an "other" of the last seconds; true when it was there
+local function Claim(amount, fields)
+    local now = GetTime()
+    for i = #recentOther, 1, -1 do
+        local o = recentOther[i]
+        if now - o.t <= 10 and (o.e.a or 0) >= amount then
+            local e = o.e
+            Shift(e, -amount)
+            if e.a == amount then
+                -- all of it: the event becomes this one
+                for k, v in pairs(fields) do e[k] = v end
+                table.remove(recentOther, i)
+                Shift(e, amount)
+                Save(e)
+                for _, fn in ipairs(listeners) do pcall(fn, e) end
+            else
+                e.a = e.a - amount
+                Save(e)
+                Ledger.Add(fields)
+            end
+            return true
+        end
+    end
 end
 ns.On("PLAYER_XP_UPDATE", function(unit)
     if unit and unit ~= "player" then return end
@@ -600,8 +646,11 @@ ns.On("QUEST_TURNED_IN", function(questID, xp, money)
     local e = Ledger.Add({ k = "quest", st = "turnin", s = questID, n = QuestTitle(questID), a = 1 })
     lastQuest = { e = e, t = GetTime() }
     if xp and xp > 0 then
-        Explain(xp)
-        Ledger.Add({ k = "xp", st = "quest", s = questID, n = e and e.n, a = xp })
+        local fields = { k = "xp", st = "quest", s = questID, n = e and e.n, a = xp }
+        if not Claim(xp, fields) then
+            Explain(xp)
+            Ledger.Add(fields)
+        end
     end
 end)
 ns.On("QUEST_ACCEPTED", function(a, b)
