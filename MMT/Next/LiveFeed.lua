@@ -218,10 +218,11 @@ local function Cells(e)
             or (e.r or (e.st ~= "other" and unknown) or "")
         local a = e.a or 0
         t[5] = (e.k == "rep" and a > 0) and ("+" .. Group(a)) or Group(a)
+        -- part of the amount gained, not on top of it
         local bonus = {}
-        if e.rb then bonus[#bonus + 1] = "+" .. Group(e.rb) .. " rested" end
-        if e.gb then bonus[#bonus + 1] = "+" .. Group(e.gb) .. " group" end
-        t[6] = Grey(table.concat(bonus, ", "))
+        if e.rb then bonus[#bonus + 1] = Group(e.rb) .. " rested" end
+        if e.gb then bonus[#bonus + 1] = Group(e.gb) .. " group" end
+        t[6] = #bonus > 0 and Grey("includes " .. table.concat(bonus, ", ")) or ""
         t[7] = e.k == "rep" and (e.n or "?") or ""
         t[8] = char
     else
