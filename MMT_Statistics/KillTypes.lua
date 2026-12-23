@@ -56,10 +56,28 @@ local function NpcIdOf(guid)
     if kind ~= "Creature" and kind ~= "Vehicle" then return nil end
     return tonumber(id)
 end
+-- an NPC's name by its ID from Questie's database (when Questie is loaded): for
+-- NPCs never seen by name (instances hide the names, the loot window still tells the ID)
+local questieDB
+local function QuestieName(id)
+    if questieDB == nil then
+        local L = rawget(_G, "QuestieLoader")
+        local ok, db = false, nil
+        if type(L) == "table" and type(L.ImportModule) == "function" then ok, db = pcall(L.ImportModule, L, "QuestieDB") end
+        questieDB = (ok and type(db) == "table" and type(db.QueryNPCSingle) == "function") and db or false
+    end
+    if not questieDB then return nil end
+    local ok, n = pcall(questieDB.QueryNPCSingle, id, "name")
+    if ok and type(n) == "string" and n ~= "" then return n end
+end
+function mod.NpcNameForId(id)
+    id = tonumber(id)
+    if not id then return nil end
+    return NpcIds()[id] or QuestieName(id)
+end
 function mod.NpcNameForGuid(guid)
     guid = Plain(guid)
-    local id = NpcIdOf(guid)
-    return id and NpcIds()[id] or nil
+    return mod.NpcNameForId(NpcIdOf(guid))
 end
 function mod.NpcIdCount()
     local n = 0

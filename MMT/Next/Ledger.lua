@@ -373,6 +373,7 @@ end
 -- before a fast-loot addon (HUF's Faster Looting) takes the slots, and again at
 -- LOOT_OPENED, adding only what is new.
 local lootFrom          -- { n, s }: the window's first source (coins)
+local recentKills = {}  -- the last kill events (a later name: Statistics, a looted corpse)
 local lootItems = {}    -- [item ID] = { n, s, t }
 local lootReadyAt
 local guidNames = {}    -- [GUID] = name (kills)
@@ -380,11 +381,27 @@ local lastKill
 local function NpcIDOf(guid)
     return type(guid) == "string" and tonumber(guid:match("^%a+%-%d+%-%d+%-%d+%-%d+%-(%d+)%-")) or nil
 end
+-- an NPC's name by its ID: Questie's database, when loaded (Statistics asks it too)
+local questieDB
+local function QuestieName(id)
+    if not id then return nil end
+    if questieDB == nil then
+        local L = rawget(_G, "QuestieLoader")
+        local ok, db = false, nil
+        if type(L) == "table" and type(L.ImportModule) == "function" then ok, db = pcall(L.ImportModule, L, "QuestieDB") end
+        questieDB = (ok and type(db) == "table" and type(db.QueryNPCSingle) == "function") and db or false
+    end
+    if not questieDB then return nil end
+    local ok, n = pcall(questieDB.QueryNPCSingle, id, "name")
+    if ok and type(n) == "string" and n ~= "" then return n end
+end
 local function GuidName(guid)
     if not guid then return nil end
     if guidNames[guid] then return guidNames[guid] end
     local S = MMT and MMT.StatsDashboard
     local n = S and S.NpcNameForGuid and S.NpcNameForGuid(guid)
+    if n then return n end
+    n = QuestieName(NpcIDOf(guid))
     if n then return n end
     for _, unit in ipairs({ "target", "mouseover", "softinteract" }) do
         if Plain(Safe(UnitGUID, unit)) == guid then return Plain(Safe(UnitName, unit)) end
@@ -426,7 +443,7 @@ local function SlotFrom(slot)
         local n = GuidName(guid)
         if not n and lastKill and GetTime() - lastKill.t < 30 then n = lastKill.n end
         -- skinning (a gathering cast on it): gathered
-        return { kind = castKind == "gathered" and "gathered" or "corpse", n = n or castTarget, s = NpcIDOf(guid) }
+        return { kind = castKind == "gathered" and "gathered" or "corpse", n = n or castTarget, s = NpcIDOf(guid), guid = guid }
     end
     if kind == "GameObject" then
         return { kind = castKind == "gathered" and "gathered" or "chest", n = castTarget }
@@ -445,11 +462,30 @@ local function SlotFrom(slot)
     if lastKill and GetTime() - lastKill.t < 30 then return { kind = "corpse", n = lastKill.n, s = lastKill.s } end
     if castKind == "chest" and castTarget then return { kind = "chest", n = castTarget } end
 end
+-- a kill counted unknown (the game hid its name and GUID) gets the name of a corpse
+-- looted a little later: each corpse once, the oldest unnamed kill of the last minutes
+local corpsesSeen = {}   -- [GUID] = true
+local function NameKillFrom(from)
+    if not (from and from.kind == "corpse" and from.guid and from.n and from.n ~= "(unknown NPC)") then return end
+    if corpsesSeen[from.guid] then return end
+    corpsesSeen[from.guid] = true
+    local now = time()
+    for _, e in ipairs(recentKills) do
+        if now - e.t <= 300 and (e.n == nil or e.n == "(unknown NPC)") and not e.named then
+            e.n, e.s, e.named = from.n, e.s or from.s, true
+            Save(e)
+            for _, fn in ipairs(listeners) do pcall(fn, e) end
+            return
+        end
+    end
+end
+
 local function ScanLoot(fresh)
     if fresh then lootFrom = nil wipe(lootItems) end
     local now = GetTime()
     for slot = 1, tonumber(Plain(Safe(GetNumLootItems))) or 0 do
         local from = SlotFrom(slot)
+        NameKillFrom(from)
         if from and (not lootFrom or (not lootFrom.n and from.n)) then lootFrom = from end
         from = from or {}
         local link = Plain(Safe(GetLootSlotLink, slot))
@@ -1228,7 +1264,6 @@ local function NpcID(guid)
     guid = Plain(guid)
     return type(guid) == "string" and tonumber(guid:match("^%a+%-%d+%-%d+%-%d+%-%d+%-(%d+)%-")) or nil
 end
-local recentKills = {}
 ns.Listen("STAT_KILL", function(name, guid, kind)
     local e = Ledger.Add({ k = "kill", st = kind or "normal", n = name, s = NpcID(guid), a = 1 })
     lastKill = { n = name, s = e and e.s, t = GetTime(), e = e }
