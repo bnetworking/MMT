@@ -10,6 +10,9 @@
 --   daily = { [date] = { [char key] = day record } }  added up from the events, kept 180 days
 --   runs  = { run, ... }  instance visits, kept 180 days
 --   zones = { [zone key] = name }
+--   life  = { [char key] = { since, sec = seconds online, rested = rested experience used,
+--             n = { [kind] = events }, [kind] = { [source type] = amount } } }
+--           totals since the ledger began, never pruned
 --   acc   = this account's id (the same as Statistics', when it is loaded)
 --
 -- An event - the same fields for every kind, the ones that don't apply stay empty:
@@ -171,7 +174,30 @@ local function Save(e)
     if list and list[e._idx] then list[e._idx] = Pack(e) end
 end
 
+-- lifetime totals per character since the ledger began (never pruned):
+-- life[char] = { since, sec, rested, n = { [kind] = events }, [kind] = { [source type] = amount } }
+local function Life(c)
+    local d = DB()
+    d.life = d.life or {}
+    local l = d.life[c]
+    if not l then l = { since = time(), sec = 0, rested = 0, n = {} } d.life[c] = l end
+    return l
+end
+-- a kill's rested bonus (known with the event or a moment later): day and lifetime
+local function AddRested(e, amount)
+    if not (amount and amount > 0 and e.c) then return end
+    local day = DB().daily[Today(e.t)]
+    local r = day and day[e.c]
+    if r then r.rested = (r.rested or 0) + amount end
+    local l = Life(e.c)
+    l.rested = (l.rested or 0) + amount
+end
+
 local function AddDaily(e)
+    local l = Life(e.c)
+    l[e.k] = l[e.k] or {}
+    l[e.k][e.st or "other"] = (l[e.k][e.st or "other"] or 0) + (e.a or 0)
+    l.n[e.k] = (l.n[e.k] or 0) + 1
     local d = DB().daily
     local day = Today(e.t)
     d[day] = d[day] or {}
@@ -186,6 +212,7 @@ local function AddDaily(e)
         r.z[e.z] = z
         z[e.k] = (z[e.k] or 0) + (e.a or 0)
     end
+    if e.rb then AddRested(e, e.rb) end
 end
 
 -- e = { k = kind, st, s, n, a, r, q, v, rb, gb } (time, character, zone, level, run are added)
@@ -436,6 +463,7 @@ local function RestedBonus()
     for _, e in ipairs(pending) do
         e.rb = math.floor(bonus * (e.a or 0) / total + 0.5)
         if e.rb > 0 then
+            AddRested(e, e.rb)
             Save(e)
             for _, fn in ipairs(listeners) do pcall(fn, e) end
         else e.rb = nil end
@@ -824,6 +852,8 @@ C_Timer.NewTicker(TICK, function()
     local r = d[day][me]
     if not r then r = { n = {}, z = {}, sec = 0 } d[day][me] = r end
     r.sec = (r.sec or 0) + step
+    local life = Life(me)
+    life.sec = (life.sec or 0) + step
     local z = Zone()
     if z then
         r.z[z] = r.z[z] or { sec = 0 }
@@ -883,6 +913,8 @@ end
 -- this login / reload (as a session of MMT Live Statistics)
 Ledger.sessionStart = time()
 function Ledger.Runs() return DB().runs end
+-- a character's totals since the ledger began (nil: nothing yet); all characters with no key
+function Ledger.Lifetime(c) local d = DB() d.life = d.life or {} if c then return d.life[c] end return d.life end
 function Ledger.ZoneName(key) return key and DB().zones[key] or nil end
 function Ledger.Account() return DB().acc end
 
@@ -908,6 +940,13 @@ function ns.LedgerReport(add)
         add(("  %s %s %s/%s %s n=%s s=%s a=%s%s%s z=%s lv=%s%s"):format(date("%H:%M:%S", e.t), ns.Repr(e.c), e.k, tostring(e.st),
             "", ns.Repr(e.n), tostring(e.s), tostring(e.a), e.q and (" q=" .. e.q) or "", e.v and (" v=" .. e.v) or "",
             tostring(e.z), tostring(e.lv), e.i and (" run=" .. e.i) or ""))
+    end
+    local life = d.life and d.life[Me()]
+    if life then
+        local xp = 0
+        for _, a in pairs(life.xp or {}) do xp = xp + a end
+        add(("  lifetime since %s: xp=%d rested used=%d kills=%d online=%dh"):format(date("%Y-%m-%d", life.since), xp,
+            life.rested or 0, (life.n or {}).kill or 0, math.floor((life.sec or 0) / 3600)))
     end
     local r = d.runs[#d.runs]
     if r then

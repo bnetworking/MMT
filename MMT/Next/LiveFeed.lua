@@ -264,8 +264,14 @@ local function Totals(rows)
                 xp, rested, group = xp + (e.a or 0), rested + (e.rb or 0), group + (e.gb or 0)
             else rep = rep + (e.a or 0) end
         end
-        return n .. L("Experience") .. Group(xp) .. L("of it rested") .. Group(rested) .. L("group") .. Group(group)
+        local text = n .. L("Experience") .. Group(xp) .. L("of it rested") .. Group(rested) .. L("group") .. Group(group)
             .. L("Reputation") .. Group(rep)
+        -- this character's rested experience used since the new tracking began
+        local life = ns.Ledger.Lifetime(state.char ~= "ALL" and state.char or ns.PlayerFull())
+        if life and (life.rested or 0) > 0 then
+            text = text .. L("Rested used since " .. date("%Y-%m-%d", life.since)) .. Group(life.rested)
+        end
+        return text
     end
     local count = {}
     for _, e in ipairs(rows) do count[e.k] = (count[e.k] or 0) + 1 end
