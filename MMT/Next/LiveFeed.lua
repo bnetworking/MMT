@@ -140,7 +140,12 @@ local function Matches(e)
     if not InTab(e) then return false end
     -- money told by its item's row (a vendor sale / purchase): shown there, unless money only is asked for
     if e.k == "money" and e.lk and state.kind ~= "MONEY" and state.kind ~= "money" then return false end
-    if state.char ~= "ALL" and e.c ~= state.char then return false end
+    if state.char ~= "ALL" then
+        local acc = state.char:match("^acc:(.+)$")
+        if acc then
+            if tostring(e.acct) ~= acc then return false end
+        elseif e.c ~= state.char then return false end
+    end
     if state.src ~= "ALL" and tostring(e.st) ~= state.src then return false end
     if state.tab == "ITEMS" then
         if state.rarity ~= "ALL" and (e.k ~= "loot" or e.q ~= state.rarity) then return false end
@@ -162,9 +167,16 @@ local function Matches(e)
     return true
 end
 
+-- this client's events and, once requested, the team's (newest last)
 local function PeriodEvents(match)
     local s, b = Range()
-    return ns.Ledger.Events(match, s, b)
+    local list = ns.Ledger.Events(match, s, b)
+    local teamList = ns.Ledger.TeamEvents(match, s, b)
+    if #teamList == 0 then return list end
+    for _, e in ipairs(teamList) do list[#list + 1] = e end
+    for i, e in ipairs(list) do e._o = i end
+    table.sort(list, function(a, b) if a.t ~= b.t then return a.t < b.t end return a._o < b._o end)
+    return list
 end
 local function Rows()
     local list = PeriodEvents(Matches)
@@ -172,6 +184,7 @@ local function Rows()
     for i = #list, 1, -1 do out[#out + 1] = list[i] end
     return out
 end
+local function ZoneOf(e) return ns.Ledger.ZoneName(e.z) or ns.Ledger.TeamZoneName(e) end
 
 local function SourceChoices()
     local l = { { value = "ALL", text = "All" } }
@@ -216,12 +229,20 @@ local function RarityChoices()
     end
     return l
 end
+-- accounts first (once there is more than one: the team's data), then the characters
 local function CharChoices()
-    local seen, l = {}, {}
+    local seen, accs, l = {}, {}, {}
     for _, e in ipairs(PeriodEvents()) do
         if e.c and not seen[e.c] then seen[e.c] = true l[#l + 1] = { value = e.c, text = ns.ShownName(e.c) } end
+        if e.acct and not accs[tostring(e.acct)] then accs[tostring(e.acct)] = true end
     end
     table.sort(l, function(a, b) return a.text < b.text end)
+    local a = {}
+    for acc in pairs(accs) do a[#a + 1] = { value = "acc:" .. acc, text = "Account: " .. ns.Ledger.AccountName(acc) } end
+    if #a > 1 then
+        table.sort(a, function(x, y) return x.text < y.text end)
+        for i = #a, 1, -1 do table.insert(l, 1, a[i]) end
+    end
     table.insert(l, 1, { value = "ALL", text = "All" })
     return l
 end
@@ -276,7 +297,7 @@ local function Cells(e)
         elseif e.k == "prof" or e.k == "wskill" then t[5] = Group(e.s or 0)
         elseif (e.k == "xp" or e.k == "rep") and (e.a or 0) > 0 then t[5] = "+" .. Group(e.a)
         else t[5] = Group(e.a or 0) end
-        t[6] = Grey(ns.Ledger.ZoneName(e.z) or e.z or "")
+        t[6] = Grey(ZoneOf(e) or e.z or "")
         t[7] = e.lv and tostring(e.lv) or ""
         t[8] = char
     end
@@ -338,6 +359,16 @@ end
 local function Redraw()
     if not (page and page:IsVisible()) then return end
     for _, b in ipairs(page.tabs) do b.Update() end
+    do
+        local T, members, events, waiting = ns.Ledger.team, 0, 0, false
+        for _, m in pairs(T.members) do
+            members, events = members + 1, events + m.count
+            if m.got < m.n then waiting = true end
+        end
+        page.teamBtn.label:SetText(not T.at and "Request team data"
+            or (members == 0 and "Requesting...")
+            or ("Team data: %d%s"):format(members, waiting and "..." or ""))
+    end
     page.fRarity:SetShown(state.tab == "ITEMS")
     for _, d in ipairs({ page.period, page.fSrc, page.fKind, page.fChar, page.fRarity }) do d.Refresh() end
     local cols = COLS[state.tab]
@@ -387,8 +418,9 @@ local function Tooltip(row)
         GameTooltip:SetText((KIND[e.k] or e.k) .. ": " .. SourceText(e))
     end
     GameTooltip:AddLine(date("%Y-%m-%d %H:%M:%S", e.t), 1, 1, 1)
-    local zone = ns.Ledger.ZoneName(e.z)
+    local zone = ZoneOf(e)
     GameTooltip:AddLine(("%s, level %s%s"):format(ns.ShownName(e.c or "?"), tostring(e.lv or "?"), zone and (" - " .. zone) or ""), 0.8, 0.8, 0.8)
+    if e.from then GameTooltip:AddLine("Team data from " .. ns.Ledger.AccountName(e.acct) .. " (this session only)", 0.6, 0.6, 0.6) end
     if e.m then
         GameTooltip:AddLine((e.m < 0 and "Paid: " or "Sold for: ") .. Money(math.abs(e.m)), 1, 1, 1)
     end
@@ -401,7 +433,7 @@ local function Tooltip(row)
         GameTooltip:AddLine("Quest item" .. (title and (": " .. title) or (e.qi > 0 and (" (quest " .. e.qi .. ")") or "")), 1, 0.82, 0)
     end
     if e.r and e.k == "quest" then GameTooltip:AddLine("Rewards: " .. e.r:gsub("|", " "):gsub("  +", " "), 0.8, 0.8, 0.8, true) end
-    if e.i then
+    if e.i and not e.from then   -- (a team event's run is in its own data)
         for _, run in ipairs(ns.Ledger.Runs()) do
             if run.id == e.i then GameTooltip:AddLine("In the instance run: " .. tostring(run.n), A[1], A[2], A[3]) break end
         end
@@ -447,6 +479,33 @@ Next.RegisterPage("livefeed", function(body)
     body.period = UI.Dropdown(body, 260, "Period", PeriodChoices, function() return state.period end,
         function(v) state.period, state.char, state.src, state.offset = v, "ALL", "ALL", 0 Redraw() end)
     body.period:SetPoint("TOPRIGHT", 0, -1)
+
+    -- the team's data (today and yesterday), for this session only
+    body.teamBtn = UI.Button(body, 150, "Request team data", function()
+        ns.Ledger.RequestTeam()
+        state.offset = 0
+    end)
+    body.teamBtn:SetPoint("RIGHT", body.period, "LEFT", -8, 0)
+    body.teamBtn:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+        GameTooltip:SetText("Team data")
+        GameTooltip:AddLine("The online team members send their tracking of today and yesterday, to see it all here. "
+            .. "Kept for this session only: a reload or logout drops it again.", 1, 1, 1, true)
+        local T = ns.Ledger.team
+        if T.at then
+            GameTooltip:AddLine(" ")
+            GameTooltip:AddLine("Requested " .. date("%H:%M:%S", T.at), A[1], A[2], A[3])
+            local any = false
+            for key, m in pairs(T.members) do
+                any = true
+                GameTooltip:AddDoubleLine(ns.ShownName(key) .. Grey(" (" .. ns.Ledger.AccountName(m.acc) .. ")"),
+                    ("%d events%s"):format(m.count, m.got < m.n and (" - part %d of %d"):format(m.got, m.n) or ""), 1, 1, 1, 0.8, 0.8, 0.8)
+            end
+            if not any then GameTooltip:AddLine("No answer yet.", 0.6, 0.6, 0.6) end
+        end
+        GameTooltip:Show()
+    end)
+    body.teamBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
     UI.Tooltip(body.period, "Period", "This session (since the last login or /reload, like MMT Live Statistics), today, or an earlier day. Kept for 60 days.")
 
     -- filters
@@ -527,3 +586,4 @@ end)
 
 -- new events: redrawn twice a second at most, while the page is shown
 ns.Ledger.Listen(function() if page and page:IsVisible() then redrawSoon() end end)
+ns.Listen("LEDGER_TEAM", function() if page and page:IsVisible() then redrawSoon() end end)

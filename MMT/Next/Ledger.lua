@@ -162,13 +162,15 @@ local function Pack(e)
     end
     return (table.concat(out, "\t"):gsub("\t+$", ""))
 end
-local function Unpack(line)
+-- chars: the character list the line's number points into (another client's, for team data)
+local function Unpack(line, chars)
+    chars = chars or DB().chars
     local e, i = {}, 1
     for v in (line .. "\t"):gmatch("([^\t]*)\t") do
         local f = FIELDS[i]
         if not f then break end
         if v ~= "" then
-            if f == "c" then e.c = DB().chars[tonumber(v)]
+            if f == "c" then e.c = chars[tonumber(v)]
             elseif NUMERIC[f] then e[f] = tonumber(v)
             else e[f] = tonumber(v) or v end
         end
@@ -176,6 +178,8 @@ local function Unpack(line)
     end
     if e.st then e.st = tostring(e.st) end
     if e.n then e.n = tostring(e.n) end
+    if e.p then e.p = tostring(e.p) end
+    if e.r then e.r = tostring(e.r) end
     return e
 end
 -- an event changed after it was added (a later name, a quest's rewards)
@@ -1449,6 +1453,110 @@ function Ledger.Runs() return DB().runs end
 function Ledger.Lifetime(c) local d = DB() d.life = d.life or {} if c then return d.life[c] end return d.life end
 function Ledger.ZoneName(key) return key and DB().zones[key] or nil end
 function Ledger.Account() return DB().acc end
+
+---------------------------------------------------------------------------
+-- Team data (Live Feed): the other online members send their events of today and
+-- yesterday on request. Kept in memory for this session only - never saved, so
+-- the own data stays the own (a reload or logout drops it).
+--   LFQ:<request id>                      ask the team
+--   LFD:<packed { r = request id, i = part, n = parts, acc, nm = account name,
+--        chars = { team key, ... }, zones = { [zone key] = name }, ev = { line, ... } }>
+---------------------------------------------------------------------------
+local LINES_PER_PART = 400
+local team = { events = {}, members = {} }   -- members[key] = { got, n, count, acc, nm, at }
+Ledger.team = team
+
+local function TeamChanged() ns.Fire("LEDGER_TEAM") end
+
+function Ledger.RequestTeam()
+    team.request = tostring(math.random(100000, 999999))
+    team.events, team.members, team.at = {}, {}, time()
+    ns.SendToTeam("LFQ:" .. team.request, true, "NORMAL")
+    TeamChanged()
+end
+
+-- the answer: today's and yesterday's lines, in parts
+local function Answer(key, request)
+    local d = DB()
+    local lines = {}
+    for _, day in ipairs({ Today(time() - 86400), Today() }) do
+        for _, line in ipairs(d.ev[day] or {}) do lines[#lines + 1] = line end
+    end
+    local zones = {}
+    for _, line in ipairs(lines) do
+        local z = line:match("^[^\t]*\t[^\t]*\t([^\t]*)")
+        if z and z ~= "" then zones[z] = d.zones[z] end
+    end
+    local S = MMT and MMT.StatsDashboard
+    local nm = S and S.AccountName and S.AccountName() or nil
+    local n = math.max(1, math.ceil(#lines / LINES_PER_PART))
+    local target = ns.WhisperTarget(key)
+    for i = 1, n do
+        local part = {}
+        for j = (i - 1) * LINES_PER_PART + 1, math.min(#lines, i * LINES_PER_PART) do part[#part + 1] = lines[j] end
+        local payload = { r = request, i = i, n = n, acc = d.acc, nm = nm, chars = d.chars, ev = part,
+            zones = i == 1 and zones or nil }
+        ns.SendLong("LFD:" .. ns.Pack(ns.Serialize(payload)), target, "BULK")
+    end
+end
+
+local function Receive(key, t)
+    if type(t) ~= "table" or t.r ~= team.request or type(t.ev) ~= "table" or type(t.chars) ~= "table" then return end
+    if t.acc == DB().acc then return end   -- (this account's data is here already)
+    local m = team.members[key] or { got = 0, count = 0 }
+    team.members[key] = m
+    m.n, m.acc, m.nm, m.at = tonumber(t.n) or 1, t.acc, type(t.nm) == "string" and t.nm or nil, time()
+    m.got = m.got + 1
+    if type(t.zones) == "table" then m.zones = t.zones end
+    for _, line in ipairs(t.ev) do
+        if type(line) == "string" then
+            local e = Unpack(line, t.chars)
+            if e.k and e.t then
+                e.acct, e.from = t.acc, key
+                team.events[#team.events + 1] = e
+                m.count = m.count + 1
+            end
+        end
+    end
+    TeamChanged()
+end
+
+ns.Listen("TEAM_MESSAGE", function(key, _, text)
+    if type(text) ~= "string" then return end
+    local request = text:match("^LFQ:(%d+)$")
+    if request then
+        Answer(key, request)
+        return
+    end
+    local body = text:match("^LFD:(.*)$")
+    if body then
+        local plain = ns.Unpack(body)
+        Receive(key, plain and ns.Deserialize(plain))
+    end
+end)
+
+-- the team's events (oldest first per member) that `match` accepts, in [since, before)
+function Ledger.TeamEvents(match, since, before)
+    local out = {}
+    for _, e in ipairs(team.events) do
+        if (not since or e.t >= since) and (not before or e.t < before) and (not match or match(e)) then out[#out + 1] = e end
+    end
+    return out
+end
+-- a team event's zone name (sent along: the zone list of its member)
+function Ledger.TeamZoneName(e)
+    local m = e.from and team.members[e.from]
+    return m and m.zones and e.z and m.zones[e.z] or nil
+end
+-- an account's name: this one's (Statistics), or as its member sent it
+function Ledger.AccountName(acc)
+    if acc == DB().acc then
+        local S = MMT and MMT.StatsDashboard
+        return (S and S.AccountName and S.AccountName()) or "This account"
+    end
+    for _, m in pairs(team.members) do if m.acc == acc and m.nm then return m.nm end end
+    return "Account " .. tostring(acc):sub(1, 4)
+end
 
 -- /mmt debug dump
 function ns.LedgerReport(add)
