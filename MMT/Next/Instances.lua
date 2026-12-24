@@ -357,41 +357,70 @@ function Ledger.InstanceDetails(list)
     return npcs, list2
 end
 
--- the loot table of an NPC over the last recorded instances, all characters (what one
--- character got alone says nothing about the drops): kills, number of instances with it,
--- { money = { times, amount }, { id, n, q, times, a = count, v = vendor price or nil }, ... }
+-- every NPC of the last recorded instances, all characters (what one character got alone
+-- says nothing about the drops): [name] = { kills, seen = instances with it, money = {
+-- times, a }, items = { [id] = { id, n, q, v = vendor price or nil, times, a = count } },
+-- zones = { instance name, ... } the latest first }
 local LOOT_INSTANCES = 30
-function Ledger.NpcLoot(name)
-    local kills, seen, by, out = 0, 0, {}, { money = { times = 0, a = 0 } }
+local function AllDrops()
+    local npcs = {}
     for _, inst in ipairs(Ledger.Instances(function() return true end, 0, nil, LOOT_INSTANCES)) do
-        local k, m, here = {}, {}, false
+        local k, m = {}, {}   -- [npc] = { [character] = kills / corpses with coins }
         for _, r in ipairs(inst.runs) do
             local info = {}
             for _, l in ipairs(r.loot) do info[l[1]] = l end
             for _, v in ipairs(r.npc) do
-                if v[1] == name then
-                    here = true
-                    k[r.c], m[r.c] = (k[r.c] or 0) + v[2], (m[r.c] or 0) + (v[6] or 0)
-                    out.money.a = out.money.a + v[4]
-                    for _, x in ipairs(v[7] or {}) do
-                        local t = by[x[1]]
-                        if not t then t = { id = x[1], times = 0, a = 0 } by[x[1]] = t out[#out + 1] = t end
-                        t.times, t.a = t.times + x[2], t.a + x[3]
-                        local l = info[x[1]]
-                        if l then t.n, t.q, t.v = t.n or (l[2] ~= "" and l[2] or nil), t.q or l[3], t.v or l[5] end
-                    end
+                local name = v[1]
+                local npc = npcs[name]
+                if not npc then npc = { kills = 0, seen = 0, money = { times = 0, a = 0 }, items = {}, zones = {} } npcs[name] = npc end
+                k[name], m[name] = k[name] or {}, m[name] or {}
+                k[name][r.c], m[name][r.c] = (k[name][r.c] or 0) + v[2], (m[name][r.c] or 0) + (v[6] or 0)
+                npc.money.a = npc.money.a + v[4]
+                for _, x in ipairs(v[7] or {}) do
+                    local t = npc.items[x[1]] or { id = x[1], times = 0, a = 0 }
+                    npc.items[x[1]] = t
+                    t.times, t.a = t.times + x[2], t.a + x[3]
+                    local l = info[x[1]]
+                    if l then t.n, t.q, t.v = t.n or (l[2] ~= "" and l[2] or nil), t.q or l[3], t.v or l[5] end
                 end
             end
         end
-        if here then
-            seen = seen + 1
+        for name, by in pairs(k) do
+            local npc, most, coins = npcs[name], 0, 0
             -- every client counts the same kills, and gets its share of the same coins
-            local most, coins = 0, 0
-            for _, n in pairs(k) do most = math.max(most, n) end
-            for _, n in pairs(m) do coins = math.max(coins, n) end
-            kills, out.money.times = kills + most, out.money.times + coins
+            for _, n in pairs(by) do most = math.max(most, n) end
+            for _, n in pairs(m[name]) do coins = math.max(coins, n) end
+            npc.kills, npc.money.times, npc.seen = npc.kills + most, npc.money.times + coins, npc.seen + 1
+            local zone, known = inst.n or "?", false
+            for _, z in ipairs(npc.zones) do if z == zone then known = true end end
+            if not known then npc.zones[#npc.zones + 1] = zone end
         end
     end
-    table.sort(out, function(a, b) if a.times ~= b.times then return a.times > b.times end return a.id < b.id end)
-    return kills, seen, out
+    return npcs
+end
+
+local function ByTimes(a, b)
+    if a.times ~= b.times then return a.times > b.times end
+    return tostring(a.id or a.n) < tostring(b.id or b.n)
+end
+-- the loot table of an NPC: kills, number of instances with it, { money = { times, a }, item, ... }
+function Ledger.NpcLoot(name)
+    local npc = AllDrops()[name]
+    local out = { money = npc and npc.money or { times = 0, a = 0 } }
+    for _, t in pairs(npc and npc.items or {}) do out[#out + 1] = t end
+    table.sort(out, ByTimes)
+    return npc and npc.kills or 0, npc and npc.seen or 0, out
+end
+-- the NPCs an item dropped from: their kills together, { { n, kills, times, a, zones }, ... }
+function Ledger.ItemDrops(id)
+    local kills, out = 0, {}
+    for name, npc in pairs(AllDrops()) do
+        local t = npc.items[id]
+        if t then
+            kills = kills + npc.kills
+            out[#out + 1] = { n = name, kills = npc.kills, times = t.times, a = t.a, zones = npc.zones }
+        end
+    end
+    table.sort(out, ByTimes)
+    return kills, out
 end

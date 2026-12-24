@@ -1562,16 +1562,49 @@ Def({ key = "instances", label = "Instances this hour", needs = "Statistics",
         end
         local npcXP, npcNoXP = Npcs("XP"), Npcs("Items")
         -- the loot table of an NPC, over the half where nothing was clicked: an NPC's opens on
-        -- the left, an item's (of the NPC it dropped from; several: a dropdown) on the right
+        -- the left, an item's (of the NPC it dropped from; several: a dropdown) on the right.
+        -- In it a click on an item shows every NPC that dropped it, a click on one of those its
+        -- loot table; "Back" goes the same way back.
         local function LootTable(left)
             local v = {}
             local drawer, drops, killText, pick
             local names, name, key
+            local item          -- { id, text }: the NPCs of this item are shown instead
+            local by, back      -- their table, the Back button
+            local trail = {}    -- what was shown before: { names, name, item }, ...
+            local Fill
+            local function Go(newNames, newName, newItem)
+                trail[#trail + 1] = { names, name, item }
+                names, name, item = newNames, newName, newItem
+                drops.offset, by.offset = 0, 0
+                Fill()
+            end
+            local function FillNpcs()
+                local kills, list = L.ItemDrops(item.id)
+                drawer.title:SetText(item.text)
+                killText:SetText(("Total kills: |cffffffff%d|r   |cff888888(%s)|r"):format(kills,
+                    #list == 1 and "of the NPC that dropped it" or ("of the %d NPCs that dropped it"):format(#list)))
+                local rows = {}
+                for i, e in ipairs(list) do
+                    local pct = e.kills > 0 and math.min(100, e.times / e.kills * 100) or nil
+                    rows[i] = { e.n, tostring(e.times), pct and (pct < 10 and pct % 1 ~= 0 and ("%.1f%%"):format(pct) or ("%.0f%%"):format(pct)) or "|cff888888-|r",
+                        e.zones[1] .. (#e.zones > 1 and ("|cff888888 +%d|r"):format(#e.zones - 1) or ""),
+                        first = { 1, 1, 1 }, sort = { e.n, e.times, pct or 0, e.zones[1] },
+                        onClick = function() Go({ e.n }, e.n) end,
+                        clickTip = ("%d looted from %d of %d kills"):format(e.a, e.times, e.kills)
+                            .. (#e.zones > 1 and "\nIn: " .. table.concat(e.zones, ", ") or "") .. "\nClick for its loot table" }
+                end
+                by:Fill(rows, "No NPC recorded with it.")
+            end
             local waiting   -- item names / prices asked for: filled again a moment later
-            local function Fill(again)
+            function Fill(again)
+                back:SetShown(#trail > 0)
+                drops:SetShown(item == nil)
+                by:SetShown(item ~= nil)
+                if item then pick:Hide() FillNpcs() return end
                 local kills, seen, list = L.NpcLoot(name)
                 drawer.title:SetText(name)
-                killText:SetText(("Total kills: |cffffffff%d|r   |cff888888(in the last %d recorded instance%s with it)|r"):format(kills, seen, seen == 1 and "" or "s"))
+                killText:SetText(("Total kills: |cffffffff%d|r   |cff888888(in the last %d instance%s with it)|r"):format(kills, seen, seen == 1 and "" or "s"))
                 pick:SetShown(#names > 1)
                 pick.Refresh()
                 drops:ClearAllPoints()
@@ -1592,8 +1625,10 @@ Def({ key = "instances", label = "Instances this hour", needs = "Statistics",
                         local ok, n, _, q, _, _, _, _, _, _, _, price = pcall(GetInfo, e.id)
                         if ok and n then e.n, e.q, e.v = e.n or n, e.q or q, e.v or price else missing = true end
                     end
-                    local row = Row(Next.FeedText.Item({ s = e.id, n = e.n, q = e.q, a = 1 }):gsub("^1 x ", ""), e.times, e.v and e.v * e.a, e.n or "")
-                    row.link, row.linkTip = "item:" .. e.id, ("%d looted from %d corpses"):format(e.a, e.times)
+                    local text = Next.FeedText.Item({ s = e.id, n = e.n, q = e.q, a = 1 }):gsub("^1 x ", "")
+                    local row = Row(text, e.times, e.v and e.v * e.a, e.n or "")
+                    row.link, row.linkTip = "item:" .. e.id, ("%d looted from %d corpses\nClick to see every NPC that dropped it"):format(e.a, e.times)
+                    row.onClick = function() Go(nil, nil, { id = e.id, text = text }) end
                 end
                 table.sort(rows, function(a, b) if a.sort[2] ~= b.sort[2] then return a.sort[2] > b.sort[2] end return tostring(a.sort[1]) < tostring(b.sort[1]) end)
                 drops:Fill(rows, "No loot recorded from it yet.")
@@ -1609,6 +1644,9 @@ Def({ key = "instances", label = "Instances this hour", needs = "Statistics",
                     killText = UI.Label(drawer, "")
                     killText:SetPoint("TOPLEFT", 14, -38)
                     killText:SetTextColor(0.75, 0.75, 0.75)
+                    killText:SetWidth(drawer.width - 60)
+                    killText:SetJustifyH("LEFT")
+                    killText:SetWordWrap(false)
                     pick = UI.Dropdown(drawer, drawer.width, "Dropped by", function()
                         local l = {}
                         for i, n in ipairs(names or {}) do l[i] = { value = n, text = n } end
@@ -1616,9 +1654,19 @@ Def({ key = "instances", label = "Instances this hour", needs = "Statistics",
                     end, function() return name end, function(n) name = n Fill() end)
                     pick:SetPoint("TOPLEFT", 14, -56)
                     drops = Table(drawer, drawer.width, { { "Item", 0 }, { "Times", 172 }, { "% drop", 217 }, { "Vendor worth", 272 }, noAction = true }, 17, true, true)
+                    by = Table(drawer, drawer.width, { { "NPC", 0 }, { "Times", 152 }, { "% drop", 197 }, { "Zone", 249 }, noAction = true }, 18, true, true)
+                    by:SetPoint("TOPLEFT", 14, -58)
+                    back = UI.TextButton(drawer, "<  Back", function()
+                        local t = table.remove(trail)
+                        if t then names, name, item = t[1], t[2], t[3] Fill() end
+                    end, 60)
+                    back:SetPoint("TOPRIGHT", -8, -32)
                 end
-                if drawer:IsShown() and key == id then drawer:Close() return end
-                names, name, key = list, list[1], id
+                -- the same line again closes it (after following links: back to that line first)
+                if drawer:IsShown() and key == id and #trail == 0 then drawer:Close() return end
+                names, name, key, item = list, list[1], id, nil
+                trail = {}
+                drops.offset = 0
                 Fill()
                 drawer:Open()
             end
