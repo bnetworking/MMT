@@ -339,7 +339,7 @@ local function Table(parent, width, columns, maxRows, sortable, scroll)
             row:SetShown(e ~= nil)
             row.key = e and e.reveal
             row.onClick, row.onDouble, row.clickTip = e and e.onClick, e and e.onDouble, e and e.clickTip
-            local nested = e and (e.children and 16 or e.isChild and 34) or 0
+            local nested = e and (e.children and 16 or e.isChild and (columns.childIndent or 34)) or 0
             if (row.nested or 0) ~= nested then   -- the first cell moves in
                 row.nested = nested
                 local nextX = columns[2] and columns[2][2] or (width - 24)
@@ -353,7 +353,7 @@ local function Table(parent, width, columns, maxRows, sortable, scroll)
                     if self.onToggle then self.onToggle() else self:Fill(self.lastList, self.lastEmpty) end
                 end
                 row.onDouble = row.onClick   -- (a quick second click comes as a double-click)
-                row.clickTip = self.open[e.id] and "Click to hide its characters" or "Click to show its characters"
+                row.clickTip = ("Click to %s its %s"):format(self.open[e.id] and "hide" or "show", e.what or "characters") .. (e.tip and "\n" .. e.tip or "")
             end
             row.hit:SetShown((row.key ~= nil or row.onClick ~= nil) and r <= maxRows)
             row.action, row.actionTip = e and e.action, e and e.actionTip
@@ -764,7 +764,8 @@ local function Feed(name, wanted, range)
 end
 
 -- Gold by source (the ledger): one line per source with its earned, spent and total of
--- the period; the biggest ones, the rest added up in "Other"
+-- the period; the biggest ones, the rest added up in "Other". A line folds open into the
+-- profiles / accounts / characters (as the panel's "Aggregate by") its gold is from.
 local SOURCE_ROWS = 8
 local function SourceBlock(parent, width)
     local b = CreateFrame("Frame", nil, parent)
@@ -809,10 +810,12 @@ local function SourceBlock(parent, width)
         GameTooltip:Show()
     end)
     upd:HookScript("OnLeave", function() GameTooltip:Hide() end)
-    local tbl = Table(b, width, { { "Source", 0 }, { "Earned", 98 }, { "Spent", 193 }, { "Total", 288 }, noAction = true }, SOURCE_ROWS, true)
+    local tbl = Table(b, width, { { "Source", 0 }, { "Earned", 110 }, { "Spent", 202 }, { "Total", 294 }, noAction = true, childIndent = 26 }, SOURCE_ROWS, true, true)
+    b.table = tbl
     local function Signed(v) return (v < 0 and "-" or "") .. Money(math.abs(v)) end
     -- heading: above the table (beside the chart), else none (beside the gold table)
-    function b:Draw(range, heading)
+    -- aggregate: PROFILE | ACCOUNT | CHAR
+    function b:Draw(range, heading, aggregate)
         local L = ns.Ledger
         local by, first = {}, nil
         if L and L.MoneySources then
@@ -820,11 +823,19 @@ local function SourceBlock(parent, width)
             by, first = L.MoneySources(range, Next.FilterMatcher())
         end
         local names = Next.FeedText and Next.FeedText.SOURCE or {}
-        local list, other = {}, { 0, 0, n = 0, names = {} }
-        local function ToOther(e, name) other[1], other[2], other.n = other[1] + e[1], other[2] + e[2], other.n + 1 other.names[#other.names + 1] = name end
+        local list, other = {}, { 0, 0, n = 0, names = {}, chars = {} }
+        local function ToOther(e, name)
+            other[1], other[2], other.n = other[1] + e[1], other[2] + e[2], other.n + 1
+            other.names[#other.names + 1] = name
+            for char, x in pairs(e.chars) do
+                local c = other.chars[char] or { 0, 0, acc = x.acc }
+                other.chars[char] = c
+                c[1], c[2] = c[1] + x[1], c[2] + x[2]
+            end
+        end
         for st, e in pairs(by) do
             if st == "other" then ToOther(e)
-            else list[#list + 1] = { e[1], e[2], name = st == "team" and "Team transfer" or st == "loot" and "Looted" or names[st] or st } end
+            else list[#list + 1] = { e[1], e[2], chars = e.chars, name = st == "team" and "Team transfer" or st == "loot" and "Looted" or names[st] or st } end
         end
         table.sort(list, function(x, y)
             if x[1] + x[2] ~= y[1] + y[2] then return x[1] + x[2] > y[1] + y[2] end
@@ -836,14 +847,55 @@ local function SourceBlock(parent, width)
             ToOther(e, e.name)
         end
         local rows = {}
-        local function Row(name, e, last)
+        local function Line(name, e, last)
             local total = e[1] - e[2]
-            rows[#rows + 1] = { name, e[1] > 0 and Money(e[1]) or "|cff888888-|r", e[2] > 0 and Money(e[2]) or "|cff888888-|r",
+            return { name, e[1] > 0 and Money(e[1]) or "|cff888888-|r", e[2] > 0 and Money(e[2]) or "|cff888888-|r",
                 (total < 0 and "|cffee6666" or "|cff66dd66") .. Signed(total) .. "|r", first = { 1, 1, 1 },
                 sort = { last and "\255" or name, e[1], e[2], total } }
         end
+        -- where a source's gold is from: its characters, added up per profile / account
+        local accounts = {}
+        local S = Stats()
+        for _, a in ipairs(aggregate == "ACCOUNT" and S and S.FlowData and S.FlowData().accounts or {}) do accounts[a.id] = a.name end
+        local function Children(e)
+            local groups, byName = {}, {}
+            local function AddTo(name, x, key)
+                local g = byName[key or name]
+                if not g then g = { 0, 0, name = name, key = key } byName[key or name] = g groups[#groups + 1] = g end
+                g[1], g[2] = g[1] + x[1], g[2] + x[2]
+            end
+            for char, x in pairs(e.chars) do
+                if aggregate == "ACCOUNT" then AddTo(accounts[x.acc] or (L and L.AccountName(x.acc)) or "?", x)
+                elseif aggregate == "PROFILE" then
+                    local profiles = ns.ProfilesOf(char)
+                    for _, name in ipairs(profiles) do AddTo(name, x) end
+                    if #profiles == 0 then AddTo("No profile", x) end
+                else AddTo(ns.ShownName(char), x, char) end
+            end
+            table.sort(groups, function(x, y)   -- the biggest first
+                if x[1] + x[2] ~= y[1] + y[2] then return x[1] + x[2] > y[1] + y[2] end
+                return x.name < y.name
+            end)
+            local out = {}
+            for i, g in ipairs(groups) do
+                out[i] = Line(g.name, g)
+                out[i].first, out[i].color, out[i].reveal = nil, { 0.72, 0.72, 0.72 }, g.key
+            end
+            return out
+        end
+        local function Row(name, e, last)
+            local row = Line(name, e, last)
+            row.id, row.children = name, Children(e)
+            row.what = aggregate == "ACCOUNT" and "accounts" or aggregate == "PROFILE" and "profiles" or "characters"
+            rows[#rows + 1] = row
+            return row
+        end
         for _, e in ipairs(list) do Row(e.name, e) end
-        if other.n > 0 then Row("Other", other, true) end
+        if other.n > 0 then
+            local row = Row("Other", other, true)
+            table.sort(other.names)
+            if #other.names > 0 then row.tip = "Includes: " .. table.concat(other.names, ", ") end
+        end
         tbl:Fill(rows, "Nothing recorded in this period.")
         self.head:SetText(heading and ("By source, " .. range.text) or "")
         since = first
@@ -1080,6 +1132,7 @@ Def({ key = "gold", label = "Total gold", needs = "Statistics",
         local byAcc, byProf = Grouped("Account", "Profiles"), Grouped("Profile", "Account")
         local wideFlow, halfFlow = FlowBlock(p, Next.PAGE_W, 200), FlowBlock(p, HALF)
         local sources = SourceBlock(p, HALF)
+        sources.table.onToggle = function() p:Refresh() end   -- (its height changes)
         local flow = wideFlow   -- the one in use
         local range, sum   -- of the last Refresh: the period and FlowOf(range)
 
@@ -1292,7 +1345,7 @@ Def({ key = "gold", label = "Total gold", needs = "Statistics",
             local beside = flow == halfFlow   -- chart and sources side by side, below the table
             wideFlow:SetShown(not beside)
             halfFlow:SetShown(beside)
-            sources:Draw(range, beside)
+            sources:Draw(range, beside, aggregate)
             sources:ClearAllPoints()
             flow:ClearAllPoints()
             local tableH, h = tbl:GetHeight(), nil

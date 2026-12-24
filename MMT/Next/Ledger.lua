@@ -2647,7 +2647,7 @@ local function SessionSums()
     return session
 end
 
--- { [source] = { earned, spent } } of the range (Next.FilterRange) for the characters
+-- { [source] = { earned, spent, chars = { [character] = { earned, spent, acc } } } } of the range (Next.FilterRange) for the characters
 -- match(key, account) accepts, and the first day anything was recorded
 function Ledger.MoneySources(range, match)
     local d = DB()
@@ -2656,9 +2656,12 @@ function Ledger.MoneySources(range, match)
         for char, by in pairs(sums) do
             if match(char, acc) then
                 for st, x in pairs(by) do
-                    local o = out[st] or { 0, 0 }
+                    local o = out[st] or { 0, 0, chars = {} }
                     out[st] = o
                     o[1], o[2] = o[1] + x[1], o[2] + x[2]
+                    local c = o.chars[char] or { 0, 0, acc = acc }
+                    o.chars[char] = c
+                    c[1], c[2] = c[1] + x[1], c[2] + x[2]
                 end
             end
         end
