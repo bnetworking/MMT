@@ -213,7 +213,12 @@ local function Table(parent, width, columns, maxRows, sortable, scroll)
         row.hit:SetScript("OnDoubleClick", function() if row.onDouble then row.onDouble() end end)
         row.hit:SetScript("OnEnter", function(self)
             if row.onClick then
-                if row.clickTip then
+                if row.link then
+                    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+                    pcall(GameTooltip.SetHyperlink, GameTooltip, row.link)
+                    if row.linkTip then GameTooltip:AddLine(row.linkTip, 0.8, 0.8, 0.8, true) end
+                    GameTooltip:Show()
+                elseif row.clickTip then
                     GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
                     GameTooltip:SetText(row.clickTip, 1, 1, 1)
                     GameTooltip:Show()
@@ -338,7 +343,8 @@ local function Table(parent, width, columns, maxRows, sortable, scroll)
             local e = list[off + r]
             row:SetShown(e ~= nil)
             row.key = e and e.reveal
-            row.onClick, row.onDouble, row.clickTip = e and e.onClick, e and e.onDouble, e and e.clickTip
+            row.link, row.linkTip = e and e.link, e and e.linkTip   -- hover: the item's tooltip
+            row.onClick, row.onDouble, row.clickTip = e and (e.onClick or e.link and function() end), e and e.onDouble, e and e.clickTip
             local nested = e and (e.children and 16 or e.isChild and (columns.childIndent or 34)) or 0
             if (row.nested or 0) ~= nested then   -- the first cell moves in
                 row.nested = nested
@@ -412,6 +418,43 @@ local function QuickChecks(parent, width, list)
     function q:Refresh() for _, c in ipairs(checks) do c.Refresh() end end
     return q
 end
+-- a drawer over the right half of a panel: d.title, d.width (for its content, from
+-- (14, -44) down), d:Open(), d:Close(), d.onToggle(open). One open at a time.
+local function Drawer(p)
+    local d = CreateFrame("Frame", nil, p)
+    d:SetFrameLevel(p:GetFrameLevel() + 40)
+    d:SetSize(HALF + 10, PANEL_H + p.top)
+    d:SetPoint("TOPRIGHT", 0, p.top)
+    d:EnableMouse(true)
+    d:EnableMouseWheel(true)   -- (the table below doesn't scroll along)
+    d:SetScript("OnMouseWheel", function() end)
+    UI.Fill(d, 0.07, 0.07, 0.08, 1)
+    UI.Border(d, A[1], A[2], A[3], 0.5)
+    d.width = HALF + 10 - 28
+    d.title = UI.Label(d, "", "GameFontNormalLarge")
+    d.title:SetPoint("TOPLEFT", 14, -12)
+    d.title:SetTextColor(1, 1, 1)
+    d.title:SetWidth(d.width - 80)
+    d.title:SetJustifyH("LEFT")
+    d.title:SetWordWrap(false)
+    local close = UI.TextButton(d, "Minimize  >", function() d:Close() end, 74)
+    close:SetPoint("TOPRIGHT", -8, -10)
+    d:Hide()
+    function d:Close()
+        self:Hide()
+        if p.drawer == self then p.drawer = nil end
+        if self.onToggle then self.onToggle(false) end
+    end
+    function d:Open()
+        if p.drawer and p.drawer ~= self then p.drawer:Close() end
+        local new = not self:IsShown()
+        p.drawer = self
+        self:Show()
+        if self.onToggle then self.onToggle(true) end
+        if new then Next.SlideIn(self, -40) end
+    end
+    return d
+end
 local function Panel(parent, title, quick)
     local p = CreateFrame("Frame", nil, parent)
     p:SetWidth(Next.PAGE_W)
@@ -434,36 +477,16 @@ local function Panel(parent, title, quick)
         edge:SetAllPoints()
         UI.Border(edge, A[1], A[2], A[3], 0.9)
         edge:Hide()
-        local function Toggle()
+        btn:SetScript("OnClick", function()
             if not d then
-                d = CreateFrame("Frame", nil, p)
-                d:SetFrameLevel(p:GetFrameLevel() + 40)
-                d:SetSize(HALF + 10, PANEL_H + p.top)
-                d:SetPoint("TOPRIGHT", 0, p.top)
-                d:EnableMouse(true)
-                d:EnableMouseWheel(true)   -- (the table below doesn't scroll along)
-                d:SetScript("OnMouseWheel", function() end)
-                UI.Fill(d, 0.07, 0.07, 0.08, 1)
-                UI.Border(d, A[1], A[2], A[3], 0.5)
-                local h = UI.Label(d, "Quick Settings", "GameFontNormalLarge")
-                h:SetPoint("TOPLEFT", 14, -12)
-                h:SetTextColor(1, 1, 1)
-                local close = UI.TextButton(d, "Minimize  >", function() Toggle() end, 74)
-                close:SetPoint("TOPRIGHT", -8, -10)
-                local w = HALF + 10 - 28
-                d.content = type(quick) == "function" and quick(d, w) or QuickChecks(d, w, quick)
+                d = Drawer(p)
+                d.title:SetText("Quick Settings")
+                d.content = type(quick) == "function" and quick(d, d.width) or QuickChecks(d, d.width, quick)
                 d.content:SetPoint("TOPLEFT", 14, -44)
-                d:Hide()
+                d.onToggle = function(open) edge:SetShown(open) end
             end
-            local open = not d:IsShown()
-            d:SetShown(open)
-            edge:SetShown(open)
-            if open then
-                d.content:Refresh()
-                Next.SlideIn(d, -40)
-            end
-        end
-        btn:SetScript("OnClick", Toggle)
+            if d:IsShown() then d:Close() else d.content:Refresh() d:Open() end
+        end)
         function p:RefreshQuick() if d and d:IsShown() then d.content:Refresh() end end
     end
     return p
@@ -763,6 +786,45 @@ local function Feed(name, wanted, range)
     return f.list
 end
 
+-- "Updated 5 min ago": when the other accounts' figures came last; hover: per account,
+-- click: ask now. at() = { [account] = time }, ask(), since() = first day recorded or nil
+local function TeamNote(parent, title, at, ask, since)
+    local upd = UI.TextButton(parent, "", nil, 150)
+    upd.label:ClearAllPoints()
+    upd.label:SetPoint("RIGHT")
+    local function Age(t) return time() - t < 60 and "just now" or Ago(t) end
+    local function Times() return ns.Ledger and at() or {} end
+    function upd.Update()
+        local newest
+        for _, t in pairs(Times()) do if not newest or t > newest then newest = t end end
+        upd.label:SetText(newest and ("Updated " .. Age(newest)) or "No team data yet")
+        upd:SetWidth(upd.label:GetStringWidth() + 4)
+    end
+    upd:SetScript("OnClick", function()
+        if not ns.Ledger then return end
+        ask()
+        upd.label:SetText("Asking the team ...")
+        C_Timer.After(4, upd.Update)   -- (nobody answered: the old time again)
+    end)
+    upd:HookScript("OnEnter", function(self)
+        local times, first = Times(), since and since()
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:SetText(title, 1, 1, 1)
+        GameTooltip:AddLine("Received from the other accounts and kept, so they count while offline too.", 0.8, 0.8, 0.8, true)
+        local S = Stats()
+        for _, a in ipairs(S and S.FlowData and S.FlowData().accounts or {}) do
+            local t = times[a.id]
+            GameTooltip:AddDoubleLine(a.name, a.own and "this account" or t and (Age(t) .. date("  (%Y-%m-%d %H:%M)", t)) or "nothing received yet",
+                1, 1, 1, 0.75, 0.75, 0.75)
+        end
+        if first then GameTooltip:AddLine("Recorded on this account since " .. first .. ".", 0.6, 0.6, 0.6, true) end
+        GameTooltip:AddLine("Click to ask the team now.", A[1], A[2], A[3])
+        GameTooltip:Show()
+    end)
+    upd:HookScript("OnLeave", function() GameTooltip:Hide() end)
+    return upd
+end
+
 -- Gold by source (the ledger): one line per source with its earned, spent and total of
 -- the period; the biggest ones, the rest added up in "Other". A line folds open into the
 -- profiles / accounts / characters (as the panel's "Aggregate by") its gold is from.
@@ -775,41 +837,9 @@ local function SourceBlock(parent, width)
     b.head:SetTextColor(A[1], A[2], A[3])
     b.note = UI.Label(b, "")
     b.note:SetTextColor(0.55, 0.55, 0.55)
-    -- when the other accounts' figures came last; hover: per account, click: ask now
     local since
-    local upd = UI.TextButton(b, "", nil, 150)
-    upd.label:ClearAllPoints()
-    upd.label:SetPoint("RIGHT")
-    local function Age(at) return time() - at < 60 and "just now" or Ago(at) end
-    local function UpdateNote()
-        local newest
-        for _, at in pairs(ns.Ledger and ns.Ledger.MoneySourcesAt and ns.Ledger.MoneySourcesAt() or {}) do
-            if not newest or at > newest then newest = at end
-        end
-        upd.label:SetText(newest and ("Updated " .. Age(newest)) or "No team data yet")
-        upd:SetWidth(upd.label:GetStringWidth() + 4)
-    end
-    upd:SetScript("OnClick", function()
-        if not ns.Ledger then return end
-        ns.Ledger.AskMoneySources(true)
-        upd.label:SetText("Asking the team ...")
-        C_Timer.After(4, UpdateNote)   -- (nobody answered: the old time again)
-    end)
-    upd:HookScript("OnEnter", function(self)
-        local at = ns.Ledger and ns.Ledger.MoneySourcesAt and ns.Ledger.MoneySourcesAt() or {}
-        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-        GameTooltip:SetText("Gold by source", 1, 1, 1)
-        GameTooltip:AddLine("Received from the other accounts and kept, so they count while offline too.", 0.8, 0.8, 0.8, true)
-        local S = Stats()
-        for _, a in ipairs(S and S.FlowData and S.FlowData().accounts or {}) do
-            GameTooltip:AddDoubleLine(a.name, a.own and "this account" or at[a.id] and (Age(at[a.id]) .. date("  (%Y-%m-%d %H:%M)", at[a.id])) or "nothing received yet",
-                1, 1, 1, 0.75, 0.75, 0.75)
-        end
-        if since then GameTooltip:AddLine("Recorded on this account since " .. since .. ".", 0.6, 0.6, 0.6, true) end
-        GameTooltip:AddLine("Click to ask the team now.", A[1], A[2], A[3])
-        GameTooltip:Show()
-    end)
-    upd:HookScript("OnLeave", function() GameTooltip:Hide() end)
+    local upd = TeamNote(b, "Gold by source", function() return ns.Ledger.MoneySourcesAt() end, function() ns.Ledger.AskMoneySources(true) end,
+        function() return since end)
     local tbl = Table(b, width, { { "Source", 0 }, { "Earned", 110 }, { "Spent", 202 }, { "Total", 294 }, noAction = true, childIndent = 26 }, SOURCE_ROWS, true, true)
     b.table = tbl
     local function Signed(v) return (v < 0 and "-" or "") .. Money(math.abs(v)) end
@@ -899,7 +929,7 @@ local function SourceBlock(parent, width)
         tbl:Fill(rows, "Nothing recorded in this period.")
         self.head:SetText(heading and ("By source, " .. range.text) or "")
         since = first
-        UpdateNote()
+        upd.Update()
         -- (beside the chart there is only room for the update note; its tooltip tells since when)
         self.note:SetText(not heading and first and range.d1 < first and ("Recorded since " .. first) or "")
         self.note:ClearAllPoints()
@@ -1495,34 +1525,195 @@ Def({ key = "instances", label = "Instances this hour", needs = "Statistics",
     end,
     Panel = function(parent)
         local S = Stats()
-        local p = Panel(parent, "Instances entered", S and {
+        local p = Panel(parent, "Last instances", S and {
             { "Ask if a re-entered instance is the same", function() return S.Get("askSameInstance") ~= false end, function(v) S.Set("askSameInstance", v) end,
-              "On entering an instance: new or the same one, its visit number, and how many instances this account entered in the last hour." },
+              "On entering an instance: new or the same one, its visit number, and how many instances this account entered in the last hour. The answer also counts here." },
         })
-        local tbl = Table(p, Next.PAGE_W, { { "Entered", 0 }, { "Instance", 130 }, { "Character", 330 }, { "Account", 480 }, { "Time inside", 590 }, { "Frees up at", 690 } }, 20, true, true)
-        tbl:SetPoint("TOPLEFT", 0, p.top)
-        local note = UI.Label(p, "Instance entries and the hourly limit are known for this account only.")
-        note:SetPoint("TOPLEFT", tbl, "BOTTOMLEFT", 0, -14)
-        note:SetTextColor(0.55, 0.55, 0.55)
+        local L = ns.Ledger
+        local COUNT, TOP = 5, 5
+        -- two versions of each table: with XP, and for level 60 / grey mobs (no XP at all in
+        -- the instances shown) with kills and items instead
+        local function Runs(c4, c5)
+            local t = Table(p, Next.PAGE_W, { { "Instance", 0 }, { "Entered", 190 }, { "Duration", 290 }, { c4, 365 }, { c5, 440 }, { "Gold", 520 }, { "Gold/Hr", 610 }, { "Profile", 700 }, noAction = true }, 11, true, true)
+            t:SetPoint("TOPLEFT", 0, p.top)
+            t.onToggle = function() p:Refresh() end
+            return t
+        end
+        local withXP, noXP = Runs("XP", "XP/Hr"), Runs("Kills", "Items looted")
+        noXP.open = withXP.open
+        local upd = TeamNote(p, "Instances", function() return L.RunsAt() end, function() L.AskRuns(true) end)
+        local function Heading(text)
+            local h = UI.Label(p, text, "GameFontNormal")
+            h:SetTextColor(A[1], A[2], A[3])
+            return h
+        end
+        local itemHead, npcHead = Heading("Most valuable items"), Heading("Most killed NPCs")
+        local itemNote = UI.Label(p, "")
+        itemNote:SetPoint("LEFT", itemHead, "RIGHT", 10, 0)
+        itemNote:SetTextColor(0.55, 0.55, 0.55)
+        local items = Table(p, HALF, { { "Item", 0 }, { "Value", 185 }, { "Source", 270 }, noAction = true }, TOP)
+        items:SetPoint("TOPLEFT", itemHead, "BOTTOMLEFT", 0, -6)
+        local function Npcs(c3)
+            local t = Table(p, HALF, { { "NPC", 0 }, { "Kills", 170 }, { c3, 225 }, { "Gold", 300 }, noAction = true }, TOP, true)
+            t:SetPoint("TOPLEFT", npcHead, "BOTTOMLEFT", 0, -6)
+            return t
+        end
+        local npcXP, npcNoXP = Npcs("XP"), Npcs("Items")
+        -- an NPC clicked: what its corpses held
+        local lootOf, drawer, drops, killText
+        local FillLoot
+        local function ShowLoot(name)
+            if not drawer then
+                drawer = Drawer(p)
+                killText = UI.Label(drawer, "")
+                killText:SetPoint("TOPLEFT", 14, -38)
+                killText:SetTextColor(0.75, 0.75, 0.75)
+                drops = Table(drawer, drawer.width, { { "Item", 0 }, { "Times", 172 }, { "% drop", 217 }, { "Vendor worth", 272 }, noAction = true }, 18, true, true)
+                drops:SetPoint("TOPLEFT", 14, -58)
+            end
+            if drawer:IsShown() and lootOf == name then drawer:Close() return end
+            lootOf = name
+            FillLoot()
+            drawer:Open()
+        end
+        local waiting   -- item names / prices asked for: filled again a moment later
+        function FillLoot(again)
+            local kills, seen, list = L.NpcLoot(lootOf)
+            drawer.title:SetText(lootOf)
+            killText:SetText(("Total kills: |cffffffff%d|r   |cff888888(in the last %d recorded instance%s with it)|r"):format(kills, seen, seen == 1 and "" or "s"))
+            local rows, missing = {}, false
+            local function Row(text, times, worth, name)
+                local pct = kills > 0 and math.min(100, times / kills * 100) or nil
+                local row = { text, tostring(times), pct and (pct < 10 and pct % 1 ~= 0 and ("%.1f%%"):format(pct) or ("%.0f%%"):format(pct)) or "|cff888888-|r",
+                    worth and worth > 0 and Money(worth) or "|cff888888-|r", sort = { name, times, pct or 0, worth or 0 } }
+                rows[#rows + 1] = row
+                return row
+            end
+            if list.money.times > 0 then Row("|cffffd100Money|r", list.money.times, list.money.a, "money") end
+            local GetInfo = C_Item and C_Item.GetItemInfo
+            for _, e in ipairs(list) do
+                if GetInfo and (not e.n or not e.v) then
+                    -- (the game's own item data: name, quality, vendor price)
+                    local ok, n, _, q, _, _, _, _, _, _, _, v = pcall(GetInfo, e.id)
+                    if ok and n then e.n, e.q, e.v = e.n or n, e.q or q, e.v or v else missing = true end
+                end
+                local row = Row(Next.FeedText.Item({ s = e.id, n = e.n, q = e.q, a = 1 }):gsub("^1 x ", ""), e.times, e.v and e.v * e.a, e.n or "")
+                row.link, row.linkTip = "item:" .. e.id, ("%d looted from %d corpses"):format(e.a, e.times)
+            end
+            table.sort(rows, function(a, b) if a.sort[2] ~= b.sort[2] then return a.sort[2] > b.sort[2] end return tostring(a.sort[1]) < tostring(b.sort[1]) end)
+            drops:Fill(rows, "No loot recorded from it yet.")
+            if missing and not again and not waiting then
+                waiting = true
+                C_Timer.After(1.5, function() waiting = false if drawer:IsShown() then FillLoot(true) end end)
+            end
+        end
+        local function PerHour(v, sec) return sec >= 60 and math.floor(v / sec * 3600 + 0.5) or nil end
+        local DASH = "|cff888888-|r"
+        local function Gold(v) return v == 0 and DASH or (v < 0 and "|cffee6666-" or "") .. Money(math.abs(v)) .. (v < 0 and "|r" or "") end
+        -- the profile an instance was run with: most of its characters say; older runs didn't
+        -- keep it: the profile most of the characters are in (the active one first)
+        local function ProfileOf(inst)
+            local count, best = {}, nil
+            for _, r in ipairs(inst.runs) do if r.p then count[r.p] = (count[r.p] or 0) + 1 end end
+            if not next(count) then
+                for _, r in ipairs(inst.runs) do for _, name in ipairs(ns.ProfilesOf(r.c)) do count[name] = (count[name] or 0) + 1 end end
+            end
+            for name, n in pairs(count) do
+                if not best or n > count[best] or (n == count[best] and (name == ns.profileName or (best ~= ns.profileName and name < best))) then best = name end
+            end
+            return best
+        end
         function p:Refresh()
             local cap, hour = 5, {}
             if S then cap, hour = S.Instances() end
             local n = #hour
-            p.summary:SetText(S and (("%d of %d used in the last hour%s"):format(n, cap,
+            p.summary:SetText(S and (("%d of %d entered in the last hour%s"):format(n, cap,
                 n >= cap and ("; |cffff6666the next one at %s|r"):format(date("%H:%M", hour[n - cap + 1].enter + 3600)) or "")) or "")
-            local range, match, now = Next.FilterRange(), Next.FilterMatcher(), time()
-            local rows = {}
-            for _, e in ipairs(S and S.InstanceRuns and S.InstanceRuns(range.from, range.before) or {}) do
-                if match(e.key) then
-                    -- an entry takes up its slot of the hourly limit until an hour after it
-                    local frees = e.enter + 3600
-                    rows[#rows + 1] = { When(e.enter), e.name or "?", ns.ShownName(e.key), (AccountCell(e.key)), (e.t or 0) > 0 and Remaining(e.t) or "|cff888888-|r",
-                        frees > now and date("%H:%M", frees) or "|cff888888-|r", first = { 1, 1, 1 }, reveal = e.key, revealCol = 3,
-                        sort = { e.enter, e.name, ns.ShownName(e.key), select(2, AccountCell(e.key)), e.t or 0, frees > now and frees or 0 } }
-                end
+            local range = Next.FilterRange()
+            local list = {}
+            if L and L.Instances then
+                L.AskRuns()
+                list = L.Instances(Next.FilterMatcher(), range.from, range.before, COUNT)
             end
-            tbl:Fill(rows, S and "No instance entered in this period." or "Needs the Statistics module.")
-            p:SetHeight(-p.top + tbl:GetHeight() + 30)
+            local anyXP = false
+            for _, inst in ipairs(list) do if inst.x > 0 then anyXP = true end end
+            local tbl, other = withXP, noXP
+            if not anyXP then tbl, other = noXP, withXP end
+            tbl:Show() other:Hide()
+            local rows = {}
+            for i, inst in ipairs(list) do
+                -- an instance without XP among others with XP: its kills and items in the XP columns
+                local function Cells(name, t, last)
+                    local c4, c5, s4, s5
+                    if not anyXP then c4, c5, s4, s5 = tostring(t.k), tostring(t.i), t.k, t.i
+                    elseif inst.x > 0 then
+                        local hr = PerHour(t.x, t.sec)
+                        c4, c5, s4, s5 = t.x > 0 and Group(t.x) or DASH, hr and hr > 0 and Group(hr) or DASH, t.x, hr or 0
+                    else c4, c5, s4, s5 = ("|cffaaaaaa%d kills|r"):format(t.k), ("|cffaaaaaa%d items|r"):format(t.i), 0, 0 end
+                    local gh = PerHour(t.g, t.sec)
+                    return { name, date("%m-%d %H:%M", t.s), t.sec >= 60 and Remaining(t.sec) or "< 1m", c4, c5, Gold(t.g), gh and Gold(gh) or DASH, last or DASH,
+                        sort = { name, t.s, t.sec, s4, s5, t.g, gh or 0, last } }
+                end
+                local byChar, children = {}, {}
+                for _, r in ipairs(inst.runs) do
+                    local c = byChar[r.c]
+                    if not c then
+                        c = { c = r.c, s = r.s, sec = 0, x = 0, g = 0, k = 0, i = 0 }
+                        byChar[r.c] = c
+                        children[#children + 1] = c
+                    end
+                    c.s = math.min(c.s, r.s)
+                    c.sec, c.x, c.g, c.k, c.i = c.sec + r.sec, c.x + r.x, c.g + r.g, c.k + r.k, c.i + r.i
+                end
+                table.sort(children, function(a, b) return ns.ShownName(a.c) < ns.ShownName(b.c) end)
+                for j, c in ipairs(children) do
+                    children[j] = Cells(ns.ShownName(c.c), c, select(2, AccountCell(c.c)))
+                    children[j].color, children[j].reveal = { 0.72, 0.72, 0.72 }, c.c
+                end
+                local row = Cells((inst.n or "?") .. (inst.e and "" or "  |cff66dd66now|r"), inst, ProfileOf(inst))
+                row.id, row.children, row.color = (inst.map or 0) .. ":" .. inst.s, children, { 1, 1, 1 }
+                rows[i] = row
+            end
+            tbl:Fill(rows, L and "No instance entered in this period (recorded since mmtnext)." or "")
+            local h = -p.top + tbl:GetHeight()
+            upd:ClearAllPoints()
+            upd:SetPoint("TOPRIGHT", tbl, "BOTTOMRIGHT", 0, -1)
+            upd.Update()
+            itemHead:ClearAllPoints()
+            itemHead:SetPoint("TOPLEFT", 0, -h - 24)
+            npcHead:ClearAllPoints()
+            npcHead:SetPoint("TOPLEFT", HALF + 20, -h - 24)
+            -- below: of the instances above
+            local npcs, loot = {}, {}
+            if L and L.InstanceDetails then npcs, loot = L.InstanceDetails(list) end
+            local irows, vendor = {}, false
+            local T = Next.FeedText
+            for i = 1, math.min(TOP, #loot) do
+                local e = loot[i]
+                local src = e.r[1] and (T.SOURCE[e.r[1]] or e.r[1]) or DASH
+                if not e.auction then vendor = true end
+                irows[i] = { T.Item({ s = e.id, n = e.n, q = e.q, a = e.a }), e.each > 0 and (e.auction and Money(e.each) or "|cff999999" .. Money(e.each) .. "|r") or DASH,
+                    src .. (#e.r > 1 and ("|cff888888 +%d|r"):format(#e.r - 1) or ""),
+                    link = "item:" .. e.id, linkTip = (e.auction and "Auctionator" or "Vendor price") .. ": " .. Money(e.each) .. " each"
+                        .. (#e.r > 1 and "\nFrom: " .. table.concat(e.r, ", ") or "") }
+            end
+            items:Fill(irows, "Nothing looted.")
+            itemNote:SetText(vendor and "grey: vendor price" or "")
+            local anyNpcXP = false
+            for i = 1, math.min(TOP, #npcs) do if npcs[i].x > 0 then anyNpcXP = true end end
+            local ntbl, nother = npcXP, npcNoXP
+            if not anyNpcXP then ntbl, nother = npcNoXP, npcXP end
+            ntbl:Show() nother:Hide()
+            local nrows = {}
+            for i = 1, math.min(TOP, #npcs) do
+                local e = npcs[i]
+                local mid = not anyNpcXP and tostring(e.i) or e.x > 0 and Group(e.x) or ("|cffaaaaaa%d items|r"):format(e.i)
+                nrows[i] = { e.n, tostring(e.k), mid, Gold(e.g), first = { 1, 1, 1 }, sort = { e.n, e.k, anyNpcXP and e.x or e.i, e.g },
+                    onClick = function() ShowLoot(e.n) end, clickTip = "Click for its loot table" }
+            end
+            ntbl:Fill(nrows, "Nothing killed.")
+            if drawer and drawer:IsShown() then FillLoot() end
+            p:SetHeight(h + 24 + 20 + math.max(items:GetHeight(), ntbl:GetHeight()))
         end
         return p
     end,
@@ -1781,7 +1972,7 @@ Next.RegisterPage("dashboard", function(body)
     if ns.Ledger and ns.Coalesce then
         local soon = ns.Coalesce(Live, 3)
         ns.Ledger.Listen(function(e)
-            if body:IsVisible() and (e.k == "money" or e.k == "quest" or (e.k == "loot" and (e.st == "mail" or e.st == "auction"))) then soon() end
+            if body:IsVisible() and (e.k == "money" or e.k == "quest" or (open == "instances" and (e.k == "loot" or e.k == "kill" or e.k == "xp")) or (e.k == "loot" and (e.st == "mail" or e.st == "auction"))) then soon() end
         end)
     end
     local tick = 0

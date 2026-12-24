@@ -61,7 +61,9 @@
 --        seg = { { s, e }, ... } (time inside), lvS, lvE, xpS, xpE, reset = true,
 --        sum = { xp, money, kills, deaths, quests, loot = value, sec } (when it ends) }
 --   The run's events carry its id (i); re-entering the same instance within 30 minutes
---   (and no reset) continues it.
+--   (and no reset) continues it. A reset by the group's leader counts (Statistics tells
+--   the team), and so does the answer to Statistics' question: "Same instance" links the
+--   run to the earlier one (same = its id), "New instance" splits it.
 
 local _, ns = ...
 local Next = ns.Next
@@ -100,6 +102,19 @@ local function DB()
     return d
 end
 
+Ledger.DB = DB
+
+-- Auctionator's price of an item (link or ID) now, nil when it isn't loaded or knows none
+function Ledger.AuctionPrice(item)
+    local A = rawget(_G, "Auctionator")
+    local api = type(A) == "table" and type(A.API) == "table" and A.API.v1
+    if type(api) ~= "table" or not item then return nil end
+    local get = type(item) == "number" and api.GetAuctionPriceByItemID or api.GetAuctionPriceByItemLink
+    if type(get) ~= "function" then return nil end
+    local ok, p = pcall(get, "MMT", item)
+    if ok and type(p) == "number" and p > 0 then return p end
+end
+
 local function Me() return ns.PlayerFull() end
 local function Level() return Plain(Safe(UnitLevel, "player")) end
 local function Today(t) return date("%Y-%m-%d", t or time()) end
@@ -107,6 +122,7 @@ local GroupKind, Explained   -- (below: the group, items that left the bags for 
 local LootLater   -- (below: an item looted before its "You won" line)
 local LootMark, FlightDest   -- (below: master loot / roll won, the flight being taken)
 local ItemFrom   -- (below: an item's source from the loot window)
+local LOOTED_FROM = { corpse = true, chest = true, gathered = true, container = true, loot = true }   -- (their auction price is kept)
 local lastKill
 
 ---------------------------------------------------------------------------
@@ -151,8 +167,8 @@ local lastQuest   -- { e = the quest event, t }: rewards, money and reputation t
 local listeners = {}
 
 -- packing: one line per event
-local FIELDS = { "t", "c", "z", "lv", "k", "st", "s", "n", "a", "r", "q", "v", "rb", "gb", "i", "qi", "d", "p", "tm", "m", "lk", "g", "dur", "dl" }
-local NUMERIC = { t = true, lv = true, a = true, q = true, v = true, rb = true, gb = true, i = true, qi = true, tm = true, m = true, lk = true, dur = true, dl = true }
+local FIELDS = { "t", "c", "z", "lv", "k", "st", "s", "n", "a", "r", "q", "v", "rb", "gb", "i", "qi", "d", "p", "tm", "m", "lk", "g", "dur", "dl", "ah" }
+local NUMERIC = { t = true, lv = true, a = true, q = true, v = true, rb = true, gb = true, i = true, qi = true, tm = true, m = true, lk = true, dur = true, dl = true, ah = true }
 local charIndex
 local function CharNo(key)
     local d = DB()
@@ -1297,6 +1313,7 @@ ns.On("CHAT_MSG_LOOT", function(text)
             elseif st == "create" then r = MadeBy()
             elseif (st == "corpse" or st == "loot") and LootMark then d = LootMark(id, quality) end
             local e = Ledger.Add({ k = "loot", st = st, s = id, n = name, a = count, q = quality, v = tonumber(Plain(value)), qi = qi, d = d,
+                ah = LOOTED_FROM[st] and Ledger.AuctionPrice(link) or nil,
                 r = r or (teamSrc and teamSrc.n) or (from and from.n) or (st == "quest" and lastQuest.e and lastQuest.e.n) or nil })
             if e and st == "loot" and TeamItemLater then TeamItemLater(id, e) end
             if e and id and (st == "corpse" or st == "loot") and d == nil and LootLater then LootLater(id, e) end
@@ -2399,11 +2416,48 @@ local function CheckRun()
     local d = DB()
     d.runSeq = d.runSeq + 1
     local xp, _, lv = ReadXP()
-    run = { id = d.runSeq, c = me, map = mapID, n = name, ty = kind, s = now, seg = { { now } }, lvS = lv, xpS = xp }
+    run = { id = d.runSeq, c = me, map = mapID, n = name, ty = kind, prof = ns.profileName, s = now, seg = { { now } }, lvS = lv, xpS = xp }
     runs[#runs + 1] = run
 end
 ns.On("PLAYER_ENTERING_WORLD", function() C_Timer.After(1, CheckRun) end)
 ns.On("ZONE_CHANGED_NEW_AREA", function() C_Timer.After(1, CheckRun) end)
+
+-- the group's leader reset an instance (Statistics' team message): the next entry is new
+ns.Listen("TEAM_MESSAGE", function(key, _, text)
+    local name = type(text) == "string" and text:match("^SIR:(.+)$")
+    if not name or key == Me() then return end
+    local unit = ns.UnitForMember and ns.UnitForMember(key)
+    if not unit or not Plain(Safe(UnitIsGroupLeader, unit)) then return end
+    for _, r in ipairs(DB().runs) do if r.n == name and r ~= run then r.reset = true end end
+end)
+-- the player's answer to Statistics' question after entering an instance again
+ns.Listen("INSTANCE_ANSWER", function(answer)
+    if not run or run.e then return end
+    local d = DB()
+    if answer == "same" and #run.seg == 1 and not run.same then
+        for i = #d.runs, 1, -1 do
+            local r = d.runs[i]
+            if r ~= run and r.c == run.c and r.map == run.map then run.same = r.same or r.id break end
+        end
+    elseif answer == "new" and run.same then
+        run.same = nil
+    elseif answer == "new" and #run.seg > 1 then
+        -- it was continued: the visit going on becomes a run of its own, with its events
+        local old, seg = run, table.remove(run.seg)
+        old.e = old.seg[#old.seg][2] or seg[1]
+        d.runSeq = d.runSeq + 1
+        local xp, _, lv = ReadXP()
+        run = { id = d.runSeq, c = old.c, map = old.map, n = old.n, ty = old.ty, prof = ns.profileName, s = seg[1], seg = { seg }, lvS = lv, xpS = xp }
+        d.runs[#d.runs + 1] = run
+        for _, e in ipairs(Ledger.Events(function(e) return e.i == old.id end, seg[1])) do
+            e.i = run.id
+            Save(e)
+        end
+        for _, r in ipairs(recentEvents) do if r.e.i == old.id and (r.e.t or 0) >= seg[1] then r.e.i = run.id end end
+    end
+    ns.Fire("LEDGER_RUNS")
+    ns.Fire("DASHBOARD_CHANGED")
+end)
 
 ---------------------------------------------------------------------------
 -- Time online per day and zone (for "per hour")
@@ -2473,6 +2527,21 @@ function Ledger.Events(match, since, before)
             e.acct, e._day, e._idx = d.acc, day, idx   -- (before the match: it may filter by account)
             if (not since or (e.t or 0) >= since) and (not before or (e.t or 0) < before) and (not match or match(e)) then
                 out[#out + 1] = e
+            end
+        end
+    end
+    return out
+end
+-- the events of one instance run (only lines that can be its are unpacked)
+function Ledger.RunEvents(id, since, before)
+    local out, first, last, find = {}, Today(since), Today(before), "\t" .. id
+    for day, list in pairs(DB().ev) do
+        if day >= first and day <= last then
+            for _, line in ipairs(list) do
+                if line:find(find, 1, true) then
+                    local e = Unpack(line)
+                    if e.i == id then out[#out + 1] = e end
+                end
             end
         end
     end

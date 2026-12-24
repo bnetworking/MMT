@@ -878,20 +878,6 @@ MMT.StatsDashboard = {
         end
         return out
     end,
-    -- this account's instance entries in [from, before), newest first:
-    -- { { enter, leave, t = seconds inside, name, key }, ... } (at most 300 kept per character)
-    InstanceRuns = function(from, before)
-        local list = {}
-        for key, c in pairs(mod.Store().chars) do
-            for _, r in ipairs(c.runs or {}) do
-                if (r.enter or 0) >= from and (not before or r.enter < before) then
-                    list[#list + 1] = { enter = r.enter, leave = r.leave, t = r.t, name = r.n, key = key }
-                end
-            end
-        end
-        table.sort(list, function(a, b) return a.enter > b.enter end)
-        return list
-    end,
     -- this account's instance entries of the last hour (the game allows `cap` per hour):
     -- cap, { { enter, name, key }, ... } oldest first
     Instances = function()

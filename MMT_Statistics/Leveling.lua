@@ -315,7 +315,10 @@ function mod.AskRelogInstance(cont)
             M:Debug("instance: same instance after the login (player)")
         end,
         "New instance", function()
-            if run == cont and cont.relogLeft then mod.SplitRun(cont, "player, after the login") end
+            if run == cont and cont.relogLeft then
+                mod.SplitRun(cont, "player, after the login")
+                MMT.Fire("INSTANCE_ANSWER", "new")
+            end
         end)
 end
 
@@ -329,11 +332,12 @@ function mod.AskSameInstance(last, new)
             new.n or "the instance", date("%H:%M", last.enter or time())),
         "Same instance", function()
             MergeRuns(last, new)
+            MMT.Fire("INSTANCE_ANSWER", "same")   -- (the core's ledger keeps its own runs)
             M:Debug("instance: merged with the visit from %s (player)", date("%H:%M", last.enter or 0))
             mod.InstanceNote(("%s: same instance as the visit from %s (%s). %s"):format(tostring(last.n),
                 date("%H:%M", last.enter or 0), mod.RunLabel(last), mod.HourText()))
         end,
-        "New instance")
+        "New instance", function() MMT.Fire("INSTANCE_ANSWER", "new") end)
 end
 
 local function SeeGUID(unit)
