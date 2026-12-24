@@ -257,6 +257,9 @@ local function Table(parent, width, columns, maxRows, sortable, scroll)
         end
         f.rows[r] = row
     end
+    -- show at most n rows (never more than it was built with)
+    local built = maxRows
+    function f:Limit(n) maxRows = math.max(1, math.min(n, built)) end
     f.more = UI.Label(f, "")
     f.more:SetTextColor(0.55, 0.55, 0.55)
     revealTables[#revealTables + 1] = f
@@ -341,6 +344,7 @@ local function Table(parent, width, columns, maxRows, sortable, scroll)
         end
         for r, row in ipairs(self.rows) do
             local e = list[off + r]
+            if r > maxRows then e = nil end
             row:SetShown(e ~= nil)
             row.key = e and e.reveal
             row.link, row.linkTip = e and e.link, e and e.linkTip   -- hover: the item's tooltip
@@ -455,18 +459,19 @@ local function Drawer(p, left)
     end
     return d
 end
+-- title nil: no title line, the filters are in the row of the Quick Settings button
 local function Panel(parent, title, quick)
     local p = CreateFrame("Frame", nil, parent)
     p:SetWidth(Next.PAGE_W)
-    p.title = UI.Label(p, title, "GameFontNormal")
+    p.title = UI.Label(p, title or "", "GameFontNormal")
     p.title:SetPoint("TOPLEFT", 0, -4)
     p.title:SetTextColor(A[1], A[2], A[3])
     p.summary = UI.Label(p, "")
     p.summary:SetPoint("LEFT", p.title, "RIGHT", 12, 0)
     p.summary:SetTextColor(0.75, 0.75, 0.75)
     p.bar = Next.FilterBar(p)
-    p.bar:SetPoint("TOPLEFT", 0, -26)
-    p.top = -58   -- where the content starts
+    p.bar:SetPoint("TOPLEFT", 0, title and -26 or 0)
+    p.top = title and -58 or -32   -- where the content starts
     function p:RefreshQuick() end
     if quick and (type(quick) == "function" or #quick > 0) then
         local d   -- the drawer, built when first opened
@@ -1525,7 +1530,7 @@ Def({ key = "instances", label = "Instances this hour", needs = "Statistics",
     end,
     Panel = function(parent)
         local S = Stats()
-        local p = Panel(parent, "Last instances", S and {
+        local p = Panel(parent, nil, S and {
             { "Ask if a re-entered instance is the same", function() return S.Get("askSameInstance") ~= false end, function(v) S.Set("askSameInstance", v) end,
               "On entering an instance: new or the same one, its visit number, and how many instances this account entered in the last hour. The answer also counts here." },
         })
@@ -1674,9 +1679,84 @@ Def({ key = "instances", label = "Instances this hour", needs = "Statistics",
             return v
         end
         local npcLoot, itemLoot = LootTable(true), LootTable(false)
+        -- the instances compared, over every recorded run: for gold or for XP
+        local mode   -- "GOLD" | "XP" once chosen; until then by the character's level
+        local function Mode()
+            if mode then return mode end
+            local level = ns.Safe(UnitLevel, "player")
+            return (not ns.IsSecret(level) and (tonumber(level) or 0) >= 60) and "GOLD" or "XP"
+        end
+        local compare = UI.Dropdown(p, 220, "Compare", { { value = "GOLD", text = "Gold Making" }, { value = "XP", text = "Leveling" } },
+            Mode, function(v) mode = v p:Refresh() end)
+        local compareNote = UI.Label(p, "")
+        compareNote:SetPoint("LEFT", compare, "RIGHT", 10, 0)
+        compareNote:SetTextColor(0.55, 0.55, 0.55)
+        local FIT = 5
+        local goldTbl = Table(p, Next.PAGE_W, { { "Instance", 0 }, { "Runs", 180 }, { "Avg. duration", 225 }, { "Gold/Hr", 315 }, { "Loot/Hr", 405 }, { "Total/Hr", 495 }, { "Most valuable item", 590 }, noAction = true }, FIT, true, true)
+        local xpTbl = Table(p, Next.PAGE_W, { { "Instance", 0 }, { "Runs", 180 }, { "Avg. duration", 225 }, { "Kills/run", 315 }, { "XP/run", 395 }, { "XP/Hr", 485 }, { "Avg. NPC level", 575 }, { "To next level", 690 }, noAction = true }, FIT, true, true)
+        for _, t in ipairs({ goldTbl, xpTbl }) do t:SetPoint("TOPLEFT", compare, "BOTTOMLEFT", 0, -4) end
+        -- (adding up every run takes a moment: kept for 30 seconds per character filter)
+        local stats, statsFor, statsAt
+        local function Compared()
+            if not (L and L.InstanceStats) then return {} end
+            if not stats or statsFor ~= Next.filter.char or GetTime() - statsAt > 30 then
+                stats, statsFor, statsAt = L.InstanceStats(Next.FilterMatcher()), Next.filter.char, GetTime()
+            end
+            return stats
+        end
+        local DrawCompare   -- (below) DrawCompare(room): room = the height left for its table
         local function PerHour(v, sec) return sec >= 60 and math.floor(v / sec * 3600 + 0.5) or nil end
         local DASH = "|cff888888-|r"
         local function Gold(v) return v == 0 and DASH or (v < 0 and "|cffee6666-" or "") .. Money(math.abs(v)) .. (v < 0 and "|r" or "") end
+        function DrawCompare(room)
+            local gold = Mode() == "GOLD"
+            local list = Compared()
+            local rows = {}
+            if gold then
+                for _, e in ipairs(list) do
+                    e.gh, e.lh = PerHour(e.g, e.sec) or 0, PerHour(e.loot, e.sec) or 0
+                    local b = e.best
+                    rows[#rows + 1] = { e.n, tostring(e.runs), Remaining(e.sec / e.runs), Gold(e.gh), Gold(e.lh), "|cffffffff" .. Gold(e.gh + e.lh) .. "|r",
+                        b and Next.FeedText.Item({ s = b.id, n = b.n, q = b.q, a = 1 }):gsub("^1 x ", "") or DASH, first = { 1, 1, 1 },
+                        link = b and "item:" .. b.id or nil, linkTip = b and ((b.auction and "Auctionator" or "Vendor price") .. ": " .. Money(b.each)) or nil,
+                        sort = { e.n, e.runs, e.sec / e.runs, e.gh, e.lh, e.gh + e.lh, b and b.each or 0 } }
+                end
+                table.sort(rows, function(a, b) return a.sort[6] > b.sort[6] end)
+            else
+                -- how many runs the character logged in needs for its next level
+                local xp, max = ns.Safe(UnitXP, "player"), ns.Safe(UnitXPMax, "player")
+                local need = not ns.IsSecret(xp) and not ns.IsSecret(max) and tonumber(max) and tonumber(xp) and max > 0 and max - xp or nil
+                local level = ns.Safe(UnitLevel, "player")
+                if ns.IsSecret(level) or (tonumber(level) or 60) >= 60 then need = nil end
+                for _, e in ipairs(list) do
+                    local x = e.xp
+                    if x.runs > 0 then
+                        local hr = PerHour(x.x, x.sec) or 0
+                        local runs = need and e.mine and math.max(1, math.ceil(need / e.mine)) or nil
+                        rows[#rows + 1] = { e.n, tostring(x.runs), Remaining(x.sec / x.runs), tostring(math.floor(x.k / x.runs + 0.5)), Group(x.x / x.runs), "|cffffffff" .. Group(hr) .. "|r",
+                            e.level and ("%.1f"):format(e.level) or DASH, runs and ("%d run%s"):format(runs, runs == 1 and "" or "s") or DASH, first = { 1, 1, 1 },
+                            sort = { e.n, x.runs, x.sec / x.runs, x.k / x.runs, x.x / x.runs, hr, e.level or 0, runs or 1e9 } }
+                    end
+                end
+                table.sort(rows, function(a, b) return a.sort[6] > b.sort[6] end)
+            end
+            -- as many rows as fit (with more: room for the scroll arrow); an instance folded open
+            -- above may leave none
+            local function Fits(h) return math.floor((h - 12) / ROW_H) - 1 end
+            local fit = math.min(FIT, Fits(room))
+            if #rows > fit then fit = math.min(FIT, Fits(room - 12)) end
+            local tbl, other = gold and goldTbl or xpTbl, gold and xpTbl or goldTbl
+            other:Hide()
+            compare:SetShown(fit >= 1)
+            compareNote:SetShown(fit >= 1)
+            tbl:SetShown(fit >= 1)
+            if fit < 1 then return end
+            compare.Refresh()
+            compareNote:SetText(gold and "Every recorded run, whatever the date. Loot: Auctionator price at that time, else vendor price."
+                or "Every recorded run that gave XP, whatever the date. XP: whole team. Next level: this character.")
+            tbl:Limit(fit)
+            tbl:Fill(rows, "No finished run recorded yet.")
+        end
         -- the profile an instance was run with: most of its characters say; older runs didn't
         -- keep it: the profile most of the characters are in (the active one first)
         local function ProfileOf(inst)
@@ -1691,11 +1771,6 @@ Def({ key = "instances", label = "Instances this hour", needs = "Statistics",
             return best
         end
         function p:Refresh()
-            local cap, hour = 5, {}
-            if S then cap, hour = S.Instances() end
-            local n = #hour
-            p.summary:SetText(S and (("%d of %d entered in the last hour%s"):format(n, cap,
-                n >= cap and ("; |cffff6666the next one at %s|r"):format(date("%H:%M", hour[n - cap + 1].enter + 3600)) or "")) or "")
             local range = Next.FilterRange()
             local list = {}
             if L and L.Instances then
@@ -1747,11 +1822,11 @@ Def({ key = "instances", label = "Instances this hour", needs = "Statistics",
             upd:SetPoint("TOPRIGHT", tbl, "BOTTOMRIGHT", 0, -1)
             upd.Update()
             itemHead:ClearAllPoints()
-            itemHead:SetPoint("TOPLEFT", 0, -h - 44)
+            itemHead:SetPoint("TOPLEFT", 0, -h - 40)
             clickNote:ClearAllPoints()
-            clickNote:SetPoint("TOPLEFT", 0, -h - 24)
+            clickNote:SetPoint("TOPLEFT", 0, -h - 22)
             npcHead:ClearAllPoints()
-            npcHead:SetPoint("TOPLEFT", HALF + 20, -h - 44)
+            npcHead:SetPoint("TOPLEFT", HALF + 20, -h - 40)
             -- below: of the instances above
             local npcs, loot = {}, {}
             if L and L.InstanceDetails then npcs, loot = L.InstanceDetails(list) end
@@ -1784,7 +1859,11 @@ Def({ key = "instances", label = "Instances this hour", needs = "Statistics",
             ntbl:Fill(nrows, "Nothing killed.")
             npcLoot.Refresh()
             itemLoot.Refresh()
-            p:SetHeight(h + 44 + 20 + math.max(items:GetHeight() + 18, ntbl:GetHeight()))
+            local below = h + 40 + 18 + math.max(items:GetHeight() + 18, ntbl:GetHeight()) + 8
+            compare:ClearAllPoints()
+            compare:SetPoint("TOPLEFT", 0, -below)
+            DrawCompare(545 - below - UI.ROW - 4)   -- (the page area is 545 high)
+            p:SetHeight(545)
         end
         return p
     end,

@@ -5,7 +5,7 @@
 # MMT - Manage My Team
 
 A lean multiboxing assistant for World of Warcraft: Forever (interface 16001).
-Version 1.4.92: core addon (MMT) plus optional modules (MMT_*).
+Version 1.4.93: core addon (MMT) plus optional modules (MMT_*).
 To install, download the repository (Code > Download ZIP) and copy the four `MMT*` folders.
 
 ## Install
@@ -981,5 +981,5 @@ GNU General Public License v3.0, see [LICENSE](LICENSE).
 The default flight times (MMT/FlightTimes.lua) come from InFlight, MIT License,
 Copyright (c) 2009-2024 TotalPackage, 2022 Deranjata, 2025-2026 LudiusMaximus.
 The built-in NPC names (MMT/NpcNames.lua) come from the Forever NPC data of QuestieDB
-(github.com/Questie/QuestieDB, commit 5a68449), names only, copied under the GPLv3 terms the
+(github.com/Questie/QuestieDB, commits 5a68449 and 3bd0486), names and levels only, copied under the GPLv3 terms the
 Questie team allows; thanks to the Questie team and its contributors.

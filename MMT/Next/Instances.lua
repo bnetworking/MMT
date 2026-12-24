@@ -424,3 +424,49 @@ function Ledger.ItemDrops(id)
     table.sort(out, ByTimes)
     return kills, out
 end
+
+-- the instances compared, over every finished run on record (visits without a kill or
+-- under 2 minutes don't count): { { n, runs, sec, g = gold, loot = worth of the items,
+-- best = { id, n, q, each, auction } or nil,
+-- xp = { runs, sec, x, k } (only runs that gave XP), level = average NPC level or nil,
+-- mine = average XP per run of the character logged in or nil }, ... }
+function Ledger.InstanceStats(match)
+    local by, out, me = {}, {}, ns.PlayerFull()
+    for _, inst in ipairs(Ledger.Instances(match, 0, nil, 1000)) do
+        if inst.e and inst.k > 0 and inst.sec >= 120 then
+            local key = inst.map or inst.n or "?"
+            local t = by[key]
+            if not t then
+                t = { n = inst.n or "?", runs = 0, sec = 0, g = 0, loot = 0, xp = { runs = 0, sec = 0, x = 0, k = 0 }, lv = { 0, 0 }, own = { 0, 0 } }
+                by[key] = t
+                out[#out + 1] = t
+            end
+            t.runs, t.sec, t.g = t.runs + 1, t.sec + inst.sec, t.g + inst.g
+            if inst.x > 0 then
+                local x = t.xp
+                x.runs, x.sec, x.x, x.k = x.runs + 1, x.sec + inst.sec, x.x + inst.x, x.k + inst.k
+            end
+            local mine = 0
+            for _, r in ipairs(inst.runs) do
+                if r.c == me then mine = mine + r.x end
+                for _, v in ipairs(r.npc) do
+                    local l = v[2] > 0 and ns.NpcLevel and ns.NpcLevel(v[1])
+                    if l then t.lv[1], t.lv[2] = t.lv[1] + l * v[2], t.lv[2] + v[2] end
+                end
+                for _, v in ipairs(r.loot) do
+                    local each = v[6] > 0 and v[6] or v[5]
+                    t.loot = t.loot + each * v[4]
+                    if each > 0 and (not t.best or each > t.best.each) then
+                        t.best = { id = v[1], n = v[2] ~= "" and v[2] or nil, q = v[3], each = each, auction = v[6] > 0 }
+                    end
+                end
+            end
+            if mine > 0 then t.own[1], t.own[2] = t.own[1] + mine, t.own[2] + 1 end
+        end
+    end
+    for _, t in ipairs(out) do
+        t.level = t.lv[2] > 0 and t.lv[1] / t.lv[2] or nil
+        t.mine = t.own[2] > 0 and t.own[1] / t.own[2] or nil
+    end
+    return out
+end
