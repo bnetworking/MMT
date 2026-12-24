@@ -1962,15 +1962,20 @@ Def({ key = "quests", label = "Quests to turn in", needs = "Quest Tracker",
         local members = Table(p, Next.PAGE_W, { { "Character", 0 }, { "Account", 170 }, { "Ready", 300 }, { "Quests", 370 }, { "Ready to turn in", 440 } }, 5, false, true)
         members:SetPoint("TOPLEFT", 0, p.top)
         -- side by side: quests not everyone has, and the period by zone; below the quests turned in
-        local missHead, zoneHead, doneHead = Heading(p, "Not everyone has"), Heading(p), Heading(p)
+        local missHead, zoneHead, doneHead = Heading(p), Heading(p), Heading(p)
         missHead:SetPoint("TOPLEFT", members, "BOTTOMLEFT", 0, -16)
         zoneHead:SetPoint("TOPLEFT", members, "BOTTOMLEFT", HALF + 20, -16)
         local unshared = Table(p, HALF, { { "Quest", 0 }, { "Missing", 210 }, noAction = true }, 4, false, true)
         unshared:SetPoint("TOPLEFT", missHead, "BOTTOMLEFT", 0, -6)
         local zones = Table(p, HALF, { { "Zone", 0 }, { "Quests", 140 }, { "XP", 195 }, { "Gold", 265 }, noAction = true }, 4, true, true)
         zones:SetPoint("TOPLEFT", zoneHead, "BOTTOMLEFT", 0, -6)
-        local done = Table(p, Next.PAGE_W, { { "Turned in", 0 }, { "Quest", 130 }, { "Characters", 370 }, { "Zone", 450 }, { "XP", 580 }, { "Gold", 640 }, { "Reward items", 715 }, noAction = true }, 8, true, true)
+        local done = Table(p, Next.PAGE_W, { { "Turned in", 0 }, { "Quest", 130 }, { "Characters", 370 }, { "Zone", 445 }, { "XP", 565 }, { "Gold", 620 }, { "Reward items", 695 }, noAction = true }, 8, true, true)
         done:SetPoint("TOPLEFT", doneHead, "BOTTOMLEFT", 0, -6)
+        local function Names(list)
+            local out = {}
+            for i, key in ipairs(list or {}) do out[i] = ns.ShownName(key) end
+            return table.concat(out, ", ")
+        end
         done.onToggle = function() p:Refresh() end
         local upd = ReportNote(p, "Quests turned in")
         upd:SetPoint("BOTTOMRIGHT", done, "TOPRIGHT", 0, 1)
@@ -1983,10 +1988,15 @@ Def({ key = "quests", label = "Quests to turn in", needs = "Quest Tracker",
                         e.known and table.concat(e.readyTitles, ", ") or "not synced yet",
                         color = e.ready > 0 and GREEN or nil, first = { 1, 1, 1 }, reveal = e.key }
                 end end
-                for _, e in ipairs(Q.Unshared()) do
+                -- within one profile: the one chosen in the filter, else the active one
+                local kind, value = Next.FilterKind()
+                local profile = kind == "prof" and value or ns.profileName
+                missHead:SetText(("Not everyone has  |cffbfbfbf(%s)|r"):format(tostring(profile)))
+                for _, e in ipairs(Q.Unshared(profile)) do
                     local names, any = {}, false
                     for _, key in ipairs(e.missing) do names[#names + 1] = ns.ShownName(key) any = any or match(key) end
-                    if any then rows2[#rows2 + 1] = { e.title or ("#" .. e.id), table.concat(names, ", "), first = { 1, 1, 1 } } end
+                    if any then rows2[#rows2 + 1] = { e.title or ("#" .. e.id), table.concat(names, ", "), first = { 1, 1, 1 },
+                        onClick = function() end, clickTip = "Has it: " .. Names(e.holders) .. "\nMissing: " .. table.concat(names, ", ") } end
                 end
             end
             members:Fill(rows, Q and "No team member matches." or "Needs the Quest Tracker module.")
@@ -2134,7 +2144,9 @@ Def({ key = "mail", label = "Mails in inbox",
             for _, e in ipairs(Feed("mail", Mailed, range)) do
                 if match(e.c, e.acct) then
                     local what = e.k == "money" and T.Money(e.a) or T.Item(e)
-                    hrows[#hrows + 1] = { When(e.t), ns.ShownName(e.c), (AccountCell(e.c)), what, T.Deal(e) or ((e.a or 0) < 0 and "|cff888888sent|r" or "|cff888888received|r"),
+                    local deal = T.Deal(e)
+                    if deal and e.st == "auction" then deal = "|cff888888auction |r" .. deal end   -- "auction won"
+                    hrows[#hrows + 1] = { When(e.t), ns.ShownName(e.c), (AccountCell(e.c)), what, deal or ((e.a or 0) < 0 and "|cff888888sent|r" or "|cff888888received|r"),
                         first = { 1, 1, 1 }, reveal = e.c, revealCol = 2,
                         sort = { e.t, ns.ShownName(e.c), select(2, AccountCell(e.c)), e.k == "money" and "" or (e.n or ""), (e.d or "") .. (e.p or "") } }
                 end

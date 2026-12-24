@@ -490,9 +490,12 @@ local function DoneDB()
     return M.store.questsDone
 end
 
+local FullSet   -- (below: a character's whole list of completed quests)
 function mod.CompletedBy(key, questID)
     local d = M.store and M.store.questsDone and M.store.questsDone[key]
-    return d and d[questID] or false
+    if d and d[questID] then return true end
+    local full = FullSet(key)
+    return full and full[questID] or false
 end
 
 local function FlaggedCompleted(id)
@@ -582,6 +585,120 @@ M:Listen("TEAM_MESSAGE", function(key, sender, text)
 end)
 
 ---------------------------------------------------------------------------
+-- The whole list: every quest a character ever completed, so a quest someone else
+-- picks up while it is offline isn't "missing" for it. Read after login, kept in
+-- M.store.questsFull[teamKey] = { h = hash, s = "the IDs, each as the difference to the
+-- one before", t }, and given to the team when their copy differs:
+--   QFH:<hash>    mine (QFH?: = and tell me yours)     QFR   send me your list
+--   QFL:<packed>  the list                             QFA:<id>:<hash>  one more
+---------------------------------------------------------------------------
+local fullSets = {}   -- [team key] = { [quest ID] = true } (read from the text when needed)
+local function FullDB()
+    M.store.questsFull = M.store.questsFull or {}
+    return M.store.questsFull
+end
+local function TextOf(set)
+    local out, last = {}, 0
+    for _, id in ipairs(ListText(set)) do out[#out + 1] = id - last last = id end
+    return table.concat(out, ",")
+end
+local function HashOf(text)
+    local h = 5381
+    for i = 1, #text do h = (h * 33 + text:byte(i)) % 4294967296 end
+    return ("%08x"):format(h)
+end
+function FullSet(key)
+    local rec = M.store and M.store.questsFull and M.store.questsFull[key]
+    if not rec then return nil end
+    if not fullSets[key] then
+        local set, last = {}, 0
+        for d in rec.s:gmatch("%d+") do last = last + tonumber(d) set[last] = true end
+        fullSets[key] = set
+    end
+    return fullSets[key]
+end
+local function KeepFull(key, set)
+    local text = TextOf(set)
+    FullDB()[key], fullSets[key] = { h = HashOf(text), s = text, t = time() }, set
+    return FullDB()[key].h
+end
+local function ReadFull()
+    local get = C_QuestLog and C_QuestLog.GetAllCompletedQuestIDs
+    if not get then return nil end
+    local ok, all = pcall(get)
+    if not ok or type(all) ~= "table" or #all == 0 then return nil end
+    local set = {}
+    for _, id in ipairs(all) do if type(id) == "number" then set[id] = true end end
+    return set
+end
+-- is it known what a member completed? (not known: it is never called "missing" a quest)
+function mod.CompletedKnown(key)
+    return MMT.IsSelf(key) or FullSet(key) ~= nil or MMT.IsOnline(key)
+end
+
+local function MyHash()
+    local rec = M.store and FullDB()[MMT.PlayerFull() or ""]
+    return rec and rec.h
+end
+M:On("PLAYER_ENTERING_WORLD", function(login, reload)
+    if not (login or reload) then return end
+    C_Timer.After(15, function()
+        local me = MMT.PlayerFull()
+        if not (M.enabled and me) then return end
+        local set = ReadFull()
+        if set then KeepFull(me, set) end
+        MMT.SendToTeam("QFH?:" .. (MyHash() or ""), true, "BULK", MMT.bulkPrefix)
+        M:Debug("completed quests: %d", set and #ListText(set) or 0)
+    end)
+end)
+M:On("QUEST_TURNED_IN", function(id)
+    id = tonumber(id)
+    C_Timer.After(3, function()
+        local me = MMT.PlayerFull()
+        local set = me and FullSet(me)
+        if not (M.enabled and set and id) or set[id] or not FlaggedCompleted(id) then return end
+        set[id] = true
+        MMT.SendToTeam(("QFA:%d:%s"):format(id, KeepFull(me, set)), true, "BULK", MMT.bulkPrefix)
+    end)
+end)
+local asked = {}   -- [team key] = GetTime() of the last QFR
+local function Compare(key, sender, hash)
+    local rec = FullDB()[key]
+    if hash == "" or (rec and rec.h == hash) then return end
+    if asked[key] and GetTime() - asked[key] < 60 then return end
+    asked[key] = GetTime()
+    MMT.SendAddon("QFR", "WHISPER", sender, "BULK", nil, MMT.bulkPrefix)
+end
+M:Listen("TEAM_MESSAGE", function(key, sender, text)
+    if type(text) ~= "string" or text:sub(1, 2) ~= "QF" or MMT.IsSelf(key) then return end
+    if text == "QFR" then
+        local rec = FullDB()[MMT.PlayerFull() or ""]
+        if rec then MMT.SendLong("QFL:" .. MMT.Pack(rec.s), sender, "BULK") end
+        return
+    end
+    local ask, hash = text:match("^QFH(%??):(%x*)$")
+    if hash then
+        Compare(key, sender, hash)
+        if ask == "?" and MyHash() then
+            C_Timer.After(math.random() * 5, function() MMT.SendAddon("QFH:" .. MyHash(), "WHISPER", sender, "BULK", nil, MMT.bulkPrefix) end)
+        end
+        return
+    end
+    local id, after = text:match("^QFA:(%d+):(%x+)$")
+    if id then
+        local set = FullSet(key)
+        if set then set[tonumber(id)] = true KeepFull(key, set) end
+        Compare(key, sender, after)   -- (something else differs: the whole list)
+    else
+        local list = text:match("^QFL:(.*)$")
+        list = list and MMT.Unpack(list)
+        if type(list) ~= "string" or not list:match("^[%d,]+$") then return end
+        FullDB()[key], fullSets[key] = { h = HashOf(list), s = list, t = time() }, nil
+    end
+    MMT.Fire("QUESTS_CHANGED", "__done")
+end)
+
+---------------------------------------------------------------------------
 -- For the MMT next Dashboard (core): the team's quests at a glance
 ---------------------------------------------------------------------------
 MMT.QuestDashboard = {
@@ -603,10 +720,25 @@ MMT.QuestDashboard = {
         end
         return out
     end,
-    -- quests some team members have and others neither have nor completed:
-    -- { { id, title, have = n, missing = { key, ... } }, ... }, most missing first
-    Unshared = function()
-        local members, byID = MMT.SortedMembers(), {}
+    -- quests some members of a profile (nil: the active one) have and others of the same
+    -- profile neither have nor completed: { { id, title, have = n, holders = { key, ... },
+    -- missing = { key, ... } }, ... }, most missing first. A member whose completed quests
+    -- aren't known isn't listed as missing.
+    Unshared = function(profile)
+        local members, byID = nil, {}
+        if profile and profile ~= MMT.profileName then
+            local p = MMTDB.profiles and MMTDB.profiles[profile]
+            local team = p and p.team or {}
+            members = {}
+            for key in pairs(team) do members[#members + 1] = key end
+            table.sort(members, function(a, b)
+                local x, y = team[a].order or 999, team[b].order or 999
+                if x ~= y then return x < y end
+                return a < b
+            end)
+        else
+            members = MMT.SortedMembers()
+        end
         for _, key in ipairs(members) do
             local rec = mod.QuestsOf(key)
             for id, q in pairs(rec and rec.quests or {}) do
@@ -618,12 +750,13 @@ MMT.QuestDashboard = {
         for id, e in pairs(byID) do
             local missing = {}
             for _, key in ipairs(members) do
-                if not e.holders[key] and not mod.CompletedBy(key, id) and mod.QuestsOf(key) then missing[#missing + 1] = key end
+                if not e.holders[key] and mod.QuestsOf(key) and mod.CompletedKnown(key) and not mod.CompletedBy(key, id)
+                    and not (MMT.IsSelf(key) and FlaggedCompleted(id)) then missing[#missing + 1] = key end
             end
             if #missing > 0 then
-                local have = 0
-                for _ in pairs(e.holders) do have = have + 1 end
-                out[#out + 1] = { id = id, title = e.title, have = have, missing = missing }
+                local holders = {}
+                for _, key in ipairs(members) do if e.holders[key] then holders[#holders + 1] = key end end
+                out[#out + 1] = { id = id, title = e.title, have = #holders, holders = holders, missing = missing }
             end
         end
         table.sort(out, function(a, b)
