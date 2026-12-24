@@ -1548,6 +1548,8 @@ Def({ key = "instances", label = "Instances this hour", needs = "Statistics",
             return h
         end
         local itemHead, npcHead = Heading("Most valuable items"), Heading("Most killed NPCs")
+        local clickNote = UI.Label(p, "Click any of the lines below to see the loot table of that NPC (for an item: of the NPC that dropped it).")
+        clickNote:SetTextColor(0.55, 0.55, 0.55)
         local itemNote = UI.Label(p, "")
         itemNote:SetTextColor(0.55, 0.55, 0.55)
         local items = Table(p, HALF, { { "Item", 0 }, { "Value", 185 }, { "Source", 270 }, noAction = true }, TOP)
@@ -1697,9 +1699,11 @@ Def({ key = "instances", label = "Instances this hour", needs = "Statistics",
             upd:SetPoint("TOPRIGHT", tbl, "BOTTOMRIGHT", 0, -1)
             upd.Update()
             itemHead:ClearAllPoints()
-            itemHead:SetPoint("TOPLEFT", 0, -h - 24)
+            itemHead:SetPoint("TOPLEFT", 0, -h - 44)
+            clickNote:ClearAllPoints()
+            clickNote:SetPoint("TOPLEFT", 0, -h - 24)
             npcHead:ClearAllPoints()
-            npcHead:SetPoint("TOPLEFT", HALF + 20, -h - 24)
+            npcHead:SetPoint("TOPLEFT", HALF + 20, -h - 44)
             -- below: of the instances above
             local npcs, loot = {}, {}
             if L and L.InstanceDetails then npcs, loot = L.InstanceDetails(list) end
@@ -1732,7 +1736,7 @@ Def({ key = "instances", label = "Instances this hour", needs = "Statistics",
             ntbl:Fill(nrows, "Nothing killed.")
             npcLoot.Refresh()
             itemLoot.Refresh()
-            p:SetHeight(h + 24 + 20 + math.max(items:GetHeight() + 18, ntbl:GetHeight()))
+            p:SetHeight(h + 44 + 20 + math.max(items:GetHeight() + 18, ntbl:GetHeight()))
         end
         return p
     end,
