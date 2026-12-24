@@ -303,10 +303,12 @@ function Ledger.Instances(match, from, before, count)
 end
 
 -- of those instances: every NPC { n, k, x, g, i } (most kills first) and every item
--- { id, n, q, a = count, each = price, auction = from Auctionator, r = { source, ... } }
+-- { id, n, q, a = count, each = price, auction = from Auctionator, r = { source, ... },
+--   npcs = { those that are NPCs, the one it dropped from most often first } }
 -- (most valuable first)
 function Ledger.InstanceDetails(list)
     local npc, items = {}, {}
+    local drops = {}   -- [item ID] = { [npc] = times }
     for _, inst in ipairs(list) do
         local kills = {}   -- [npc] = { [character] = kills }
         for _, r in ipairs(inst.runs) do
@@ -314,6 +316,10 @@ function Ledger.InstanceDetails(list)
                 local t = npc[v[1]] or { n = v[1], k = 0, x = 0, g = 0, i = 0 }
                 npc[v[1]] = t
                 t.x, t.g, t.i = t.x + v[3], t.g + v[4], t.i + v[5]
+                for _, x in ipairs(v[7] or {}) do
+                    drops[x[1]] = drops[x[1]] or {}
+                    drops[x[1]][v[1]] = (drops[x[1]][v[1]] or 0) + x[2]
+                end
                 kills[v[1]] = kills[v[1]] or {}
                 kills[v[1]][r.c] = (kills[v[1]][r.c] or 0) + v[2]
             end
@@ -336,6 +342,15 @@ function Ledger.InstanceDetails(list)
     for _, t in pairs(items) do
         t.auction = t.ah > 0
         t.each = t.auction and t.ah or t.v
+        t.npcs = {}
+        local by = drops[t.id] or {}
+        for name in pairs(by) do t.npcs[#t.npcs + 1] = name end
+        table.sort(t.npcs, function(a, b) if by[a] ~= by[b] then return by[a] > by[b] end return a < b end)
+        -- the sources: the NPCs, then what else it came from (a chest, ...)
+        local all = {}
+        for i, name in ipairs(t.npcs) do all[i] = name end
+        for _, name in ipairs(t.r) do if not by[name] then all[#all + 1] = name end end
+        t.r = all
         list2[#list2 + 1] = t
     end
     table.sort(list2, function(a, b) if a.each ~= b.each then return a.each > b.each end return a.id < b.id end)
