@@ -222,7 +222,7 @@ function mod.CraftHistory()
     for i = #h, 1, -1 do
         local e = h[i]
         out[#out + 1] = { t = e.t, key = e.k, type = e.ty, made = e.m,
-            account = e.a and mod.AccountName(e.a) or nil, own = e.a == own }
+            account = e.a and mod.AccountName(e.a) or nil, id = e.a, own = e.a == own }
     end
     return out
 end

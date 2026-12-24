@@ -588,8 +588,12 @@ function mod.SendSummary()
     local mail = MMT.MailCounts and MMT.MailCounts() or {}
     for key, c in pairs(a.chars) do
         local m = mail[key]
-        chars[key] = { c = c.c, g = c.g, r = c.r, we = c.we, ws = c.ws, s = c.s, m = m and m.n, ma = m and m.at }
+        chars[key] = { c = c.c, g = c.g, r = c.r, we = c.we, ws = c.ws, s = c.s, m = m and m.n, ma = m and m.at,
+            fd = mod.FlowText and mod.FlowText(Store().chars[key]) or nil }   -- earned / spent per day (31 days)
     end
+    -- the character logged in: earned / spent since its login / reload
+    local me = chars[MMT.PlayerFull() or ""]
+    if me and mod.sessionFlow then me.se, me.ss = mod.sessionFlow.e, mod.sessionFlow.s end
     local name, custom = mod.OwnAccountName()
     local summary = { id = a.id, chars = chars, days = a.days, flow = a.flow, gb = a.guilds,
         cc = mod.OwnCraftCD and mod.OwnCraftCD() or nil, nm = name, nmc = custom or nil,
@@ -847,18 +851,47 @@ MMT.StatsDashboard = {
     CraftHistory = function() return mod.CraftHistory and mod.CraftHistory() or {} end,
     -- craft cooldowns of every known character: { { key, type, readyAt (0 = ready), t }, ... }
     CraftCooldowns = function() return mod.CraftCooldowns and mod.CraftCooldowns() or {} end,
-    -- earned / spent per day, all accounts, the last `days` days: { {date, earned, spent}, ... }
-    Flow = function(days)
-        local list = mod.Days()
-        local f = mod.FlowSummary("ALL")
-        local out = {}
-        for i = math.max(1, #list - days + 1), #list do
-            local d = f.days[i] or {}
-            out[#out + 1] = { list[i], d.e or 0, d.s or 0 }
+    Money = function(copper) return mod.Money(copper) end,
+    -- every known account and character, for the Dashboard's filters and periods:
+    -- { first = first day kept,
+    --   accounts = { { id, name, own, days = { [date] = { e, s } } }, ... } (this one first),
+    --   chars = { { key, id, days = { [date] = { e, s } } or nil (older version: not sent),
+    --               we, ws = the last 7 days, se, ss = its current session (online only) }, ... } }
+    FlowData = function()
+        local own, out = mod.AccountId(), { first = mod.Days()[1], accounts = {}, chars = {} }
+        for _, id in ipairs(mod.AccountIds()) do
+            local a = mod.Account(id)
+            if a then
+                out.accounts[#out.accounts + 1] = { id = id, name = mod.AccountName(id), own = id == own, days = a.flow and a.flow.days or {} }
+                for key, c in pairs(a.chars or {}) do
+                    local e = { key = key, id = id, we = tonumber(c.we), ws = tonumber(c.ws) }
+                    if id == own then
+                        e.days = mod.CharFlow(Store().chars[key] or {})
+                        if key == MMT.PlayerFull() then e.se, e.ss = mod.sessionFlow.e, mod.sessionFlow.s end
+                    else
+                        if type(c.fd) == "string" then e.days = mod.FlowFromText(c.fd) end
+                        if MMT.IsOnline(key) then e.se, e.ss = tonumber(c.se), tonumber(c.ss) end
+                    end
+                    out.chars[#out.chars + 1] = e
+                end
+            end
         end
         return out
     end,
-    Money = function(copper) return mod.Money(copper) end,
+    -- this account's instance entries in [from, before), newest first:
+    -- { { enter, leave, t = seconds inside, name, key }, ... } (at most 300 kept per character)
+    InstanceRuns = function(from, before)
+        local list = {}
+        for key, c in pairs(mod.Store().chars) do
+            for _, r in ipairs(c.runs or {}) do
+                if (r.enter or 0) >= from and (not before or r.enter < before) then
+                    list[#list + 1] = { enter = r.enter, leave = r.leave, t = r.t, name = r.n, key = key }
+                end
+            end
+        end
+        table.sort(list, function(a, b) return a.enter > b.enter end)
+        return list
+    end,
     -- this account's instance entries of the last hour (the game allows `cap` per hour):
     -- cap, { { enter, name, key }, ... } oldest first
     Instances = function()
@@ -893,17 +926,6 @@ MMT.StatsDashboard = {
         end)
         return out
     end,
-    -- an account's gold earned / spent over the last `days` days (its whole flow, also older versions)
-    AccountFlow = function(id, days)
-        local a = mod.Account(id)
-        local f = a and a.flow
-        local list, e, sp = mod.Days(), 0, 0
-        for i = math.max(1, #list - days + 1), #list do
-            local t = f and f.days and f.days[list[i]]
-            if t then e, sp = e + (t.e or 0), sp + (t.s or 0) end
-        end
-        return e, sp
-    end,
     -- class of a character of any known account (privacy names of characters outside the team)
     ClassOf = function(key)
         for _, id in ipairs(mod.AccountIds()) do
@@ -915,15 +937,15 @@ MMT.StatsDashboard = {
     -- delete a character that no longer exists (true, or false and why); why it can't be (nil = it can)
     DeleteChar = function(key) return mod.DeleteChar(key) end,
     CannotDelete = function(key) return mod.CannotDelete(key) end,
-    -- the account a character is on: name ("WoW2") and whether it is this one; nil = unknown
+    -- the account a character is on: name ("WoW2"), whether it is this one, its id; nil = unknown
     AccountOfChar = function(key)
         local own = mod.AccountId()
-        if MMT.IsSelf(key) or (Store().chars[key]) then return mod.AccountName(own), true end
+        if MMT.IsSelf(key) or (Store().chars[key]) then return mod.AccountName(own), true, own end
         for id, a in pairs(Store().accounts) do
-            if a.chars and a.chars[key] then return mod.AccountName(id), id == own end
+            if a.chars and a.chars[key] then return mod.AccountName(id), id == own, id end
         end
         local id = Store().memberAccount[key]
-        if id and Store().accounts[id] then return mod.AccountName(id), id == own end
+        if id and Store().accounts[id] then return mod.AccountName(id), id == own, id end
     end,
     -- this account's name ("WoW1"), whether it was renamed, and renaming it ("" = automatic)
     AccountName = function() return mod.OwnAccountName() end,

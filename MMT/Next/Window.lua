@@ -46,11 +46,12 @@ function Next.RegisterPage(key, build) Next.builders[key] = build end
 -- The page sliding in: a moment out of sight to the left, then moving right
 -- into place while fading in (one animation group, played on every select)
 ---------------------------------------------------------------------------
-local function SlideIn(frame)
+local function SlideIn(frame, from)   -- from: how far left it starts (negative: from the right)
+    from = from or SLIDE_FROM
     if not frame.slide then
         local g = frame:CreateAnimationGroup()
         local jump = g:CreateAnimation("Translation")   -- out of place at once
-        jump:SetOffset(-SLIDE_FROM, 0)
+        jump:SetOffset(-from, 0)
         jump:SetDuration(0)
         jump:SetOrder(1)
         local hide = g:CreateAnimation("Alpha")
@@ -58,7 +59,7 @@ local function SlideIn(frame)
         hide:SetDuration(0)
         hide:SetOrder(1)
         local move = g:CreateAnimation("Translation")   -- back into place
-        move:SetOffset(SLIDE_FROM, 0)
+        move:SetOffset(from, 0)
         move:SetDuration(SLIDE_TIME)
         move:SetSmoothing("OUT")
         move:SetOrder(2)

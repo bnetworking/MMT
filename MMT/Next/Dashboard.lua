@@ -1,17 +1,20 @@
 -- MMT next: the Dashboard page.
 --
--- One row of up to 4 tiles, each one number about all your characters. Clicking a
--- tile opens its panel below the tiles (details for every character, plus the
--- settings that belong to the topic as quick settings); clicking it again closes
--- it. With no panel open, the area below shows gold earned / spent over the last
--- 7 days. The cogwheel (top right) chooses which tiles are shown and their order.
+-- One row of up to 5 tiles, the categories, each one number about its current status.
+-- Clicking a tile shows its panel below (Gold when the Dashboard opens): details as
+-- tables and charts, with the same filters on every panel (Filters.lua: character /
+-- account, date). A panel's settings are behind "Quick Settings" (top right of the
+-- panel): they open over its right half and are put away again there. The cogwheel
+-- (top right) chooses which tiles are shown and their order.
 --
 -- Tiles: Gold, Craft cooldowns, Instances, Quests (shown by default), Mail.
 -- Character names follow the privacy setting, also of characters outside the
 -- active profile (ns.OutsideName: their class / slot in their own profile).
 -- Data: Statistics (MMT.StatsDashboard: gold, craft cooldowns, instances, earned /
 -- spent, mail of other accounts), Quest Tracker (MMT.QuestDashboard), the core
--- (mail counts of this account). A tile whose module is off shows a dash.
+-- (mail counts of this account) and the ledger (quests turned in, mail history: this
+-- account, plus the team's data once requested in Live Feed). A tile whose module is
+-- off shows a dash.
 --
 -- Saved account-wide in MMTDB.next: dashOrder (all tile keys, in order) and
 -- dashOn ([key] = true for the shown ones, at most MAX_TILES).
@@ -23,13 +26,13 @@ local A = UI.ACCENT
 
 local MAX_TILES, TILE_GAP, TILE_H = 5, 10, 58
 local TILE_W = math.floor((Next.PAGE_W - (MAX_TILES - 1) * TILE_GAP) / MAX_TILES)
-local CHART_H, DAYS = 190, 7
+local CHART_H = 160
+local PANEL_H = 545   -- room below the tiles
 local ROW_H = 20
 local EARN, SPEND = { 0.4, 0.85, 0.4 }, { 0.93, 0.4, 0.4 }
 local GREEN, AMBER, RED, GREY = { 0.4, 0.85, 0.4 }, { 1, 0.8, 0.2 }, { 1, 0.4, 0.4 }, { 0.5, 0.5, 0.5 }
 
 local function Stats() return rawget(_G, "MMT") and MMT.StatsDashboard end
-local GoldQuickSettings   -- (below)
 local function Quests() return rawget(_G, "MMT") and MMT.QuestDashboard end
 
 ---------------------------------------------------------------------------
@@ -65,7 +68,8 @@ local function When(at) return date("%Y-%m-%d %H:%M", at) end
 -- "WoW2", "WoW1 (this)", or "-" when the account isn't known (Statistics)
 local function AccountCell(key)
     local S = Stats()
-    local name, own = S and S.AccountOfChar and S.AccountOfChar(key)
+    local name, own
+    if S and S.AccountOfChar then name, own = S.AccountOfChar(key) end
     if not name then return "|cff888888-|r", "" end
     return name .. (own and "  |cff888888(this)|r" or ""), name
 end
@@ -121,7 +125,7 @@ local function Tile(parent, label)
     t.label:SetWidth(TILE_W - 8)
     t.label:SetWordWrap(false)
     t.label:SetTextColor(0.6, 0.6, 0.6)
-    t.border = CreateFrame("Frame", nil, t)   -- accent frame while its panel is open
+    t.border = CreateFrame("Frame", nil, t)   -- accent frame while selected
     t.border:SetAllPoints()
     UI.Border(t.border, A[1], A[2], A[3], 0.9)
     t.border:Hide()
@@ -131,7 +135,7 @@ local function Tile(parent, label)
         if not self.tip then return end
         GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
         self.tip(GameTooltip)
-        GameTooltip:AddLine(self.border:IsShown() and "Click to close the details." or "Click for details.", 0.31, 0.7, 1)
+        if not self.border:IsShown() then GameTooltip:AddLine("Click for details.", 0.31, 0.7, 1) end
         GameTooltip:Show()
     end)
     t:SetScript("OnLeave", function() GameTooltip:Hide() end)
@@ -351,34 +355,76 @@ local function Table(parent, width, columns, maxRows, sortable, scroll)
     return f
 end
 
--- a panel: title (+ a summary next to it), a row of quick settings, then the content
--- from panel.top down. quick = { { text, get, set, tip }, ... }
+-- a panel: title (+ a summary next to it), the filters, then the content from panel.top
+-- down. quick = { { text, get, set, tip }, ... }, or function(parent, width) -> frame with
+-- Refresh(): the settings behind the "Quick Settings" button, over the right half.
+local HALF = math.floor((Next.PAGE_W - 20) / 2)
+local function QuickChecks(parent, width, list)
+    local q = CreateFrame("Frame", nil, parent)
+    q:SetSize(width, #list * 24)
+    local checks = {}
+    for i, o in ipairs(list) do
+        local c = UI.Check(q, width, o[1], o[2], function(v) o[3](v) ns.Fire("DASHBOARD_CHANGED") end, o[4])
+        c:SetPoint("TOPLEFT", 0, -(i - 1) * 24)
+        checks[i] = c
+    end
+    function q:Refresh() for _, c in ipairs(checks) do c.Refresh() end end
+    return q
+end
 local function Panel(parent, title, quick)
     local p = CreateFrame("Frame", nil, parent)
     p:SetWidth(Next.PAGE_W)
     p.title = UI.Label(p, title, "GameFontNormal")
-    p.title:SetPoint("TOPLEFT")
+    p.title:SetPoint("TOPLEFT", 0, -4)
     p.title:SetTextColor(A[1], A[2], A[3])
     p.summary = UI.Label(p, "")
     p.summary:SetPoint("LEFT", p.title, "RIGHT", 12, 0)
     p.summary:SetTextColor(0.75, 0.75, 0.75)
-    p.checks = {}
-    local y = -22
-    if quick and #quick > 0 then
-        local x = 0
-        for _, q in ipairs(quick) do
-            local probe = UI.Label(p, q[1])
-            local w = math.floor(probe:GetStringWidth() + 34)
-            probe:Hide()
-            local c = UI.Check(p, w, q[1], q[2], function(v) q[3](v) ns.Fire("DASHBOARD_CHANGED") end, q[4])
-            if x > 0 and x + w > Next.PAGE_W then x, y = 0, y - 22 end
-            c:SetPoint("TOPLEFT", x, y)
-            x = x + w + 18
-            p.checks[#p.checks + 1] = c
+    p.bar = Next.FilterBar(p)
+    p.bar:SetPoint("TOPLEFT", 0, -26)
+    p.top = -58   -- where the content starts
+    function p:RefreshQuick() end
+    if quick and (type(quick) == "function" or #quick > 0) then
+        local d   -- the drawer, built when first opened
+        local btn = UI.Button(p, 110, "Quick Settings", nil)
+        btn:SetPoint("TOPRIGHT", 0, 0)
+        p.quickBtn = btn
+        local edge = CreateFrame("Frame", nil, btn)   -- accent frame while open
+        edge:SetAllPoints()
+        UI.Border(edge, A[1], A[2], A[3], 0.9)
+        edge:Hide()
+        local function Toggle()
+            if not d then
+                d = CreateFrame("Frame", nil, p)
+                d:SetFrameLevel(p:GetFrameLevel() + 40)
+                d:SetSize(HALF + 10, PANEL_H + p.top)
+                d:SetPoint("TOPRIGHT", 0, p.top)
+                d:EnableMouse(true)
+                d:EnableMouseWheel(true)   -- (the table below doesn't scroll along)
+                d:SetScript("OnMouseWheel", function() end)
+                UI.Fill(d, 0.07, 0.07, 0.08, 1)
+                UI.Border(d, A[1], A[2], A[3], 0.5)
+                local h = UI.Label(d, "Quick Settings", "GameFontNormalLarge")
+                h:SetPoint("TOPLEFT", 14, -12)
+                h:SetTextColor(1, 1, 1)
+                local close = UI.TextButton(d, "Minimize  >", function() Toggle() end, 74)
+                close:SetPoint("TOPRIGHT", -8, -10)
+                local w = HALF + 10 - 28
+                d.content = type(quick) == "function" and quick(d, w) or QuickChecks(d, w, quick)
+                d.content:SetPoint("TOPLEFT", 14, -44)
+                d:Hide()
+            end
+            local open = not d:IsShown()
+            d:SetShown(open)
+            edge:SetShown(open)
+            if open then
+                d.content:Refresh()
+                Next.SlideIn(d, -40)
+            end
         end
-        y = y - 28
+        btn:SetScript("OnClick", Toggle)
+        function p:RefreshQuick() if d and d:IsShown() then d.content:Refresh() end end
     end
-    p.top = y   -- where the content starts
     return p
 end
 
@@ -394,7 +440,7 @@ local function NiceTop(v)
     return 10 * p * 10000
 end
 
-local MAX_BARS = 8
+local MAX_BARS = 62   -- (Statistics keeps 60 days)
 local function Chart(parent, width, height)
     local CHART_H = height or CHART_H
     local c = CreateFrame("Frame", nil, parent)
@@ -415,7 +461,7 @@ local function Chart(parent, width, height)
         l:SetTextColor(0.55, 0.55, 0.55)
         c.grid[i] = l
     end
-    for i = 1, MAX_BARS do
+    local function Bar(i)   -- built when first needed
         local grp = CreateFrame("Frame", nil, c)
         grp:SetHeight(plotH)
         grp.earn = grp:CreateTexture(nil, "ARTWORK")
@@ -451,6 +497,7 @@ local function Chart(parent, width, height)
     -- bars = { { label, e, s, title, note }, ... } (up to MAX_BARS), one earned / spent pair each
     function c:SetBars(bars, emptyText)
         local n = math.min(#bars, MAX_BARS)
+        for i = #self.groups + 1, n do Bar(i) end
         local hi = 0
         for i = 1, n do hi = math.max(hi, bars[i].e or 0, bars[i].s or 0) end
         local top = NiceTop(hi)
@@ -458,7 +505,8 @@ local function Chart(parent, width, height)
         self.grid[2]:SetText(Group(top / 2 / 10000) .. "g")
         self.grid[3]:SetText(Group(top / 10000) .. "g")
         local slot = plotW / math.max(1, n)
-        local barW = math.min(26, math.floor(slot * 0.3))
+        local barW = math.max(2, math.min(26, math.floor(slot * 0.3)))
+        local step = math.max(1, math.ceil((bars.labelW or 0) / slot))   -- many days: only every n-th label
         for i, grp in ipairs(self.groups) do
             local d = bars[i]
             grp:SetShown(i <= n)
@@ -477,18 +525,18 @@ local function Chart(parent, width, height)
                 end
                 Place(grp.earn, d.e, -barW - 1)
                 Place(grp.spend, d.s, 1)
-                grp.day:SetText(d.label or "")
-                grp.day:SetWidth(slot - 2)
+                grp.day:SetText((i - 1) % step == 0 and d.label or "")
+                grp.day:SetWidth(slot * step - 2)
             end
         end
-        self.empty:SetText(hi == 0 and (emptyText or "Nothing earned or spent in the last 7 days.") or "")
+        self.empty:SetText(hi == 0 and (emptyText or "Nothing earned or spent in this period.") or "")
     end
     -- days = { { "YYYY-MM-DD", earned, spent }, ... }
     function c:SetData(days)
-        local bars = {}
+        local bars = { labelW = 44 }
         for i, d in ipairs(days) do
-            local y, m, dd = (d[1] or ""):match("^(%d+)-(%d+)-(%d+)$")
-            bars[i] = { label = y and (date("%a", time({ year = tonumber(y), month = tonumber(m), day = tonumber(dd), hour = 12 })) .. " " .. tonumber(dd)) or "",
+            local y, m, dd = Next.DayParts(d[1])
+            bars[i] = { label = date(#days <= 10 and "%a " or "%b ", time({ year = y, month = m, day = dd, hour = 12 })) .. dd,
                 e = d[2], s = d[3], title = d[1] }
         end
         self:SetBars(bars)
@@ -501,7 +549,7 @@ local function FlowBlock(parent, width, height)
     width, height = width or Next.PAGE_W, height or CHART_H
     local b = CreateFrame("Frame", nil, parent)
     b:SetSize(width, height + 40)
-    local head = UI.Label(b, "Earned and spent, last 7 days", "GameFontNormal")
+    local head = UI.Label(b, "", "GameFontNormal")
     head:SetPoint("TOPLEFT")
     head:SetTextColor(A[1], A[2], A[3])
     local sums = UI.Label(b, "")
@@ -511,33 +559,104 @@ local function FlowBlock(parent, width, height)
     local none = UI.Label(b, "The chart needs the Statistics module.", "GameFontHighlight")
     none:SetPoint("CENTER", chart)
     none:SetTextColor(0.5, 0.5, 0.5)
-    function b:Refresh()
-        local S = Stats()
-        chart:SetShown(S ~= nil)
-        none:SetShown(S == nil)
-        if not S then sums:SetText("") return end
-        local days = S.Flow(DAYS)
-        chart:SetData(days)
-        local e, s = 0, 0
-        for _, d in ipairs(days) do e, s = e + d[2], s + d[3] end
-        head:SetText("Earned and spent, last 7 days")
-        sums:SetText(("|cff66dd66Earned %s|r   |cffee6666Spent %s|r   Net %s" .. (width < Next.PAGE_W and "" or "   |cff888888(all accounts)|r")):format(
-            Money(e), Money(s), (e >= s and "" or "-") .. Money(math.abs(e - s))))
-    end
-    -- the last 7 days as one pair of bars per group (account / profile)
-    function b:ShowGroups(title, bars, emptyText)
-        local S = Stats()
-        chart:SetShown(S ~= nil)
-        none:SetShown(S == nil)
-        if not S then sums:SetText("") return end
+    -- flow = FlowOf(...) (its totals); bars: one pair per entry, or nil: one pair per day
+    function b:Draw(title, flow, bars, note)
+        chart:SetShown(flow ~= nil)
+        none:SetShown(flow == nil)
         head:SetText(title)
-        chart:SetBars(bars, emptyText)
-        local e, s = 0, 0
-        for _, d in ipairs(bars) do e, s = e + (d.e or 0), s + (d.s or 0) end
-        sums:SetText(("|cff66dd66Earned %s|r   |cffee6666Spent %s|r   Net %s"):format(
-            Money(e), Money(s), (e >= s and "" or "-") .. Money(math.abs(e - s))))
+        if not flow then sums:SetText("") return end
+        if bars then chart:SetBars(bars) else chart:SetData(flow.list) end
+        local e, s = flow.e, flow.s
+        sums:SetText(("|cff66dd66Earned %s|r   |cffee6666Spent %s|r   Net %s%s"):format(
+            Money(e), Money(s), (e >= s and "" or "-") .. Money(math.abs(e - s)), note and ("   |cff888888(" .. note .. ")|r") or ""))
     end
     return b
+end
+
+-- Gold earned / spent in the chosen period by the chosen characters (Statistics):
+-- { e, s, list = { { day, e, s }, ... }, byChar = { [key] = { e, s } }, byAccount = { [id] = { e, s } },
+--   missing = characters whose account runs an older version (no figures per character) }
+local function FlowOf(range)
+    local S = Stats()
+    local data = S and S.FlowData and S.FlowData()
+    if not data then return nil end
+    local kind = Next.FilterKind()
+    local match = Next.FilterMatcher()
+    local out = { e = 0, s = 0, list = {}, byChar = {}, byAccount = {}, missing = 0 }
+    local perDay = {}
+    local function In(day) return day >= range.d1 and day <= range.d2 end
+    local function Acc(id) out.byAccount[id] = out.byAccount[id] or { e = 0, s = 0 } return out.byAccount[id] end
+    local function AddTo(t, e, s) t.e, t.s = t.e + (e or 0), t.s + (s or 0) end
+    -- whole accounts: their own daily totals (complete, also from older versions and
+    -- characters deleted since); single characters / profiles: added up per character
+    local whole = not range.session and (kind == "ALL" or kind == "acc")
+    for _, c in ipairs(data.chars) do
+        if match(c.key, c.id) then
+            local r
+            if range.session then
+                if c.se or c.ss then r = { e = c.se or 0, s = c.ss or 0 } end
+            elseif c.days then
+                r = { e = 0, s = 0 }
+                for day, t in pairs(c.days) do
+                    if In(day) then
+                        AddTo(r, t.e, t.s)
+                        if not whole then perDay[day] = perDay[day] or { e = 0, s = 0 } AddTo(perDay[day], t.e, t.s) end
+                    end
+                end
+            else
+                out.missing = out.missing + 1
+                if Next.filter.date == "7D" and (c.we or c.ws) then r = { e = c.we or 0, s = c.ws or 0 } end
+            end
+            if r then
+                out.byChar[c.key] = r
+                if not whole then AddTo(Acc(c.id), r.e, r.s) AddTo(out, r.e, r.s) end
+            end
+        end
+    end
+    if whole then
+        for _, a in ipairs(data.accounts) do
+            if match(nil, a.id) then
+                for day, t in pairs(a.days) do
+                    if In(day) then
+                        perDay[day] = perDay[day] or { e = 0, s = 0 }
+                        AddTo(perDay[day], t.e, t.s) AddTo(Acc(a.id), t.e, t.s) AddTo(out, t.e, t.s)
+                    end
+                end
+            end
+        end
+    end
+    -- every day of the period that Statistics keeps
+    local day, last = range.d1 < data.first and data.first or range.d1, range.d2
+    while day <= last and #out.list < MAX_BARS do
+        local t = perDay[day]
+        out.list[#out.list + 1] = { day, t and t.e or 0, t and t.s or 0 }
+        day = Next.AddDays(day, 1)
+    end
+    return out
+end
+
+-- ledger events of the chosen period (own ones, and the team's when requested in Live
+-- Feed), newest first. Read once per period and kept until such an event is added.
+local feeds = {}
+local function Feed(name, wanted, range)
+    local L = ns.Ledger
+    if not L then return {} end
+    local f = feeds[name]
+    if not f then
+        f = {}
+        feeds[name] = f
+        L.Listen(function(e) if wanted(e) then f.key = nil end end)
+        ns.Listen("LEDGER_TEAM", function() f.key = nil end)
+    end
+    local key = range.from .. "|" .. tostring(range.before)
+    if f.key ~= key then
+        local list = L.Events(wanted, range.from, range.before)
+        for _, e in ipairs(L.TeamEvents(wanted, range.from, range.before)) do list[#list + 1] = e end
+        for i, e in ipairs(list) do e._o = i end
+        table.sort(list, function(a, b) if a.t ~= b.t then return a.t > b.t end return a._o > b._o end)
+        f.key, f.list = key, list
+    end
+    return f.list
 end
 
 ---------------------------------------------------------------------------
@@ -617,21 +736,20 @@ local function OpenBuyList()
     f:Show()
 end
 
--- quick settings beside the gold chart: loot (Loot Distribution) and trading / buying (core)
-GoldQuickSettings = function(parent, width)
+-- quick settings of the gold panel: loot (Loot Distribution) and trading / buying (core)
+local function GoldQuickSettings(parent, width)
     local q = CreateFrame("Frame", nil, parent)
     q:SetWidth(width)
     local L = rawget(_G, "MMT") and MMT.LootDashboard
     local S = Stats()
     local y = 0
     local refresh = {}
-    local function Head(text, big)
-        local h = UI.Label(q, text, big and "GameFontNormalLarge" or "GameFontNormal")
+    local function Head(text)
+        local h = UI.Label(q, text, "GameFontNormal")
         h:SetPoint("TOPLEFT", 0, y)
-        if big then h:SetTextColor(1, 1, 1) else h:SetTextColor(A[1], A[2], A[3]) end
-        y = y - (big and 24 or 20)
+        h:SetTextColor(A[1], A[2], A[3])
+        y = y - 20
     end
-    Head("Quick Settings", true)
     local function Place(w, h)
         w:SetPoint("TOPLEFT", 0, y)
         y = y - (h or 24)
@@ -726,53 +844,33 @@ Def({ key = "gold", label = "Total gold", needs = "Statistics",
     end,
     Panel = function(parent)
         local S = Stats()
-        local p = Panel(parent, "Gold, loot and goblins")
-        -- on the heading's row, right: aggregate by, and which account / profile to show
-        local aggregate, filter = "CHAR", "ALL"
-        local function Choices()
-            local l = { { value = "ALL", text = "All" } }
-            local seen, accounts = {}, {}
-            for _, e in ipairs(S and S.GoldByChar() or {}) do
-                if not seen[e.account] then seen[e.account] = true accounts[#accounts + 1] = e end
-            end
-            if #accounts > 0 then
-                l[#l + 1] = { header = true, text = "Account" }
-                for _, e in ipairs(accounts) do l[#l + 1] = { value = "acc:" .. e.account, text = e.account .. (e.own and " (this)" or "") } end
-            end
-            local profiles = {}
-            for name in pairs(MMTDB.profiles or {}) do profiles[#profiles + 1] = name end
-            table.sort(profiles)
-            if #profiles > 0 then
-                l[#l + 1] = { header = true, text = "Profile" }
-                for _, name in ipairs(profiles) do l[#l + 1] = { value = "prof:" .. name, text = name .. (name == ns.profileName and " (active)" or "") } end
-            end
-            return l
-        end
-        local show = UI.Dropdown(p, 220, "Show", Choices, function() return filter end, function(v) filter = v p:Refresh() end)
-        show:SetPoint("TOPRIGHT", 0, 3)
-        local agg = UI.Dropdown(p, 230, "Aggregate by", {
+        local p = Panel(parent, "Gold, loot and goblins", GoldQuickSettings)
+        local aggregate = "CHAR"
+        local agg = UI.Dropdown(p, 210, "Aggregate by", {
             { value = "CHAR", text = "Characters" },
             { value = "ACCOUNT", text = "Account" },
             { value = "PROFILE", text = "Profile" },
         }, function() return aggregate end, function(v) aggregate = v p:Refresh() end)
-        agg:SetPoint("RIGHT", show, "LEFT", -10, 0)
-        show:SetShown(S ~= nil)
+        agg:SetPoint("RIGHT", p.quickBtn, "LEFT", -8, 0)
         agg:SetShown(S ~= nil)
-        UI.Tooltip(agg, "Aggregate by", "Characters: one row each. Account / Profile: one row per account or profile with the gold and Reals added up and its characters listed; the chart shows the last 7 days per account or profile instead of per day.")
+        UI.Tooltip(agg, "Aggregate by", "Characters: one row each. Account / Profile: one row per account or profile with its gold, Reals, earned and spent added up and its characters listed; the chart shows the period per account or profile instead of per day.")
 
-        local top = p.top - 6
-        -- one table per view (Characters / by account / by profile), the one in use is shown
-        local byChar = Table(p, Next.PAGE_W, { { "Slot #", 0 }, { "Character", 56 }, { "Gold", 230 }, { "Reals", 370 }, { "Account", 450 }, { "Profiles", 590 } }, 11, true, true)
+        local top = p.top
+        -- one table per view (Characters / by account / by profile), the one in use is shown;
+        -- gold and Reals are the current ones, earned / spent those of the chosen period
+        local byChar = Table(p, Next.PAGE_W, { { "Slot #", 0 }, { "Character", 50 }, { "Gold", 190 }, { "Reals", 300 }, { "Earned", 350 }, { "Spent", 455 }, { "Account", 560 }, { "Profiles", 665 } }, 11, true, true)
         byChar:SetPoint("TOPLEFT", 0, top)
-        local byAcc = Table(p, Next.PAGE_W, { { "Account", 0 }, { "Gold", 150 }, { "Reals", 290 }, { "Characters", 370 } }, 11, true, true)
-        byAcc:SetPoint("TOPLEFT", 0, top)
-        local byProf = Table(p, Next.PAGE_W, { { "Profile", 0 }, { "Gold", 150 }, { "Reals", 290 }, { "Characters", 370 } }, 11, true, true)
-        byProf:SetPoint("TOPLEFT", 0, top)
-
-        -- below the table: earned / spent (left half) and quick settings (right half)
-        local HALF = math.floor((Next.PAGE_W - 20) / 2)
-        local flow = FlowBlock(p, HALF, 140)
-        local quick = GoldQuickSettings(p, HALF)
+        local GROUPED = { { "", 0 }, { "Gold", 150 }, { "Reals", 260 }, { "Earned", 320 }, { "Spent", 425 }, { "Characters", 530 } }
+        local function Grouped(what)
+            local cols = { { what, 0 } }
+            for i = 2, #GROUPED do cols[i] = GROUPED[i] end
+            local t = Table(p, Next.PAGE_W, cols, 11, true, true)
+            t:SetPoint("TOPLEFT", 0, top)
+            return t
+        end
+        local byAcc, byProf = Grouped("Account"), Grouped("Profile")
+        local flow = FlowBlock(p)
+        local range, sum   -- of the last Refresh: the period and FlowOf(range)
 
         -- the slot of a character and the profile it counts in: the active profile, else the
         -- first other profile it is in (by name); also that profile's place in the order
@@ -794,19 +892,26 @@ Def({ key = "gold", label = "Total gold", needs = "Statistics",
             end
         end
 
-        -- the characters shown (the "Show" filter), with their profiles and slot
+        -- the characters shown (the filter), with their profiles and slot
         local function Characters()
-            local out = {}
+            local out, match = {}, Next.FilterMatcher()
             for i, e in ipairs(S and S.GoldByChar() or {}) do
-                local profiles = ns.ProfilesOf(e.key)
-                if filter == "ALL" or filter == "acc:" .. e.account
-                    or (filter:sub(1, 5) == "prof:" and InList(profiles, filter:sub(6))) then
-                    e.profiles, e.index = profiles, i
+                if match(e.key, e.id) then
+                    e.profiles, e.index = ns.ProfilesOf(e.key), i
                     e.slot, e.inProfile, e.profileIndex = SlotOf(e.key)
+                    local f = sum and sum.byChar[e.key]
+                    e.earned, e.spent = f and f.e, f and f.s
                     out[#out + 1] = e
                 end
             end
             return out
+        end
+        local DASH = "|cff888888-|r"
+        local function Earned(v) return v and v > 0 and ("|cff66dd66%s|r"):format(Money(v)) or DASH end
+        local function Spent(v) return v and v > 0 and ("|cffee6666%s|r"):format(Money(v)) or DASH end
+        local function Title(by) return "Earned and spent, " .. range.text .. (by and (", by " .. by) or "") end
+        local function Note()
+            return sum and sum.missing > 0 and ("%d character(s) without own figures: older version"):format(sum.missing) or nil
         end
 
         local function DeleteAction(row, e)
@@ -827,11 +932,11 @@ Def({ key = "gold", label = "Total gold", needs = "Statistics",
             for _, e in ipairs(chars) do
                 local active = e.inProfile == ns.profileName
                 local slot = e.slot
-                local row = { slot and (active and tostring(slot) or ("|cff888888%d|r"):format(slot)) or "|cff888888-|r",
-                    ns.ShownName(e.key), Money(e.g), e.r and tostring(e.r) or "|cff888888-|r",
+                local row = { slot and (active and tostring(slot) or ("|cff888888%d|r"):format(slot)) or DASH,
+                    ns.ShownName(e.key), Money(e.g), e.r and tostring(e.r) or DASH, Earned(e.earned), Spent(e.spent),
                     e.account .. (e.own and "  |cff888888(this)|r" or ""),
-                    #e.profiles > 0 and table.concat(e.profiles, ", ") or "|cff888888-|r",
-                    sort = { slot and (e.profileIndex * 1000 + slot) or 99999, ns.ShownName(e.key), e.g, e.r or -1, e.account, e.profiles[1] },
+                    #e.profiles > 0 and table.concat(e.profiles, ", ") or DASH,
+                    sort = { slot and (e.profileIndex * 1000 + slot) or 99999, ns.ShownName(e.key), e.g, e.r or -1, e.earned or 0, e.spent or 0, e.account, e.profiles[1] },
                     reveal = e.key, revealCol = 2,
                     -- default order: the active profile's team in slot order, then each other profile's
                     -- team (by name) in slot order, then characters in no profile by account and gold
@@ -840,11 +945,24 @@ Def({ key = "gold", label = "Total gold", needs = "Statistics",
                 rows[#rows + 1] = row
             end
             table.sort(rows, function(a, b) return a.order < b.order end)
-            byChar:Fill(rows, S and (filter == "ALL" and "No gold recorded yet." or "No character matches.") or "Needs the Statistics module.")
-            flow:Refresh()
+            byChar:Fill(rows, S and (Next.FilterKind() == "ALL" and "No gold recorded yet." or "No character matches.") or "Needs the Statistics module.")
+            -- one day / the session: a bar pair per character instead of a single one
+            if sum and range.single then
+                local bars = {}
+                for _, e in ipairs(chars) do
+                    if (e.earned or 0) > 0 or (e.spent or 0) > 0 then
+                        bars[#bars + 1] = { label = ns.ShownName(e.key), title = ns.ShownName(e.key), e = e.earned or 0, s = e.spent or 0 }
+                    end
+                end
+                table.sort(bars, function(a, b) return a.e + a.s > b.e + b.s end)
+                for i = #bars, 13, -1 do bars[i] = nil end
+                flow:Draw(Title("character"), sum, bars, Note())
+            else
+                flow:Draw(Title(), sum, nil, Note())
+            end
         end
 
-        -- groups: { { name, title, chars = { e, ... }, own, e, s, note } } -> table rows and chart bars
+        -- groups: { { name, title, chars = { e, ... }, e, s, order } } -> table rows and chart bars
         local function FillGroups(tbl, groups, what)
             local rows, bars = {}, {}
             for _, gr in ipairs(groups) do
@@ -854,13 +972,12 @@ Def({ key = "gold", label = "Total gold", needs = "Statistics",
                     if e.r then reals, anyReal = reals + e.r, true end
                     names[#names + 1] = ns.ShownName(e.key)
                 end
-                rows[#rows + 1] = { gr.title, Money(gold), anyReal and tostring(reals) or "|cff888888-|r", table.concat(names, ", "),
-                    first = { 1, 1, 1 }, sort = { gr.order, gold, reals, names[1] } }
-                bars[#bars + 1] = { label = gr.name, title = gr.title, e = gr.e or 0, s = gr.s or 0, note = gr.note }
+                rows[#rows + 1] = { gr.title, Money(gold), anyReal and tostring(reals) or DASH, Earned(gr.e), Spent(gr.s), table.concat(names, ", "),
+                    first = { 1, 1, 1 }, sort = { gr.order, gold, reals, gr.e, gr.s, names[1] } }
+                bars[#bars + 1] = { label = gr.name, title = gr.title, e = gr.e, s = gr.s }
             end
             tbl:Fill(rows, S and ("No " .. what .. " to show.") or "Needs the Statistics module.")
-            flow:ShowGroups(("Earned and spent, last 7 days, by %s"):format(what), bars,
-                ("Nothing earned or spent in the last 7 days."))
+            flow:Draw(Title(what), sum, bars, Note())
         end
 
         local function FillAccounts(chars)
@@ -868,8 +985,9 @@ Def({ key = "gold", label = "Total gold", needs = "Statistics",
             for _, e in ipairs(chars) do
                 local gr = byName[e.account]
                 if not gr then
-                    gr = { name = e.account, title = e.account .. (e.own and " (this)" or ""), chars = {}, order = e.order or #groups + 1 }
-                    gr.e, gr.s = S.AccountFlow(e.id, DAYS)
+                    local f = sum and sum.byAccount[e.id]
+                    gr = { name = e.account, title = e.account .. (e.own and " (this)" or ""), chars = {}, order = e.order or #groups + 1,
+                        e = f and f.e or 0, s = f and f.s or 0 }
                     byName[e.account] = gr
                     groups[#groups + 1] = gr
                 end
@@ -888,14 +1006,12 @@ Def({ key = "gold", label = "Total gold", needs = "Statistics",
             local groups = {}
             for i, name in ipairs(names) do
                 local gr = { name = name, title = name .. (name == ns.profileName and " (active)" or ""), chars = {}, order = i, e = 0, s = 0 }
-                local missing = 0
                 for _, e in ipairs(chars) do
                     if InList(e.profiles, name) then
                         gr.chars[#gr.chars + 1] = e
-                        if e.we or e.ws then gr.e, gr.s = gr.e + (e.we or 0), gr.s + (e.ws or 0) else missing = missing + 1 end
+                        gr.e, gr.s = gr.e + (e.earned or 0), gr.s + (e.spent or 0)
                     end
                 end
-                if missing > 0 then gr.note = ("%d of its characters sent no daily figures yet (older version)."):format(missing) end
                 if #gr.chars > 0 then groups[#groups + 1] = gr end
             end
             -- characters in no profile
@@ -903,7 +1019,7 @@ Def({ key = "gold", label = "Total gold", needs = "Statistics",
             for _, e in ipairs(chars) do
                 if #e.profiles == 0 then
                     rest.chars[#rest.chars + 1] = e
-                    rest.e, rest.s = rest.e + (e.we or 0), rest.s + (e.ws or 0)
+                    rest.e, rest.s = rest.e + (e.earned or 0), rest.s + (e.spent or 0)
                 end
             end
             if #rest.chars > 0 then groups[#groups + 1] = rest end
@@ -915,17 +1031,16 @@ Def({ key = "gold", label = "Total gold", needs = "Statistics",
             byAcc:SetShown(aggregate == "ACCOUNT")
             byProf:SetShown(aggregate == "PROFILE")
             local tbl = (aggregate == "ACCOUNT" and byAcc) or (aggregate == "PROFILE" and byProf) or byChar
+            range = Next.FilterRange()
+            sum = FlowOf(range)
             local chars = Characters()
             if aggregate == "ACCOUNT" then FillAccounts(chars)
             elseif aggregate == "PROFILE" then FillProfiles(chars)
             else FillChars(chars) end
             flow:ClearAllPoints()
-            flow:SetPoint("TOPLEFT", tbl, "BOTTOMLEFT", 0, -12)
-            quick:ClearAllPoints()
-            quick:SetPoint("TOPLEFT", tbl, "BOTTOMLEFT", HALF + 20, -12)
-            if S then show.Refresh() agg.Refresh() end
-            quick:Refresh()
-            p:SetHeight(-top + tbl:GetHeight() + 12 + math.max(flow:GetHeight(), quick:GetHeight()))
+            flow:SetPoint("TOPLEFT", tbl, "BOTTOMLEFT", 0, -16)
+            if S then agg.Refresh() end
+            p:SetHeight(-top + tbl:GetHeight() + 16 + flow:GetHeight())
         end
         return p
     end,
@@ -959,7 +1074,7 @@ Def({ key = "crafts", label = "Craft cooldowns ready", needs = "Statistics",
         local tbl = Table(p, Next.PAGE_W, { { "Character", 0 }, { "Account", 170 }, { "Cooldown type", 290 }, { "Crafted last", 410 }, { "Remaining", 560 }, { "Available", 650 } }, 7, true, true)
         tbl:SetPoint("TOPLEFT", 0, p.top)
 
-        -- history: every use, filtered by account, cooldown type or what was made
+        -- history: every use in the chosen period; own filter: cooldown type or what was made
         local head = UI.Label(p, "History", "GameFontNormal")
         head:SetTextColor(A[1], A[2], A[3])
         local summary = UI.Label(p, "")
@@ -968,42 +1083,40 @@ Def({ key = "crafts", label = "Craft cooldowns ready", needs = "Statistics",
         local filter = "ALL"
         local function Choices()
             local l = { { value = "ALL", text = "All" } }
-            local accounts, types, made, seenA, seenT, seenM = {}, {}, {}, {}, {}, {}
+            local types, made, seenT, seenM = {}, {}, {}, {}
             for _, e in ipairs(S and S.CraftHistory() or {}) do
-                if e.account and not seenA[e.account] then seenA[e.account] = true accounts[#accounts + 1] = e.account end
                 if not seenT[e.type] then seenT[e.type] = true types[#types + 1] = e.type end
                 if e.made and not seenM[e.made] then seenM[e.made] = true made[#made + 1] = e.made end
             end
-            table.sort(accounts) table.sort(types) table.sort(made)
+            table.sort(types) table.sort(made)
             local function Section(title, list, prefix)
                 if #list == 0 then return end
                 l[#l + 1] = { header = true, text = title }
                 for _, v in ipairs(list) do l[#l + 1] = { value = prefix .. v, text = v } end
             end
-            Section("Account", accounts, "acc:")
             Section("Cooldown type", types, "type:")
             Section("Crafted", made, "made:")
             return l
         end
         local dd = UI.Dropdown(p, 260, "Show", Choices, function() return filter end, function(v) filter = v p:Refresh() end)
-        local hist = Table(p, Next.PAGE_W, { { "Date", 0 }, { "Character", 130 }, { "Account", 300 }, { "Cooldown type", 420 }, { "Crafted", 560 } }, 9, true, true)
+        local hist = Table(p, Next.PAGE_W, { { "Date", 0 }, { "Character", 130 }, { "Account", 300 }, { "Cooldown type", 420 }, { "Crafted", 560 } }, 11, true, true)
         local function Match(e)
             if filter == "ALL" then return true end
             local kind, v = filter:match("^(%a+):(.*)$")
-            return (kind == "acc" and e.account == v) or (kind == "type" and e.type == v) or (kind == "made" and e.made == v)
+            return (kind == "type" and e.type == v) or (kind == "made" and e.made == v)
         end
 
         function p:Refresh()
             local now, rows = time(), {}
-            for _, e in ipairs(S and S.CraftCooldowns() or {}) do
+            local range, match = Next.FilterRange(), Next.FilterMatcher()
+            for _, e in ipairs(S and S.CraftCooldowns() or {}) do if match(e.key) then
                 local left = e.readyAt > 0 and e.readyAt - now or 0
                 rows[#rows + 1] = { ns.ShownName(e.key), (AccountCell(e.key)), e.type, e.made or "|cff888888-|r", Remaining(left),
                     left > 0 and When(e.readyAt) or "now",
                     color = left > 0 and { 0.8, 0.8, 0.8 } or GREEN, first = { 1, 1, 1 }, reveal = e.key,
-                    sort = { ns.ShownName(e.key), AccountCell(e.key), e.type, e.made, left, e.readyAt } }
-            end
+                    sort = { ns.ShownName(e.key), select(2, AccountCell(e.key)), e.type, e.made, left, e.readyAt } }
+            end end
             tbl:Fill(rows, S and "No craft cooldowns known yet." or "Needs the Statistics module.")
-            for _, c in ipairs(p.checks) do c.Refresh() end
 
             -- the history below the list
             head:ClearAllPoints()
@@ -1015,7 +1128,7 @@ Def({ key = "crafts", label = "Craft cooldowns ready", needs = "Statistics",
             hist:SetPoint("TOPLEFT", head, "BOTTOMLEFT", 0, -10)
             local hrows, count, byMade = {}, 0, {}
             for _, e in ipairs(S and S.CraftHistory() or {}) do
-                if Match(e) then
+                if Match(e) and e.t >= range.from and (not range.before or e.t < range.before) and match(e.key, e.id) then
                     count = count + 1
                     local m = e.made or e.type
                     byMade[m] = (byMade[m] or 0) + 1
@@ -1031,8 +1144,9 @@ Def({ key = "crafts", label = "Craft cooldowns ready", needs = "Statistics",
             table.sort(parts, function(a, b) return a[2] > b[2] or (a[2] == b[2] and a[1] < b[1]) end)
             local txt = {}
             for i = 1, math.min(4, #parts) do txt[#txt + 1] = ("%s %d"):format(parts[i][1], parts[i][2]) end
+            head:SetText("History, " .. range.text)
             summary:SetText(count > 0 and (("%d used: %s%s"):format(count, table.concat(txt, ", "), #parts > 4 and ", ..." or "")) or "")
-            hist:Fill(hrows, S and "No use recorded yet: from now on every Transmute, Mooncloth and Salt Shaker is kept here." or "Needs the Statistics module.")
+            hist:Fill(hrows, S and "No Transmute, Mooncloth or Salt Shaker used in this period." or "Needs the Statistics module.")
             if S then dd.Refresh() end
             p:SetHeight(-p.top + tbl:GetHeight() + 22 + 20 + 10 + hist:GetHeight())
         end
@@ -1061,31 +1175,33 @@ Def({ key = "instances", label = "Instances this hour", needs = "Statistics",
     end,
     Panel = function(parent)
         local S = Stats()
-        local p = Panel(parent, "Instances entered in the last hour", S and {
+        local p = Panel(parent, "Instances entered", S and {
             { "Ask if a re-entered instance is the same", function() return S.Get("askSameInstance") ~= false end, function(v) S.Set("askSameInstance", v) end,
               "On entering an instance: new or the same one, its visit number, and how many instances this account entered in the last hour." },
         })
-        local tbl = Table(p, Next.PAGE_W, { { "Entered", 0 }, { "Instance", 100 }, { "Character", 360 }, { "Account", 540 }, { "Frees up at", 680 } }, 10)
+        local tbl = Table(p, Next.PAGE_W, { { "Entered", 0 }, { "Instance", 130 }, { "Character", 330 }, { "Account", 480 }, { "Time inside", 590 }, { "Frees up at", 690 } }, 20, true, true)
         tbl:SetPoint("TOPLEFT", 0, p.top)
-        local note = UI.Label(p, "The limit is per account: these are this account's entries. Your other accounts each have their own.")
-        note:SetPoint("TOPLEFT", tbl, "BOTTOMLEFT", 0, -8)
-        note:SetWidth(Next.PAGE_W)
-        note:SetJustifyH("LEFT")
+        local note = UI.Label(p, "Instance entries and the hourly limit are known for this account only.")
+        note:SetPoint("TOPLEFT", tbl, "BOTTOMLEFT", 0, -14)
         note:SetTextColor(0.55, 0.55, 0.55)
         function p:Refresh()
+            local cap, hour = 5, {}
+            if S then cap, hour = S.Instances() end
+            local n = #hour
+            p.summary:SetText(S and (("%d of %d used in the last hour%s"):format(n, cap,
+                n >= cap and ("; |cffff6666the next one at %s|r"):format(date("%H:%M", hour[n - cap + 1].enter + 3600)) or "")) or "")
+            local range, match, now = Next.FilterRange(), Next.FilterMatcher(), time()
             local rows = {}
-            local cap, list = 5, {}
-            if S then cap, list = S.Instances() end
-            for _, e in ipairs(list) do
-                -- an entry takes up its slot until an hour after it
-                rows[#rows + 1] = { date("%H:%M", e.enter), e.name or "(removed from the list)", e.key and ns.ShownName(e.key) or "",
-                    e.key and (AccountCell(e.key)) or "", date("%H:%M", e.enter + 3600), first = { 1, 1, 1 }, reveal = e.key, revealCol = 3 }
+            for _, e in ipairs(S and S.InstanceRuns and S.InstanceRuns(range.from, range.before) or {}) do
+                if match(e.key) then
+                    -- an entry takes up its slot of the hourly limit until an hour after it
+                    local frees = e.enter + 3600
+                    rows[#rows + 1] = { When(e.enter), e.name or "?", ns.ShownName(e.key), (AccountCell(e.key)), (e.t or 0) > 0 and Remaining(e.t) or "|cff888888-|r",
+                        frees > now and date("%H:%M", frees) or "|cff888888-|r", first = { 1, 1, 1 }, reveal = e.key, revealCol = 3,
+                        sort = { e.enter, e.name, ns.ShownName(e.key), select(2, AccountCell(e.key)), e.t or 0, frees > now and frees or 0 } }
+                end
             end
-            local n = #list
-            p.summary:SetText(S and (("%d of %d used%s"):format(n, cap,
-                n >= cap and ("; |cffff6666the next one at %s|r"):format(date("%H:%M", list[n - cap + 1].enter + 3600)) or "")) or "")
-            tbl:Fill(rows, S and "No instance entered in the last hour." or "Needs the Statistics module.")
-            for _, c in ipairs(p.checks) do c.Refresh() end
+            tbl:Fill(rows, S and "No instance entered in this period." or "Needs the Statistics module.")
             p:SetHeight(-p.top + tbl:GetHeight() + 30)
         end
         return p
@@ -1119,31 +1235,47 @@ Def({ key = "quests", label = "Quests to turn in", needs = "Quest Tracker",
                 Opt("Share new quests", "autoShare", "Share newly accepted quests with the group.") }
         end
         local p = Panel(parent, "Quests of the team", quick)
-        local members = Table(p, Next.PAGE_W, { { "Character", 0 }, { "Account", 170 }, { "Ready", 300 }, { "Quests", 370 }, { "Ready to turn in", 440 } }, 6)
+        local members = Table(p, Next.PAGE_W, { { "Character", 0 }, { "Account", 170 }, { "Ready", 300 }, { "Quests", 370 }, { "Ready to turn in", 440 } }, 5, false, true)
         members:SetPoint("TOPLEFT", 0, p.top)
-        local head = UI.Label(p, "Not everyone has", "GameFontNormal")
-        head:SetPoint("TOPLEFT", members, "BOTTOMLEFT", 0, -14)
-        head:SetTextColor(A[1], A[2], A[3])
-        local unshared = Table(p, Next.PAGE_W, { { "Quest", 0 }, { "Has it", 360 }, { "Missing", 440 } }, 6)
-        unshared:SetPoint("TOPLEFT", head, "BOTTOMLEFT", 0, -6)
+        local function Heading(text, above)
+            local h = UI.Label(p, text, "GameFontNormal")
+            h:SetPoint("TOPLEFT", above, "BOTTOMLEFT", 0, -16)
+            h:SetTextColor(A[1], A[2], A[3])
+            return h
+        end
+        local unshared = Table(p, Next.PAGE_W, { { "Quest", 0 }, { "Has it", 360 }, { "Missing", 440 } }, 4, false, true)
+        unshared:SetPoint("TOPLEFT", Heading("Not everyone has", members), "BOTTOMLEFT", 0, -6)
+        local doneHead = Heading("Turned in", unshared)
+        local done = Table(p, Next.PAGE_W, { { "Date", 0 }, { "Quest", 130 }, { "Character", 440 }, { "Account", 600 } }, 6, true, true)
+        done:SetPoint("TOPLEFT", doneHead, "BOTTOMLEFT", 0, -6)
+        local function TurnedIn(e) return e.k == "quest" and e.st == "turnin" end
         function p:Refresh()
-            local rows, rows2 = {}, {}
+            local range, match = Next.FilterRange(), Next.FilterMatcher()
+            local rows, rows2, rows3 = {}, {}, {}
             if Q then
-                for _, e in ipairs(Q.Members()) do
+                for _, e in ipairs(Q.Members()) do if match(e.key) then
                     rows[#rows + 1] = { ns.ShownName(e.key), (AccountCell(e.key)), e.known and tostring(e.ready) or "-", e.known and tostring(e.total) or "-",
                         e.known and table.concat(e.readyTitles, ", ") or "not synced yet",
                         color = e.ready > 0 and GREEN or nil, first = { 1, 1, 1 }, reveal = e.key }
-                end
+                end end
                 for _, e in ipairs(Q.Unshared()) do
-                    local names = {}
-                    for _, key in ipairs(e.missing) do names[#names + 1] = ns.ShownName(key) end
-                    rows2[#rows2 + 1] = { e.title or ("#" .. e.id), tostring(e.have), table.concat(names, ", "), first = { 1, 1, 1 } }
+                    local names, any = {}, false
+                    for _, key in ipairs(e.missing) do names[#names + 1] = ns.ShownName(key) any = any or match(key) end
+                    if any then rows2[#rows2 + 1] = { e.title or ("#" .. e.id), tostring(e.have), table.concat(names, ", "), first = { 1, 1, 1 } } end
                 end
             end
-            members:Fill(rows, Q and "No team members." or "Needs the Quest Tracker module.")
-            unshared:Fill(rows2, "Every team member has the same quests.")
-            for _, c in ipairs(p.checks) do c.Refresh() end
-            p:SetHeight(-p.top + members:GetHeight() + 34 + unshared:GetHeight())
+            members:Fill(rows, Q and "No team member matches." or "Needs the Quest Tracker module.")
+            unshared:Fill(rows2, "No quest is missing.")
+            for _, e in ipairs(Feed("quests", TurnedIn, range)) do
+                if match(e.c, e.acct) then
+                    local name = e.n or ("Quest #" .. tostring(e.s))
+                    rows3[#rows3 + 1] = { When(e.t), name, ns.ShownName(e.c), (AccountCell(e.c)), first = { 1, 1, 1 }, reveal = e.c, revealCol = 3,
+                        sort = { e.t, name, ns.ShownName(e.c), select(2, AccountCell(e.c)) } }
+                end
+            end
+            doneHead:SetText(("Turned in, %s: %d"):format(range.text, #rows3))
+            done:Fill(rows3, "No quest turned in in this period (this account).")
+            p:SetHeight(-p.top + members:GetHeight() + unshared:GetHeight() + done:GetHeight() + 72)
         end
         return p
     end,
@@ -1177,17 +1309,39 @@ Def({ key = "mail", label = "Mails in inbox",
     end,
     Panel = function(parent)
         local p = Panel(parent, "Mails per character")
-        local tbl = Table(p, Next.PAGE_W, { { "Character", 0 }, { "Account", 220 }, { "Mails", 380 }, { "Counted", 470 }, { "New mail", 640 } }, 12)
+        local tbl = Table(p, Next.PAGE_W, { { "Character", 0 }, { "Account", 220 }, { "Mails", 380 }, { "Counted", 470 }, { "New mail", 640 } }, 8, true, true)
         tbl:SetPoint("TOPLEFT", 0, p.top)
+        local head = UI.Label(p, "", "GameFontNormal")
+        head:SetPoint("TOPLEFT", tbl, "BOTTOMLEFT", 0, -16)
+        head:SetTextColor(A[1], A[2], A[3])
+        local hist = Table(p, Next.PAGE_W, { { "Date", 0 }, { "Character", 130 }, { "Account", 270 }, { "Item / money", 380 }, { "Details", 590 } }, 10, true, true)
+        hist:SetPoint("TOPLEFT", head, "BOTTOMLEFT", 0, -6)
+        -- everything taken from or put into a mail (auction mails too); money shown by its item's row is skipped
+        local AUCTION = { sold = true, won = true, outbid = true, returned = true }
+        local function Mailed(e)
+            return (e.k == "loot" or (e.k == "money" and not e.lk)) and (e.st == "mail" or (e.st == "auction" and AUCTION[e.d or ""] or false))
+        end
         function p:Refresh()
+            local range, match = Next.FilterRange(), Next.FilterMatcher()
             local list, waiting = MailList()
             local rows = {}
-            for _, e in ipairs(list) do
+            for _, e in ipairs(list) do if match(e[1]) then
                 rows[#rows + 1] = { ns.ShownName(e[1]), (AccountCell(e[1])), tostring(e[2] or 0), Ago(e[3]), waiting[e[1]] and "|cff4fb3ffyes|r" or "",
-                    first = { 1, 1, 1 }, reveal = e[1] }
-            end
+                    first = { 1, 1, 1 }, reveal = e[1], sort = { ns.ShownName(e[1]), select(2, AccountCell(e[1])), e[2] or 0, e[3] or 0, waiting[e[1]] and 1 or 0 } }
+            end end
             tbl:Fill(rows, "No counts yet: open a mailbox once on each character.")
-            p:SetHeight(-p.top + tbl:GetHeight())
+            local hrows, T = {}, Next.FeedText
+            for _, e in ipairs(Feed("mail", Mailed, range)) do
+                if match(e.c, e.acct) then
+                    local what = e.k == "money" and T.Money(e.a) or T.Item(e)
+                    hrows[#hrows + 1] = { When(e.t), ns.ShownName(e.c), (AccountCell(e.c)), what, T.Deal(e) or ((e.a or 0) < 0 and "|cff888888sent|r" or "|cff888888received|r"),
+                        first = { 1, 1, 1 }, reveal = e.c, revealCol = 2,
+                        sort = { e.t, ns.ShownName(e.c), select(2, AccountCell(e.c)), e.k == "money" and "" or (e.n or ""), (e.d or "") .. (e.p or "") } }
+                end
+            end
+            head:SetText(("Sent and received, %s: %d"):format(range.text, #hrows))
+            hist:Fill(hrows, "Nothing sent or received by mail in this period (this account).")
+            p:SetHeight(-p.top + tbl:GetHeight() + 36 + hist:GetHeight())
         end
         return p
     end,
@@ -1239,15 +1393,13 @@ end
 ---------------------------------------------------------------------------
 Next.RegisterPage("dashboard", function(body)
     local tiles, panels = {}, {}
-    local open                          -- key of the open panel, or nil
+    local open = "gold"                 -- the selected tile
     local row = CreateFrame("Frame", nil, body)
     row:SetPoint("TOPLEFT")
     row:SetSize(Next.PAGE_W, TILE_H)
-    local area = CreateFrame("Frame", nil, body)   -- below the tiles: a panel, or the gold chart
+    local area = CreateFrame("Frame", nil, body)   -- below the tiles: the selected one's panel
     area:SetPoint("TOPLEFT", row, "BOTTOMLEFT", 0, -16)
     area:SetPoint("BOTTOMRIGHT")
-    local flow = FlowBlock(area)
-    flow:SetPoint("TOPLEFT")
 
     local Refresh
     local function Layout()
@@ -1258,9 +1410,10 @@ Next.RegisterPage("dashboard", function(body)
             if not t then
                 t = Tile(row, BY_KEY[k].label)
                 t:SetScript("OnClick", function()
-                    open = (open ~= k) and k or nil
+                    if open == k then return end
+                    open = k
                     Refresh()
-                    if open and panels[open] then Next.SlideIn(panels[open]) end
+                    if panels[open] then Next.SlideIn(panels[open]) end
                     if GameTooltip:IsOwned(t) then t:GetScript("OnEnter")(t) end
                 end)
                 tiles[k] = t
@@ -1269,10 +1422,10 @@ Next.RegisterPage("dashboard", function(body)
             t:SetPoint("TOPLEFT", (i - 1) * (TILE_W + TILE_GAP), 0)
             t:Show()
         end
-        -- the panel of a tile that was switched off closes
+        -- the selected tile was switched off: the first one
         local still = false
         for _, k in ipairs(shown) do if k == open then still = true end end
-        if not still then open = nil end
+        if not still then open = shown[1] end
     end
 
     Refresh = function()
@@ -1285,12 +1438,15 @@ Next.RegisterPage("dashboard", function(body)
         end
         if open and not panels[open] then
             local ok, p = pcall(BY_KEY[open].Panel, area)
-            if ok and p then p:SetPoint("TOPLEFT") panels[open] = p end
+            if ok and p then p:SetPoint("TOPLEFT") panels[open] = p
+            else ns.Debug("Dashboard panel %s: %s", open, tostring(p)) end
         end
         for k, p in pairs(panels) do p:SetShown(k == open) end
-        flow:SetShown(open == nil or not panels[open])
-        if open and panels[open] then pcall(panels[open].Refresh, panels[open])
-        else flow:Refresh() end
+        local p = open and panels[open]
+        if p then
+            local ok, err = pcall(function() p.bar.Refresh() p:Refresh() p:RefreshQuick() end)
+            if not ok then ns.Debug("Dashboard panel %s: %s", open, tostring(err)) end
+        end
     end
     body.Refresh = Refresh
 
@@ -1300,6 +1456,14 @@ Next.RegisterPage("dashboard", function(body)
     ns.Listen("CRAFT_CD_CHANGED", Live)
     ns.Listen("QUESTS_CHANGED", ns.Coalesce and ns.Coalesce(Live, 1) or Live)
     ns.Listen("DASHBOARD_CHANGED", Live)
+    ns.Listen("DASHBOARD_FILTER", Live)
+    -- (money, a mail, a quest: the open panel follows within 3 seconds)
+    if ns.Ledger and ns.Coalesce then
+        local soon = ns.Coalesce(Live, 3)
+        ns.Ledger.Listen(function(e)
+            if body:IsVisible() and (e.k == "money" or e.k == "quest" or (e.k == "loot" and (e.st == "mail" or e.st == "auction"))) then soon() end
+        end)
+    end
     local tick = 0
     body:SetScript("OnUpdate", function(_, elapsed)
         tick = tick + elapsed
@@ -1327,7 +1491,7 @@ Next.RegisterPage("dashboard", function(body)
     cog:SetScript("OnLeave", function() icon:SetVertexColor(0.7, 0.7, 0.7) GameTooltip:Hide() end)
 
     local cfg = CreateFrame("Frame", nil, page)
-    cfg:SetFrameLevel(page:GetFrameLevel() + 40)
+    cfg:SetFrameLevel(page:GetFrameLevel() + 90)   -- (over an open Quick Settings)
     cfg:SetPoint("TOPRIGHT", cog, "BOTTOMRIGHT", 0, -6)
     cfg:SetSize(300, 54 + #TILES * 24)
     cfg:EnableMouse(true)

@@ -55,12 +55,16 @@ end
 
 local function Add(map, cat, n) map[cat] = (map[cat] or 0) + n end
 
+-- this login / reload: { start, e, s } (the MMT next Dashboard's "Current session")
+mod.sessionFlow = { t = time(), e = 0, s = 0 }
+
 function mod.RecordFlow(delta, cat)
     if not (M.enabled and M.db.trackGold and M.db.trackFlow ~= false) then return end
     local c = mod.Char()
     if not c then return end
     local side = delta > 0 and "e" or "s"
     local n = math.abs(delta)
+    mod.sessionFlow[side] = mod.sessionFlow[side] + n
     c.flow = c.flow or {}
     c.flowTotal = c.flowTotal or { e = {}, s = {} }
     c.flowSince = c.flowSince or time()
@@ -213,6 +217,35 @@ function mod.CharWeek(c)
         end
     end
     return e, s
+end
+
+-- a character's gold earned / spent per day: { [date] = { e, s } }
+function mod.CharFlow(c)
+    local out = {}
+    for day, d in pairs(c.flow or {}) do
+        local t = { e = 0, s = 0 }
+        for _, n in pairs(d.e or {}) do t.e = t.e + n end
+        for _, n in pairs(d.s or {}) do t.s = t.s + n end
+        out[day] = t
+    end
+    return out
+end
+-- the same as a short text for the account summary (the last 31 days, only days with a
+-- change): "2026-12-24:earned:spent;..."; and back
+local SHARE_DAYS = 31
+function mod.FlowText(c)
+    local list, out = mod.Days(), {}
+    local first = list[math.max(1, #list - SHARE_DAYS + 1)]
+    for day, t in pairs(mod.CharFlow(c)) do
+        if day >= first and (t.e > 0 or t.s > 0) then out[#out + 1] = ("%s:%d:%d"):format(day, t.e, t.s) end
+    end
+    table.sort(out)
+    return table.concat(out, ";")
+end
+function mod.FlowFromText(text)
+    local out = {}
+    for day, e, s in text:gmatch("(%d+%-%d+%-%d+):(%d+):(%d+)") do out[day] = { e = tonumber(e), s = tonumber(s) } end
+    return out
 end
 
 -- this account's today / last 7 days by category (part of what is sent to the team)
