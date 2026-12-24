@@ -160,9 +160,12 @@ end
 -- columns: { { title, x }, ... }; Fill(rows): row = { "cell", ..., color = {r,g,b}, first = {r,g,b},
 -- sort = { value per column } }. sortable: clicking a heading sorts by it, ascending,
 -- then descending, then back to the order the rows came in.
+-- Nested rows: a row with children = { row, ... } and an id gets a + in front; a click on
+-- it shows its children below (indented; sorted by the same column), another hides them.
 local function Table(parent, width, columns, maxRows, sortable, scroll)
     local f = CreateFrame("Frame", nil, parent)
     f.offset = 0
+    f.open = {}   -- [id] = true: nested rows folded open
     f:SetWidth(width)
     UI.Fill(f, 1, 1, 1, 0.02)
     UI.Border(f, 1, 1, 1, 0.06)
@@ -198,6 +201,10 @@ local function Table(parent, width, columns, maxRows, sortable, scroll)
         row:SetPoint("TOPLEFT", 1, -6 - ROW_H * r)
         if r % 2 == 0 then UI.Fill(row, 1, 1, 1, 0.025) end
         row.cells = {}
+        row.sign = UI.Label(row, "", "GameFontNormal")   -- + / - of a row with children
+        row.sign:SetPoint("LEFT", 7, 0)
+        row.sign:SetWidth(12)
+        row.sign:SetTextColor(A[1], A[2], A[3])
         row.hit = CreateFrame("Button", nil, row)   -- over the character's name (reveal)
         row.hit:SetHeight(ROW_H)
         row.hit:SetScript("OnClick", function()
@@ -273,7 +280,7 @@ local function Table(parent, width, columns, maxRows, sortable, scroll)
         function f:Scroll(step)
             local list = self.lastList
             if not list then return end
-            local maxOff = math.max(0, #list - maxRows)
+            local maxOff = math.max(0, (self.count or #list) - maxRows)
             local off = math.max(0, math.min(maxOff, self.offset + step))
             if off ~= self.offset then self.offset = off self:Fill(list, self.lastEmpty, true) end
         end
@@ -283,11 +290,12 @@ local function Table(parent, width, columns, maxRows, sortable, scroll)
         for c, h in ipairs(self.heads) do
             h.label:SetText(columns[c][1] .. (self.sortCol == c and (self.sortDesc and "  v" or "  ^") or ""))
         end
-        if self.sortCol then
+        local function Sorted(from)
+            if not self.sortCol then return from end
             local col, desc, idx = self.sortCol, self.sortDesc, {}
-            for i, e in ipairs(list) do idx[e] = i end
+            for i, e in ipairs(from) do idx[e] = i end
             local sorted = {}
-            for i, e in ipairs(list) do sorted[i] = e end
+            for i, e in ipairs(from) do sorted[i] = e end
             table.sort(sorted, function(a, b)
                 local x, y = a.sort and a.sort[col], b.sort and b.sort[col]
                 if type(x) == "string" then x = x:lower() end
@@ -300,8 +308,25 @@ local function Table(parent, width, columns, maxRows, sortable, scroll)
                 if desc then return x > y end
                 return x < y
             end)
-            list = sorted
+            return sorted
         end
+        list = Sorted(list)
+        -- the children of the rows folded open, right below them
+        local flat
+        for i, e in ipairs(list) do
+            if e.children and not flat then
+                flat = {}
+                for k = 1, i - 1 do flat[k] = list[k] end
+            end
+            if flat then
+                flat[#flat + 1] = e
+                if e.children and self.open[e.id] then
+                    for _, child in ipairs(Sorted(e.children)) do child.isChild = true flat[#flat + 1] = child end
+                end
+            end
+        end
+        list = flat or list
+        self.count = #list
         local n = math.min(#list, maxRows)
         local off = 0
         if scroll then
@@ -314,6 +339,22 @@ local function Table(parent, width, columns, maxRows, sortable, scroll)
             row:SetShown(e ~= nil)
             row.key = e and e.reveal
             row.onClick, row.onDouble, row.clickTip = e and e.onClick, e and e.onDouble, e and e.clickTip
+            local nested = e and (e.children and 16 or e.isChild and 34) or 0
+            if (row.nested or 0) ~= nested then   -- the first cell moves in
+                row.nested = nested
+                local nextX = columns[2] and columns[2][2] or (width - 24)
+                row.cells[1]:SetPoint("LEFT", columns[1][2] + 9 + nested, 0)
+                row.cells[1]:SetWidth(nextX - columns[1][2] - 14 - nested)
+            end
+            row.sign:SetText(e and e.children and (self.open[e.id] and "-" or "+") or "")
+            if e and e.children then
+                row.onClick = function()
+                    self.open[e.id] = not self.open[e.id] or nil
+                    self:Fill(self.lastList, self.lastEmpty)
+                end
+                row.onDouble = row.onClick   -- (a quick second click comes as a double-click)
+                row.clickTip = self.open[e.id] and "Click to hide its characters" or "Click to show its characters"
+            end
             row.hit:SetShown((row.key ~= nil or row.onClick ~= nil) and r <= maxRows)
             row.action, row.actionTip = e and e.action, e and e.actionTip
             row.act:SetShown(row.action ~= nil)
@@ -845,50 +886,56 @@ Def({ key = "gold", label = "Total gold", needs = "Statistics",
     Panel = function(parent)
         local S = Stats()
         local p = Panel(parent, "Gold, loot and goblins", GoldQuickSettings)
-        local aggregate = "CHAR"
+        local aggregate = "PROFILE"
         local agg = UI.Dropdown(p, 210, "Aggregate by", {
-            { value = "CHAR", text = "Characters" },
-            { value = "ACCOUNT", text = "Account" },
             { value = "PROFILE", text = "Profile" },
+            { value = "ACCOUNT", text = "Account" },
+            { value = "CHAR", text = "Characters" },
         }, function() return aggregate end, function(v) aggregate = v p:Refresh() end)
         agg:SetPoint("RIGHT", p.quickBtn, "LEFT", -8, 0)
         agg:SetShown(S ~= nil)
-        UI.Tooltip(agg, "Aggregate by", "Characters: one row each. Account / Profile: one row per account or profile with its gold, Reals, earned and spent added up and its characters listed; the chart shows the period per account or profile instead of per day.")
+        UI.Tooltip(agg, "Aggregate by", "Profile / Account: one row each with its gold, Reals, earned and spent added up; click it (+) to see its characters. The chart shows the period per profile or account instead of per day. Characters: one row each.")
 
         local top = p.top
         -- one table per view (Characters / by account / by profile), the one in use is shown;
         -- gold and Reals are the current ones, earned / spent those of the chosen period
         local byChar = Table(p, Next.PAGE_W, { { "Slot #", 0 }, { "Character", 50 }, { "Gold", 190 }, { "Reals", 300 }, { "Earned", 350 }, { "Spent", 455 }, { "Account", 560 }, { "Profiles", 665 } }, 11, true, true)
         byChar:SetPoint("TOPLEFT", 0, top)
-        local GROUPED = { { "", 0 }, { "Gold", 150 }, { "Reals", 260 }, { "Earned", 320 }, { "Spent", 425 }, { "Characters", 530 } }
-        local function Grouped(what)
-            local cols = { { what, 0 } }
-            for i = 2, #GROUPED do cols[i] = GROUPED[i] end
-            local t = Table(p, Next.PAGE_W, cols, 11, true, true)
+        local function Grouped(what, last)
+            local t = Table(p, Next.PAGE_W, { { what, 0 }, { "Gold", 230 }, { "Reals", 340 }, { "Earned", 395 }, { "Spent", 500 }, { last, 605 } }, 11, true, true)
             t:SetPoint("TOPLEFT", 0, top)
             return t
         end
-        local byAcc, byProf = Grouped("Account"), Grouped("Profile")
+        local byAcc, byProf = Grouped("Account", "Profiles"), Grouped("Profile", "Account")
         local flow = FlowBlock(p)
         local range, sum   -- of the last Refresh: the period and FlowOf(range)
 
+        -- a character's place in the order of a profile's team
+        local function SlotIn(name, key)
+            if name == ns.profileName then
+                for i, k in ipairs(ns.SortedMembers()) do if k == key then return i end end
+                return nil
+            end
+            local team = MMTDB.profiles[name] and MMTDB.profiles[name].team
+            if type(team) ~= "table" or not team[key] then return nil end
+            local n, mine = 1, team[key].order or 999
+            for k, m in pairs(team) do
+                local o = m.order or 999
+                if k ~= key and (o < mine or (o == mine and k < key)) then n = n + 1 end
+            end
+            return n
+        end
         -- the slot of a character and the profile it counts in: the active profile, else the
         -- first other profile it is in (by name); also that profile's place in the order
         local function SlotOf(key)
-            for i, k in ipairs(ns.SortedMembers()) do if k == key then return i, ns.profileName, 0 end end
+            local slot = SlotIn(ns.profileName, key)
+            if slot then return slot, ns.profileName, 0 end
             local others = {}
             for name in pairs(MMTDB.profiles or {}) do if name ~= ns.profileName then others[#others + 1] = name end end
             table.sort(others)
             for pi, name in ipairs(others) do
-                local team = MMTDB.profiles[name].team
-                if type(team) == "table" and team[key] then
-                    local n, mine = 1, team[key].order or 999
-                    for k, m in pairs(team) do
-                        local o = m.order or 999
-                        if k ~= key and (o < mine or (o == mine and k < key)) then n = n + 1 end
-                    end
-                    return n, name, pi
-                end
+                slot = SlotIn(name, key)
+                if slot then return slot, name, pi end
             end
         end
 
@@ -966,14 +1013,33 @@ Def({ key = "gold", label = "Total gold", needs = "Statistics",
         local function FillGroups(tbl, groups, what)
             local rows, bars = {}, {}
             for _, gr in ipairs(groups) do
-                local gold, reals, anyReal, names = 0, 0, false, {}
-                for _, e in ipairs(gr.chars) do
+                local gold, reals, anyReal, children = 0, 0, false, {}
+                local lasts, seen = {}, {}   -- the accounts of a profile / the profiles of an account
+                local function Last(text) if text and not seen[text] then seen[text] = true lasts[#lasts + 1] = text end end
+                for i, e in ipairs(gr.chars) do
                     gold = gold + (e.g or 0)
                     if e.r then reals, anyReal = reals + e.r, true end
-                    names[#names + 1] = ns.ShownName(e.key)
+                    local last
+                    if what == "profile" then
+                        last = e.account .. (e.own and "  |cff888888(this)|r" or "")
+                        Last(e.account)
+                    else
+                        last = #e.profiles > 0 and table.concat(e.profiles, ", ") or nil
+                        for _, name in ipairs(e.profiles) do Last(name) end
+                    end
+                    -- in a profile: by slot; in an account: richest first (as they come)
+                    local order = what == "profile" and SlotIn(gr.name, e.key) or i
+                    local child = { ns.ShownName(e.key), Money(e.g), e.r and tostring(e.r) or DASH, Earned(e.earned), Spent(e.spent), last or DASH,
+                        color = { 0.72, 0.72, 0.72 }, reveal = e.key, order = order,
+                        sort = { ns.ShownName(e.key), e.g, e.r or -1, e.earned or 0, e.spent or 0, last } }
+                    DeleteAction(child, e)
+                    children[i] = child
                 end
-                rows[#rows + 1] = { gr.title, Money(gold), anyReal and tostring(reals) or DASH, Earned(gr.e), Spent(gr.s), table.concat(names, ", "),
-                    first = { 1, 1, 1 }, sort = { gr.order, gold, reals, gr.e, gr.s, names[1] } }
+                table.sort(children, function(a, b) return a.order < b.order end)
+                table.sort(lasts)
+                rows[#rows + 1] = { ("%s  |cff888888%d|r"):format(gr.title, #children), Money(gold), anyReal and tostring(reals) or DASH, Earned(gr.e), Spent(gr.s),
+                    #lasts > 0 and table.concat(lasts, ", ") or DASH, color = { 1, 1, 1 }, id = gr.name, children = children,
+                    sort = { gr.title, gold, reals, gr.e, gr.s, lasts[1] } }
                 bars[#bars + 1] = { label = gr.name, title = gr.title, e = gr.e, s = gr.s }
             end
             tbl:Fill(rows, S and ("No " .. what .. " to show.") or "Needs the Statistics module.")
