@@ -31,6 +31,7 @@ local M = MMT.NewModule({
         acceptShared    = true,
         turnIn          = true,
         skipTrivial     = true,
+        hideGreyMissing = true,    -- mmtnext Dashboard, "Not everyone has": not for members the quest is grey for
         announce        = true,   -- "[Quest] is ready for turn-in." in party chat
         autoShare       = true,   -- share newly accepted quests with the group
         shareOnJoin     = false,  -- share quests when the group forms or changes (the team picks one sharer per quest)

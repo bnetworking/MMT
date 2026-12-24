@@ -699,6 +699,38 @@ M:Listen("TEAM_MESSAGE", function(key, sender, text)
 end)
 
 ---------------------------------------------------------------------------
+-- The members' levels, kept for the time they are offline: M.store.memberLevels[teamKey]
+---------------------------------------------------------------------------
+local function KeepLevel(key, level)
+    level = tonumber(level)
+    if not (key and level and level > 0 and M.store) then return end
+    M.store.memberLevels = M.store.memberLevels or {}
+    M.store.memberLevels[key] = level
+end
+M:Listen("XP_RECEIVED", function(key, _, s) KeepLevel(key, s and s.level) end)
+M:On("PLAYER_ENTERING_WORLD", function() KeepLevel(MMT.PlayerFull(), UnitLevel("player")) end)
+M:On("PLAYER_LEVEL_UP", function(level) KeepLevel(MMT.PlayerFull(), level) end)
+
+-- a member's level (the last known one while it is offline), nil: never seen
+function mod.MemberLevel(key)
+    if MMT.IsSelf(key) then return UnitLevel("player") end
+    local s = MMT.status and MMT.status[key]
+    if s and (s.level or 0) > 0 then return s.level end
+    return M.store and M.store.memberLevels and M.store.memberLevels[key]
+end
+
+-- is a quest of this level grey for a character of that level (it gives next to nothing)?
+-- The game only answers this for your own character; this is its rule by level. An unknown
+-- level isn't grey.
+local function GreyFor(questLevel, level)
+    if not (questLevel and questLevel > 0 and level and level > 5) then return false end
+    if level < 40 then return questLevel <= level - 5 - math.floor(level / 10) end
+    if level < 60 then return questLevel <= level - 1 - math.floor(level / 5) end
+    return questLevel <= level - 9
+end
+mod.GreyFor = GreyFor
+
+---------------------------------------------------------------------------
 -- For the MMT next Dashboard (core): the team's quests at a glance
 ---------------------------------------------------------------------------
 MMT.QuestDashboard = {
@@ -723,7 +755,7 @@ MMT.QuestDashboard = {
     -- quests some members of a profile (nil: the active one) have and others of the same
     -- profile neither have nor completed: { { id, title, have = n, holders = { key, ... },
     -- missing = { key, ... } }, ... }, most missing first. A member whose completed quests
-    -- aren't known isn't listed as missing.
+    -- aren't known isn't listed as missing, nor one the quest is grey for (hideGreyMissing).
     Unshared = function(profile)
         local members, byID = nil, {}
         if profile and profile ~= MMT.profileName then
@@ -742,15 +774,17 @@ MMT.QuestDashboard = {
         for _, key in ipairs(members) do
             local rec = mod.QuestsOf(key)
             for id, q in pairs(rec and rec.quests or {}) do
-                byID[id] = byID[id] or { id = id, title = q.title, holders = {} }
+                byID[id] = byID[id] or { id = id, title = q.title, level = 0, holders = {} }
+                byID[id].level = math.max(byID[id].level, q.level or 0)
                 byID[id].holders[key] = true
             end
         end
         local out = {}
         for id, e in pairs(byID) do
             local missing = {}
+            local function Grey(key) return M.db.hideGreyMissing ~= false and GreyFor(e.level, mod.MemberLevel(key)) end
             for _, key in ipairs(members) do
-                if not e.holders[key] and mod.QuestsOf(key) and mod.CompletedKnown(key) and not mod.CompletedBy(key, id)
+                if not e.holders[key] and not Grey(key) and mod.QuestsOf(key) and mod.CompletedKnown(key) and not mod.CompletedBy(key, id)
                     and not (MMT.IsSelf(key) and FlaggedCompleted(id)) then missing[#missing + 1] = key end
             end
             if #missing > 0 then

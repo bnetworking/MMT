@@ -1956,7 +1956,8 @@ Def({ key = "quests", label = "Quests to turn in", needs = "Quest Tracker",
         if Q then
             local function Opt(text, key, tip) return { text, function() return Q.Get(key) end, function(v) Q.Set(key, v) end, tip } end
             quick = { Opt("Accept from NPCs", "acceptNPC"), Opt("Accept shared", "acceptShared"), Opt("Turn in completed", "turnIn"),
-                Opt("Share new quests", "autoShare", "Share newly accepted quests with the group.") }
+                Opt("Share new quests", "autoShare", "Share newly accepted quests with the group."),
+                Opt("Hide low-level quests", "hideGreyMissing", "\"Not everyone has\" leaves out members a quest is grey (far too low) for.") }
         end
         local p = Panel(parent, nil, quick)
         local members = Table(p, Next.PAGE_W, { { "Character", 0 }, { "Account", 170 }, { "Ready", 300 }, { "Quests", 370 }, { "Ready to turn in", 440 } }, 5, false, true)
