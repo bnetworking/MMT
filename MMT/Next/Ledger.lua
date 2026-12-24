@@ -2598,6 +2598,156 @@ function Ledger.AccountName(acc)
     return "Account " .. tostring(acc):sub(1, 4)
 end
 
+do
+---------------------------------------------------------------------------
+-- Money by source (the Dashboard's gold panel): earned / spent per day, character
+-- and source type, from the money events. Money moved between own characters is a
+-- source of its own ("team"). The other accounts send theirs on request - only these
+-- sums, never single events - and they are kept (teamMoney, teamMoneyAt = when they
+-- came), so an account that is offline still counts. Asked for after login, every 10
+-- minutes out of combat, and when the Dashboard shows them (at most once a minute):
+--   LMQ:<packed { [account] = the last day known from it }>   ask the team
+--   LMD:<packed { acc, days = { [day] = { [char] = { [source] = { e, s } } } }, ses = the same of the session }>
+---------------------------------------------------------------------------
+local days = {}     -- [day] = the sums of this account's day (made when first asked for)
+local session       -- the sums since the login / reload
+local sessions = {} -- [account] = { [char] = ... } of the others' sessions
+Ledger.Listen(function(e) if e.k == "money" and e.t then days[Today(e.t)], session = nil, nil end end)
+
+local function AddUp(into, e)
+    local a = e.a or 0
+    if not e.c or a == 0 then return end
+    local c = into[e.c] or {}
+    into[e.c] = c
+    local st = e.tm and "team" or e.st or "other"
+    local x = c[st] or { 0, 0 }
+    c[st] = x
+    if a > 0 then x[1] = x[1] + a else x[2] = x[2] - a end
+end
+local function Sums(day, since, into)
+    for _, line in ipairs(DB().ev[day] or {}) do
+        if line:find("\tmoney\t", 1, true) then   -- (only these are unpacked)
+            local e = Unpack(line)
+            if e.k == "money" and (not since or (e.t or 0) >= since) then AddUp(into, e) end
+        end
+    end
+    return into
+end
+local function DaySums(day)
+    if not days[day] then days[day] = Sums(day, nil, {}) end
+    return days[day]
+end
+local function SessionSums()
+    if not session then
+        session = {}
+        for day in pairs(DB().ev) do
+            if day >= Today(Ledger.sessionStart) then Sums(day, Ledger.sessionStart, session) end
+        end
+    end
+    return session
+end
+
+-- { [source] = { earned, spent } } of the range (Next.FilterRange) for the characters
+-- match(key, account) accepts, and the first day anything was recorded
+function Ledger.MoneySources(range, match)
+    local d = DB()
+    local out, first = {}, nil
+    local function Take(sums, acc)
+        for char, by in pairs(sums) do
+            if match(char, acc) then
+                for st, x in pairs(by) do
+                    local o = out[st] or { 0, 0 }
+                    out[st] = o
+                    o[1], o[2] = o[1] + x[1], o[2] + x[2]
+                end
+            end
+        end
+    end
+    for day in pairs(d.ev) do
+        if not first or day < first then first = day end
+        if not range.session and day >= range.d1 and day <= range.d2 then Take(DaySums(day), d.acc) end
+    end
+    if range.session then Take(SessionSums(), d.acc) end
+    for acc, t in pairs(d.teamMoney or {}) do
+        if acc ~= d.acc then
+            if range.session then
+                for char, by in pairs(sessions[acc] or {}) do if ns.IsOnline(char) then Take({ [char] = by }, acc) end end
+            else
+                for day, sums in pairs(t) do if day >= range.d1 and day <= range.d2 then Take(sums, acc) end end
+            end
+        end
+    end
+    return out, first
+end
+
+-- { [account] = unix time its sums came last }
+function Ledger.MoneySourcesAt() return DB().teamMoneyAt or {} end
+
+local askedAt
+function Ledger.AskMoneySources(now)   -- now: asked for by a click
+    if askedAt and GetTime() - askedAt < (now and 5 or 60) then return end
+    askedAt = GetTime()
+    local known = {}
+    for acc, t in pairs(DB().teamMoney or {}) do
+        for day in pairs(t) do if not known[acc] or day > known[acc] then known[acc] = day end end
+    end
+    ns.SendLong("LMQ:" .. ns.Pack(ns.Serialize(known)), nil, "BULK")
+end
+ns.On("PLAYER_LOGIN", function()
+    C_Timer.After(30, function() Ledger.AskMoneySources() end)
+    if C_Timer.NewTicker then
+        C_Timer.NewTicker(600, function()
+            if not Plain(Safe(UnitAffectingCombat, "player")) then Ledger.AskMoneySources() end
+        end)
+    end
+end)
+
+-- a received list of sums, checked
+local function Clean(t)
+    local out = {}
+    for char, by in pairs(type(t) == "table" and t or {}) do
+        if type(char) == "string" and type(by) == "table" then
+            out[char] = {}
+            for st, x in pairs(by) do
+                if type(x) == "table" and tonumber(x[1]) and tonumber(x[2]) then out[char][tostring(st)] = { tonumber(x[1]), tonumber(x[2]) } end
+            end
+        end
+    end
+    return out
+end
+ns.Listen("TEAM_MESSAGE", function(key, _, text)
+    if type(text) ~= "string" then return end
+    local kind, body = text:match("^(LM[QD]):(.*)$")
+    if not kind then return end
+    local plain = ns.Unpack(body)
+    local t = plain and ns.Deserialize(plain)
+    if type(t) ~= "table" then return end
+    local d = DB()
+    if kind == "LMQ" then
+        -- from the last day it has of us on (that one again: it may have been going on)
+        local from, list = t[d.acc], {}
+        for day in pairs(d.ev) do
+            if (type(from) ~= "string" or day >= from) and next(DaySums(day)) then list[day] = DaySums(day) end
+        end
+        ns.SendLong("LMD:" .. ns.Pack(ns.Serialize({ acc = d.acc, days = list, ses = SessionSums() })), ns.WhisperTarget(key), "BULK")
+        return
+    end
+    if type(t.acc) ~= "string" or t.acc == d.acc then return end
+    d.teamMoney = d.teamMoney or {}
+    local own = d.teamMoney[t.acc] or {}
+    d.teamMoney[t.acc] = own
+    for day, sums in pairs(type(t.days) == "table" and t.days or {}) do
+        if type(day) == "string" and day:match("^%d+%-%d+%-%d+$") then own[day] = Clean(sums) end
+    end
+    local first = Today(time() - EVENT_DAYS * 86400)
+    for day in pairs(own) do if day < first then own[day] = nil end end
+    d.teamMoneyAt = d.teamMoneyAt or {}
+    d.teamMoneyAt[t.acc] = time()
+    sessions[t.acc] = Clean(t.ses)
+    ns.Fire("DASHBOARD_CHANGED")
+end)
+end
+
 -- /mmt debug dump
 function ns.LedgerReport(add)
     local d = DB()

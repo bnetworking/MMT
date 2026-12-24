@@ -27,7 +27,7 @@ local A = UI.ACCENT
 local MAX_TILES, TILE_GAP, TILE_H = 5, 10, 58
 local TILE_W = math.floor((Next.PAGE_W - (MAX_TILES - 1) * TILE_GAP) / MAX_TILES)
 local CHART_H = 160
-local PANEL_H = 526   -- a full panel (Gold: down to the bottom of its chart); the page area clips at 545
+local PANEL_H = 537   -- a full panel (Gold: down to the bottom of its last table); the page area clips at 545
 local ROW_H = 20
 local EARN, SPEND = { 0.4, 0.85, 0.4 }, { 0.93, 0.4, 0.4 }
 local GREEN, AMBER, RED, GREY = { 0.4, 0.85, 0.4 }, { 1, 0.8, 0.2 }, { 1, 0.4, 0.4 }, { 0.5, 0.5, 0.5 }
@@ -244,7 +244,7 @@ local function Table(parent, width, columns, maxRows, sortable, scroll)
             -- revealed on purpose (it would put the privacy name back, or "(team member)")
             l.mmtShowsReal = true
             l:SetPoint("LEFT", col[2] + 9, 0)
-            local nextX = columns[c + 1] and columns[c + 1][2] or (width - 24)   -- room for the row action
+            local nextX = columns[c + 1] and columns[c + 1][2] or (width - (columns.noAction and 0 or 24))   -- room for the row action
             l:SetWidth(nextX - col[2] - 14)
             l:SetJustifyH("LEFT")
             l:SetWordWrap(false)
@@ -350,7 +350,7 @@ local function Table(parent, width, columns, maxRows, sortable, scroll)
             if e and e.children then
                 row.onClick = function()
                     self.open[e.id] = not self.open[e.id] or nil
-                    self:Fill(self.lastList, self.lastEmpty)
+                    if self.onToggle then self.onToggle() else self:Fill(self.lastList, self.lastEmpty) end
                 end
                 row.onDouble = row.onClick   -- (a quick second click comes as a double-click)
                 row.clickTip = self.open[e.id] and "Click to hide its characters" or "Click to show its characters"
@@ -470,15 +470,21 @@ local function Panel(parent, title, quick)
 end
 
 ---------------------------------------------------------------------------
--- The gold chart (earned green, spent red, per day)
+-- The gold chart: one column per day, earned (green) up and spent (red) down from the
+-- zero line, and a line through the result (earned - spent)
 ---------------------------------------------------------------------------
 local function NiceTop(v)
-    local g = math.max(1, v / 10000)
-    local p = 10 ^ math.floor(math.log10(g))
+    local g = math.max(0.1, v / 10000)
+    local p = 10 ^ math.floor(math.log10(g) + 1e-9)
     for _, m in ipairs({ 1, 2, 2.5, 5, 10 }) do
-        if m * p >= g then return m * p * 10000 end
+        if m * p >= g - 1e-9 then return m * p * 10000 end
     end
     return 10 * p * 10000
+end
+local function AxisText(copper)
+    local g = math.abs(copper) / 10000
+    local text = copper == 0 and "0" or g < 1 and ("%ds"):format(math.floor(g * 100 + 0.5)) or g % 1 ~= 0 and ("%.1fg"):format(g) or (Group(g) .. "g")
+    return copper < 0 and ("-" .. text) or text
 end
 
 local MAX_BARS = 62   -- (Statistics keeps 60 days)
@@ -491,16 +497,36 @@ local function Chart(parent, width, height)
     local PAD_L, PAD_R, PAD_T, PAD_B = 56, 10, 12, 22
     local plotW, plotH = width - PAD_L - PAD_R, CHART_H - PAD_T - PAD_B
     c.grid, c.groups = {}, {}
-    for i = 1, 3 do
+    for i = 1, 5 do   -- up to 2 steps up and 2 down (placed in SetBars)
         local g = c:CreateTexture(nil, "BORDER")
-        g:SetColorTexture(1, 1, 1, i == 1 and 0.12 or 0.05)
         g:SetHeight(1)
-        g:SetPoint("BOTTOMLEFT", PAD_L, PAD_B + plotH * (i - 1) / 2)
         g:SetWidth(plotW)
         local l = UI.Label(c, "")
         l:SetPoint("RIGHT", g, "LEFT", -6, 0)
         l:SetTextColor(0.55, 0.55, 0.55)
-        c.grid[i] = l
+        c.grid[i] = { line = g, label = l }
+    end
+    -- the result line, over the columns
+    local over = CreateFrame("Frame", nil, c)
+    over:SetAllPoints()
+    over:SetFrameLevel(c:GetFrameLevel() + 10)
+    c.segments, c.dots = {}, {}
+    local function Dot(i)
+        if not c.dots[i] then
+            local t = over:CreateTexture(nil, "OVERLAY")
+            t:SetColorTexture(1, 1, 1, 1)
+            c.dots[i] = t
+        end
+        return c.dots[i]
+    end
+    local function Segment(i)
+        if not c.segments[i] and over.CreateLine then
+            local l = over:CreateLine(nil, "ARTWORK")
+            l:SetThickness(2)
+            l:SetColorTexture(A[1], A[2], A[3], 0.9)
+            c.segments[i] = l
+        end
+        return c.segments[i]
     end
     local function Bar(i)   -- built when first needed
         local grp = CreateFrame("Frame", nil, c)
@@ -525,7 +551,7 @@ local function Chart(parent, width, height)
             GameTooltip:AddDoubleLine("Earned", Money(d.e), 0.85, 0.85, 0.85, EARN[1], EARN[2], EARN[3])
             GameTooltip:AddDoubleLine("Spent", Money(d.s), 0.85, 0.85, 0.85, SPEND[1], SPEND[2], SPEND[3])
             local net = d.e - d.s
-            GameTooltip:AddDoubleLine("Net", (net < 0 and "-" or "") .. Money(math.abs(net)), 0.85, 0.85, 0.85, 1, 1, 1)
+            GameTooltip:AddDoubleLine("Result", (net < 0 and "-" or "") .. Money(math.abs(net)), 0.85, 0.85, 0.85, A[1], A[2], A[3])
             if d.note then GameTooltip:AddLine(d.note, 0.6, 0.6, 0.6, true) end
             GameTooltip:Show()
         end)
@@ -535,39 +561,73 @@ local function Chart(parent, width, height)
     c.empty = UI.Label(c, "", "GameFontHighlight")
     c.empty:SetPoint("CENTER")
     c.empty:SetTextColor(0.5, 0.5, 0.5)
-    -- bars = { { label, e, s, title, note }, ... } (up to MAX_BARS), one earned / spent pair each
-    function c:SetBars(bars, emptyText)
+    -- bars = { { label, e, s, title, note }, ... } (up to MAX_BARS), one column each; joined:
+    -- a line through the results (days); else only a dot each (characters, profiles)
+    function c:SetBars(bars, emptyText, joined)
         local n = math.min(#bars, MAX_BARS)
         for i = #self.groups + 1, n do Bar(i) end
-        local hi = 0
-        for i = 1, n do hi = math.max(hi, bars[i].e or 0, bars[i].s or 0) end
-        local top = NiceTop(hi)
-        self.grid[1]:SetText("0")
-        self.grid[2]:SetText(Group(top / 2 / 10000) .. "g")
-        self.grid[3]:SetText(Group(top / 10000) .. "g")
+        local maxE, maxS = 0, 0
+        for i = 1, n do maxE, maxS = math.max(maxE, bars[i].e or 0), math.max(maxS, bars[i].s or 0) end
+        local hi = math.max(maxE, maxS)
+        -- the same scale both ways, in steps of half a round number; only as far as needed
+        local unit = NiceTop(hi) / 2
+        local up, down = math.max(1, math.ceil(maxE / unit - 1e-9)), math.ceil(maxS / unit - 1e-9)
+        local perCopper = plotH / ((up + down) * unit)
+        local zero = plotH * down / (up + down)
+        for i, g in ipairs(self.grid) do
+            local k = i - 1 - down
+            local on = k <= up
+            g.line:SetShown(on)
+            g.label:SetShown(on)
+            if on then
+                g.line:ClearAllPoints()
+                g.line:SetPoint("BOTTOMLEFT", PAD_L, PAD_B + zero + k * unit * perCopper)
+                g.line:SetColorTexture(1, 1, 1, k == 0 and 0.25 or 0.05)
+                g.label:SetText(AxisText(k * unit))
+            end
+        end
         local slot = plotW / math.max(1, n)
-        local barW = math.max(2, math.min(26, math.floor(slot * 0.3)))
+        local barW = math.max(3, math.min(34, math.floor(slot * 0.5)))
         local step = math.max(1, math.ceil((bars.labelW or 0) / slot))   -- many days: only every n-th label
-        for i, grp in ipairs(self.groups) do
-            local d = bars[i]
-            grp:SetShown(i <= n)
-            grp.day:SetShown(i <= n)
-            if i <= n then
+        local dot = slot >= 12 and 6 or 3
+        local lastX, lastY
+        for i = 1, math.max(n, #self.dots, #self.groups) do
+            local grp, d = self.groups[i], i <= n and bars[i] or nil
+            if grp then grp:SetShown(d ~= nil) grp.day:SetShown(d ~= nil) end
+            if self.dots[i] and not d then self.dots[i]:Hide() end
+            if self.segments[i] then self.segments[i]:Hide() end
+            if d then
                 grp.data = d
                 grp:ClearAllPoints()
                 grp:SetPoint("BOTTOMLEFT", PAD_L + (i - 1) * slot, PAD_B)
                 grp:SetWidth(slot)
-                local function Place(tex, v, dx)
+                local function Place(tex, v, isUp)
+                    local h = math.max(1, (v or 0) * perCopper)
                     tex:ClearAllPoints()
-                    tex:SetWidth(barW)
-                    tex:SetHeight(math.max(1, plotH * (v or 0) / top))
-                    tex:SetPoint("BOTTOMLEFT", slot / 2 + dx, 0)
+                    tex:SetSize(barW, h)
+                    tex:SetPoint("BOTTOMLEFT", (slot - barW) / 2, isUp and zero or zero - h)
                     tex:SetShown((v or 0) > 0)
                 end
-                Place(grp.earn, d.e, -barW - 1)
-                Place(grp.spend, d.s, 1)
+                Place(grp.earn, d.e, true)
+                Place(grp.spend, d.s, false)
                 grp.day:SetText((i - 1) % step == 0 and d.label or "")
                 grp.day:SetWidth(slot * step - 2)
+                -- the result
+                local x, y = PAD_L + (i - 0.5) * slot, PAD_B + zero + ((d.e or 0) - (d.s or 0)) * perCopper
+                local t = Dot(i)
+                t:ClearAllPoints()
+                t:SetSize(dot, dot)
+                t:SetPoint("CENTER", self, "BOTTOMLEFT", x, y)
+                t:SetShown(hi > 0)
+                if joined and lastX and hi > 0 then
+                    local l = Segment(i)
+                    if l then
+                        l:SetStartPoint("BOTTOMLEFT", over, lastX, lastY)
+                        l:SetEndPoint("BOTTOMLEFT", over, x, y)
+                        l:Show()
+                    end
+                end
+                lastX, lastY = x, y
             end
         end
         self.empty:SetText(hi == 0 and (emptyText or "Nothing earned or spent in this period.") or "")
@@ -580,7 +640,7 @@ local function Chart(parent, width, height)
             bars[i] = { label = date(#days <= 10 and "%a " or "%b ", time({ year = y, month = m, day = dd, hour = 12 })) .. dd,
                 e = d[2], s = d[3], title = d[1] }
         end
-        self:SetBars(bars)
+        self:SetBars(bars, nil, true)
     end
     return c
 end
@@ -595,6 +655,9 @@ local function FlowBlock(parent, width, height)
     head:SetTextColor(A[1], A[2], A[3])
     local sums = UI.Label(b, "")
     sums:SetPoint("TOPLEFT", head, "BOTTOMLEFT", 0, -6)
+    sums:SetWidth(width)
+    sums:SetJustifyH("LEFT")
+    sums:SetWordWrap(false)
     local chart = Chart(b, width, height)
     chart:SetPoint("TOPLEFT", sums, "BOTTOMLEFT", 0, -8)
     local none = UI.Label(b, "The chart needs the Statistics module.", "GameFontHighlight")
@@ -608,7 +671,7 @@ local function FlowBlock(parent, width, height)
         if not flow then sums:SetText("") return end
         if bars then chart:SetBars(bars) else chart:SetData(flow.list) end
         local e, s = flow.e, flow.s
-        sums:SetText(("|cff66dd66Earned %s|r   |cffee6666Spent %s|r   Net %s%s"):format(
+        sums:SetText(("|cff66dd66Earned %s|r   |cffee6666Spent %s|r   |cff4fb3ffResult %s|r%s"):format(
             Money(e), Money(s), (e >= s and "" or "-") .. Money(math.abs(e - s)), note and ("   |cff888888(" .. note .. ")|r") or ""))
     end
     return b
@@ -698,6 +761,105 @@ local function Feed(name, wanted, range)
         f.key, f.list = key, list
     end
     return f.list
+end
+
+-- Gold by source (the ledger): one line per source with its earned, spent and total of
+-- the period; the biggest ones, the rest added up in "Other"
+local SOURCE_ROWS = 8
+local function SourceBlock(parent, width)
+    local b = CreateFrame("Frame", nil, parent)
+    b:SetWidth(width)
+    b.head = UI.Label(b, "", "GameFontNormal")
+    b.head:SetPoint("TOPLEFT")
+    b.head:SetTextColor(A[1], A[2], A[3])
+    b.note = UI.Label(b, "")
+    b.note:SetTextColor(0.55, 0.55, 0.55)
+    -- when the other accounts' figures came last; hover: per account, click: ask now
+    local since
+    local upd = UI.TextButton(b, "", nil, 150)
+    upd.label:ClearAllPoints()
+    upd.label:SetPoint("RIGHT")
+    local function Age(at) return time() - at < 60 and "just now" or Ago(at) end
+    local function UpdateNote()
+        local newest
+        for _, at in pairs(ns.Ledger and ns.Ledger.MoneySourcesAt and ns.Ledger.MoneySourcesAt() or {}) do
+            if not newest or at > newest then newest = at end
+        end
+        upd.label:SetText(newest and ("Updated " .. Age(newest)) or "No team data yet")
+        upd:SetWidth(upd.label:GetStringWidth() + 4)
+    end
+    upd:SetScript("OnClick", function()
+        if not ns.Ledger then return end
+        ns.Ledger.AskMoneySources(true)
+        upd.label:SetText("Asking the team ...")
+        C_Timer.After(4, UpdateNote)   -- (nobody answered: the old time again)
+    end)
+    upd:HookScript("OnEnter", function(self)
+        local at = ns.Ledger and ns.Ledger.MoneySourcesAt and ns.Ledger.MoneySourcesAt() or {}
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:SetText("Gold by source", 1, 1, 1)
+        GameTooltip:AddLine("Received from the other accounts and kept, so they count while offline too.", 0.8, 0.8, 0.8, true)
+        local S = Stats()
+        for _, a in ipairs(S and S.FlowData and S.FlowData().accounts or {}) do
+            GameTooltip:AddDoubleLine(a.name, a.own and "this account" or at[a.id] and (Age(at[a.id]) .. date("  (%Y-%m-%d %H:%M)", at[a.id])) or "nothing received yet",
+                1, 1, 1, 0.75, 0.75, 0.75)
+        end
+        if since then GameTooltip:AddLine("Recorded on this account since " .. since .. ".", 0.6, 0.6, 0.6, true) end
+        GameTooltip:AddLine("Click to ask the team now.", A[1], A[2], A[3])
+        GameTooltip:Show()
+    end)
+    upd:HookScript("OnLeave", function() GameTooltip:Hide() end)
+    local tbl = Table(b, width, { { "Source", 0 }, { "Earned", 98 }, { "Spent", 193 }, { "Total", 288 }, noAction = true }, SOURCE_ROWS, true)
+    local function Signed(v) return (v < 0 and "-" or "") .. Money(math.abs(v)) end
+    -- heading: above the table (beside the chart), else none (beside the gold table)
+    function b:Draw(range, heading)
+        local L = ns.Ledger
+        local by, first = {}, nil
+        if L and L.MoneySources then
+            L.AskMoneySources()
+            by, first = L.MoneySources(range, Next.FilterMatcher())
+        end
+        local names = Next.FeedText and Next.FeedText.SOURCE or {}
+        local list, other = {}, { 0, 0, n = 0, names = {} }
+        local function ToOther(e, name) other[1], other[2], other.n = other[1] + e[1], other[2] + e[2], other.n + 1 other.names[#other.names + 1] = name end
+        for st, e in pairs(by) do
+            if st == "other" then ToOther(e)
+            else list[#list + 1] = { e[1], e[2], name = st == "team" and "Team transfer" or st == "loot" and "Looted" or names[st] or st } end
+        end
+        table.sort(list, function(x, y)
+            if x[1] + x[2] ~= y[1] + y[2] then return x[1] + x[2] > y[1] + y[2] end
+            return x.name < y.name
+        end)
+        -- more than fit (with a line for Other when there is one): the smallest go to Other
+        while #list + (other.n > 0 and 1 or 0) > SOURCE_ROWS do
+            local e = table.remove(list)
+            ToOther(e, e.name)
+        end
+        local rows = {}
+        local function Row(name, e, last)
+            local total = e[1] - e[2]
+            rows[#rows + 1] = { name, e[1] > 0 and Money(e[1]) or "|cff888888-|r", e[2] > 0 and Money(e[2]) or "|cff888888-|r",
+                (total < 0 and "|cffee6666" or "|cff66dd66") .. Signed(total) .. "|r", first = { 1, 1, 1 },
+                sort = { last and "\255" or name, e[1], e[2], total } }
+        end
+        for _, e in ipairs(list) do Row(e.name, e) end
+        if other.n > 0 then Row("Other", other, true) end
+        tbl:Fill(rows, "Nothing recorded in this period.")
+        self.head:SetText(heading and ("By source, " .. range.text) or "")
+        since = first
+        UpdateNote()
+        -- (beside the chart there is only room for the update note; its tooltip tells since when)
+        self.note:SetText(not heading and first and range.d1 < first and ("Recorded since " .. first) or "")
+        self.note:ClearAllPoints()
+        upd:ClearAllPoints()
+        tbl:ClearAllPoints()
+        tbl:SetPoint("TOPLEFT", 0, heading and -18 or 0)
+        self.note:SetPoint("TOPLEFT", tbl, "BOTTOMLEFT", 2, -4)
+        if heading then upd:SetPoint("BOTTOMRIGHT", tbl, "TOPRIGHT", 0, 1)
+        else upd:SetPoint("TOPRIGHT", tbl, "BOTTOMRIGHT", 0, -1) end
+        self:SetHeight(tbl:GetHeight() + 18)
+    end
+    return b
 end
 
 ---------------------------------------------------------------------------
@@ -894,20 +1056,31 @@ Def({ key = "gold", label = "Total gold", needs = "Statistics",
         }, function() return aggregate end, function(v) aggregate = v p:Refresh() end)
         agg:SetPoint("RIGHT", p.quickBtn, "LEFT", -8, 0)
         agg:SetShown(S ~= nil)
-        UI.Tooltip(agg, "Aggregate by", "Profile / Account: one row each with its gold, Reals, earned and spent added up; click it (+) to see its characters. The chart shows the period per profile or account instead of per day. Characters: one row each.")
+        UI.Tooltip(agg, "Aggregate by", "Profile / Account: one row each with its gold, Reals, earned and spent added up; click it (+) to see its characters. The chart shows a column per day; for a single day or the session one per profile or account. Characters: one row each.")
 
         local top = p.top
         -- one table per view (Characters / by account / by profile), the one in use is shown;
         -- gold and Reals are the current ones, earned / spent those of the chosen period
         local byChar = Table(p, Next.PAGE_W, { { "Slot #", 0 }, { "Character", 50 }, { "Gold", 190 }, { "Reals", 300 }, { "Earned", 350 }, { "Spent", 455 }, { "Account", 560 }, { "Profiles", 665 } }, 11, true, true)
         byChar:SetPoint("TOPLEFT", 0, top)
+        -- by account / by profile: all rows folded = only the first 3 columns, the sources beside
+        -- it and the chart below over the full width; one folded open (or the characters) = every
+        -- column, chart and sources side by side below
         local function Grouped(what, last)
-            local t = Table(p, Next.PAGE_W, { { what, 0 }, { "Gold", 230 }, { "Reals", 340 }, { "Earned", 395 }, { "Spent", 500 }, { last, 605 } }, 11, true, true)
-            t:SetPoint("TOPLEFT", 0, top)
-            return t
+            local cols = { { what, 0 }, { "Gold", 210 }, { "Reals", 320 } }
+            local small = Table(p, HALF, cols, 9, true, true)
+            local wide = Table(p, Next.PAGE_W, { { what, 0 }, { "Gold", 230 }, { "Reals", 340 }, { "Earned", 395 }, { "Spent", 500 }, { last, 605 } }, 11, true, true)
+            small:SetPoint("TOPLEFT", 0, top)
+            wide:SetPoint("TOPLEFT", 0, top)
+            small.open = wide.open
+            small.onToggle = function() p:Refresh() end
+            wide.onToggle = small.onToggle
+            return { small = small, wide = wide }
         end
         local byAcc, byProf = Grouped("Account", "Profiles"), Grouped("Profile", "Account")
-        local flow = FlowBlock(p)
+        local wideFlow, halfFlow = FlowBlock(p, Next.PAGE_W, 200), FlowBlock(p, HALF)
+        local sources = SourceBlock(p, HALF)
+        local flow = wideFlow   -- the one in use
         local range, sum   -- of the last Refresh: the period and FlowOf(range)
 
         -- a character's place in the order of a profile's team
@@ -1003,14 +1176,14 @@ Def({ key = "gold", label = "Total gold", needs = "Statistics",
                 end
                 table.sort(bars, function(a, b) return a.e + a.s > b.e + b.s end)
                 for i = #bars, 13, -1 do bars[i] = nil end
-                flow:Draw(Title("character"), sum, bars, Note())
+                flow:Draw(Title("character"), sum, bars)
             else
-                flow:Draw(Title(), sum, nil, Note())
+                flow:Draw(Title(), sum)
             end
         end
 
         -- groups: { { name, title, chars = { e, ... }, e, s, order } } -> table rows and chart bars
-        local function FillGroups(tbl, groups, what)
+        local function FillGroups(tables, groups, what)
             local rows, bars = {}, {}
             for _, gr in ipairs(groups) do
                 local gold, reals, anyReal, children = 0, 0, false, {}
@@ -1042,8 +1215,21 @@ Def({ key = "gold", label = "Total gold", needs = "Statistics",
                     sort = { gr.title, gold, reals, gr.e, gr.s, lasts[1] } }
                 bars[#bars + 1] = { label = gr.name, title = gr.title, e = gr.e, s = gr.s }
             end
+            local open = false
+            for _, gr in ipairs(groups) do if tables.wide.open[gr.name] then open = true end end
+            local tbl, before = tables.small, tables.wide
+            if open then tbl, before = before, tbl end
+            if before:IsShown() then   -- the sorting comes along (by one of the first 3 columns)
+                tbl.sortCol, tbl.sortDesc = before.sortCol, before.sortDesc
+                if not open and (tbl.sortCol or 0) > 3 then tbl.sortCol, tbl.sortDesc = nil, false end
+            end
+            tbl:Show()
+            before:Hide()
             tbl:Fill(rows, S and ("No " .. what .. " to show.") or "Needs the Statistics module.")
-            flow:Draw(Title(what), sum, bars, Note())
+            flow = open and halfFlow or wideFlow
+            -- one day / the session: a column per group instead of a single one
+            flow:Draw(Title(range.single and what or nil), sum, range.single and bars or nil, not open and Note() or nil)
+            return tbl
         end
 
         local function FillAccounts(chars)
@@ -1059,7 +1245,7 @@ Def({ key = "gold", label = "Total gold", needs = "Statistics",
                 end
                 gr.chars[#gr.chars + 1] = e
             end
-            FillGroups(byAcc, groups, "account")
+            return FillGroups(byAcc, groups, "account")
         end
 
         local function FillProfiles(chars)
@@ -1089,24 +1275,39 @@ Def({ key = "gold", label = "Total gold", needs = "Statistics",
                 end
             end
             if #rest.chars > 0 then groups[#groups + 1] = rest end
-            FillGroups(byProf, groups, "profile")
+            return FillGroups(byProf, groups, "profile")
         end
 
         function p:Refresh()
             byChar:SetShown(aggregate == "CHAR")
-            byAcc:SetShown(aggregate == "ACCOUNT")
-            byProf:SetShown(aggregate == "PROFILE")
-            local tbl = (aggregate == "ACCOUNT" and byAcc) or (aggregate == "PROFILE" and byProf) or byChar
+            if aggregate ~= "ACCOUNT" then byAcc.small:Hide() byAcc.wide:Hide() end
+            if aggregate ~= "PROFILE" then byProf.small:Hide() byProf.wide:Hide() end
             range = Next.FilterRange()
             sum = FlowOf(range)
             local chars = Characters()
-            if aggregate == "ACCOUNT" then FillAccounts(chars)
-            elseif aggregate == "PROFILE" then FillProfiles(chars)
-            else FillChars(chars) end
+            local tbl = byChar
+            if aggregate == "ACCOUNT" then tbl = FillAccounts(chars)
+            elseif aggregate == "PROFILE" then tbl = FillProfiles(chars)
+            else flow = halfFlow FillChars(chars) end
+            local beside = flow == halfFlow   -- chart and sources side by side, below the table
+            wideFlow:SetShown(not beside)
+            halfFlow:SetShown(beside)
+            sources:Draw(range, beside)
+            sources:ClearAllPoints()
             flow:ClearAllPoints()
-            flow:SetPoint("TOPLEFT", tbl, "BOTTOMLEFT", 0, -16)
+            local tableH, h = tbl:GetHeight(), nil
+            if beside then
+                flow:SetPoint("TOPLEFT", 0, top - tableH - 16)
+                sources:SetPoint("TOPLEFT", HALF + 20, top - tableH - 16)
+                h = tableH + 16 + math.max(flow:GetHeight(), sources:GetHeight())
+            else
+                sources:SetPoint("TOPLEFT", HALF + 20, top)
+                local upper = math.max(tableH, sources:GetHeight())
+                flow:SetPoint("TOPLEFT", 0, top - upper - 16)
+                h = upper + 16 + flow:GetHeight()
+            end
             if S then agg.Refresh() end
-            p:SetHeight(-top + tbl:GetHeight() + 16 + flow:GetHeight())
+            p:SetHeight(-top + h)
         end
         return p
     end,

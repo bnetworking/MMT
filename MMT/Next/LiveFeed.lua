@@ -105,7 +105,7 @@ local function DealText(e)
     return what and (Grey(label .. " ") .. what) or Grey(label)
 end
 -- (also used by the Dashboard's mail panel)
-ns.Next.FeedText = { Item = function(e) return ItemCount(e) .. ItemName(e) end, Money = Money, Deal = DealText }
+ns.Next.FeedText = { Item = function(e) return ItemCount(e) .. ItemName(e) end, Money = Money, Deal = DealText, SOURCE = SOURCE }
 local equipCache = {}
 local function IsEquip(id)
     if not id then return false end
