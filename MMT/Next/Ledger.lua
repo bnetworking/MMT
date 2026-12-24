@@ -167,7 +167,7 @@ local lastQuest   -- { e = the quest event, t }: rewards, money and reputation t
 local listeners = {}
 
 -- packing: one line per event
-local FIELDS = { "t", "c", "z", "lv", "k", "st", "s", "n", "a", "r", "q", "v", "rb", "gb", "i", "qi", "d", "p", "tm", "m", "lk", "g", "dur", "dl", "ah" }
+local FIELDS = { "t", "c", "z", "lv", "k", "st", "s", "n", "a", "r", "q", "v", "rb", "gb", "i", "qi", "d", "p", "tm", "m", "lk", "g", "dur", "dl", "ah", "mk" }
 local NUMERIC = { t = true, lv = true, a = true, q = true, v = true, rb = true, gb = true, i = true, qi = true, tm = true, m = true, lk = true, dur = true, dl = true, ah = true }
 local charIndex
 local function CharNo(key)
@@ -1172,7 +1172,7 @@ end)
 ---------------------------------------------------------------------------
 -- Items: "You receive loot: [Linen Cloth]x2." / "You receive item: ..." / "You create: ..."
 ---------------------------------------------------------------------------
-local MadeBy
+local MadeBy, CraftSpell
 local expectItem = {}   -- [item ID] = { t, n }: n recorded from a mail / trade, their chat lines are skipped
 local function Expect(id)
     local x = expectItem[id]
@@ -1201,6 +1201,10 @@ local function CraftOpen() craft.open = true craft.name = ProfessionName() or cr
 local function CraftClosed() craft.open, craft.closedAt = false, GetTime() end
 for _, ev in ipairs({ "TRADE_SKILL_SHOW", "TRADE_SKILL_LIST_UPDATE", "CRAFT_SHOW", "CRAFT_UPDATE" }) do ns.On(ev, CraftOpen) end
 for _, ev in ipairs({ "TRADE_SKILL_CLOSE", "CRAFT_CLOSE" }) do ns.On(ev, CraftClosed) end
+-- the spell that is making something now: on the created item and on its materials (mk)
+function CraftSpell()
+    if cast and GetTime() - (cast.done or cast.t) < 10 then return cast.name end
+end
 function MadeBy()
     if craft.name and (craft.open or (craft.closedAt and GetTime() - craft.closedAt < 10)) then return craft.name end
     -- the cast of a moment ago (counted from its end: a long craft), its profession if it was a craft
@@ -1308,12 +1312,13 @@ ns.On("CHAT_MSG_LOOT", function(text)
             -- not looted here (master loot, a roll won): the looter told its corpse
             local teamSrc = st == "loot" and TeamItemSource and TeamItemSource(id)
             if teamSrc then st = "corpse" end
-            local d, r
+            local d, r, mk
+            if st == "create" and CraftSpell then mk = CraftSpell() end
             if st == "vendor" then d, r = "bought", VendorName()
             elseif st == "create" then r = MadeBy()
             elseif (st == "corpse" or st == "loot") and LootMark then d = LootMark(id, quality) end
             local e = Ledger.Add({ k = "loot", st = st, s = id, n = name, a = count, q = quality, v = tonumber(Plain(value)), qi = qi, d = d,
-                ah = LOOTED_FROM[st] and Ledger.AuctionPrice(link) or nil,
+                ah = (LOOTED_FROM[st] or st == "create") and Ledger.AuctionPrice(link) or nil, mk = mk,
                 r = r or (teamSrc and teamSrc.n) or (from and from.n) or (st == "quest" and lastQuest.e and lastQuest.e.n) or nil })
             if e and st == "loot" and TeamItemLater then TeamItemLater(id, e) end
             if e and id and (st == "corpse" or st == "loot") and d == nil and LootLater then LootLater(id, e) end
@@ -2077,14 +2082,14 @@ local function UseContext()
         return { st = "quest", d = "handed in", r = lastQuest.e and lastQuest.e.n }
     end
     if cast and cast.prof and (not cast.done or now - cast.done < 3) and now - cast.t < 600 then
-        return { st = "create", d = "used for", r = cast.prof }
+        return { st = "create", d = "used for", r = cast.prof, mk = cast.name }
     end
     if craft and craft.open and craft.name then return { st = "create", d = "used for", r = craft.name } end
-    if cast and now - (cast.done or cast.t) < 3 then return { st = "used", r = cast.name } end
+    if cast and now - (cast.done or cast.t) < 3 then return { st = "used", r = cast.name, mk = cast.name } end
     return { st = "used" }
 end
 local function UsedEvent(p)
-    local key = p.id .. "|" .. p.ctx.st .. "|" .. tostring(p.ctx.r)
+    local key = p.id .. "|" .. p.ctx.st .. "|" .. tostring(p.ctx.r) .. "|" .. tostring(p.ctx.mk)
     local last = lastUsed[key]
     if last and time() - last.t < USED_MERGE then
         last.a = (last.a or 0) - p.n
@@ -2093,7 +2098,8 @@ local function UsedEvent(p)
         for _, fn in ipairs(listeners) do pcall(fn, last) end
         return
     end
-    local e = AddItem(p.link or ("item:" .. p.id), -p.n, { st = p.ctx.st, d = p.ctx.d, r = p.ctx.r, _used = true })
+    local e = AddItem(p.link or ("item:" .. p.id), -p.n, { st = p.ctx.st, d = p.ctx.d, r = p.ctx.r, mk = p.ctx.mk, _used = true,
+        ah = p.ctx.mk and Ledger.AuctionPrice(p.link or p.id) or nil })
     if e then lastUsed[key] = e end
 end
 local function ResolveUsed()
@@ -2543,6 +2549,16 @@ function Ledger.RunEvents(id, since, before)
                     if e.i == id then out[#out + 1] = e end
                 end
             end
+        end
+    end
+    return out
+end
+-- a day's events whose line has one of the texts in it (only those are unpacked)
+function Ledger.DayEvents(day, texts)
+    local out = {}
+    for _, line in ipairs(DB().ev[day] or {}) do
+        for _, text in ipairs(texts) do
+            if line:find(text, 1, true) then out[#out + 1] = Unpack(line) break end
         end
     end
     return out

@@ -1401,7 +1401,36 @@ Def({ key = "gold", label = "Total gold", needs = "Statistics",
     end,
 })
 
+-- shared by the panels below
+local NONE = "|cff888888-|r"
+local function Signed(v)   -- green / red with a sign, "-" for nothing
+    v = v and math.floor(v + 0.5) or 0
+    if v == 0 then return NONE end
+    return v > 0 and ("|cff66dd66%s|r"):format(Money(v)) or ("|cffee6666-%s|r"):format(Money(-v))
+end
+local function Plus(v) return v and v >= 0.5 and Money(math.floor(v + 0.5)) or NONE end
+local function ItemText(id, n, q) return (Next.FeedText.Item({ s = id ~= 0 and id or nil, n = n, q = q, a = 1 }):gsub("^1 x ", "")) end
+local function Heading(p, text)
+    local h = UI.Label(p, text or "", "GameFontNormal")
+    h:SetTextColor(A[1], A[2], A[3])
+    return h
+end
+local function ReportNote(p, title)   -- "Updated ... ago" of the shared reports (Reports.lua)
+    return TeamNote(p, title, function() return ns.Ledger.ReportsAt() end, function() ns.Ledger.AskReports(true) end)
+end
+-- a report of the ledger for the filters of now ({} without it)
+local function Report(name)
+    local L = ns.Ledger
+    if not (L and L[name]) then return {} end
+    L.AskReports()
+    return L[name](Next.FilterRange(), Next.FilterMatcher())
+end
+
 -- Craft cooldowns -------------------------------------------------------------
+-- what the crafts with a cooldown make: Arcanite Bar, the essences and Living Essence
+-- (they share the Transmute cooldown), Mooncloth, Refined Deeprock Salt
+local COOLDOWN = { [12360] = "Transmute", [7076] = "Transmute", [7078] = "Transmute", [7080] = "Transmute", [7082] = "Transmute",
+    [12808] = "Transmute", [12803] = "Transmute", [14342] = "Mooncloth", [15409] = "Salt Shaker" }
 Def({ key = "crafts", label = "Craft cooldowns ready", needs = "Statistics",
     Fill = function(t)
         local S = Stats()
@@ -1420,14 +1449,22 @@ Def({ key = "crafts", label = "Craft cooldowns ready", needs = "Statistics",
     end,
     Panel = function(parent)
         local S = Stats()
-        local p = Panel(parent, "Craft cooldowns", S and {
+        local p = Panel(parent, nil, S and {
             { "Track craft cooldowns", function() return S.Get("trackCraftCD") ~= false end, function(v) S.Set("trackCraftCD", v) end,
               "Transmute, Mooncloth and the Salt Shaker: read after login, every hour and after using one, and shared with the team." },
             { "Alert when ready", function() return S.Get("craftCDAlert") end, function(v) S.Set("craftCDAlert", v) end,
               "A chat line and a raid warning once a cooldown is ready (by the FTL leader's client for the team)." },
         })
-        local tbl = Table(p, Next.PAGE_W, { { "Character", 0 }, { "Account", 170 }, { "Cooldown type", 290 }, { "Crafted last", 410 }, { "Remaining", 560 }, { "Available", 650 } }, 7, true, true)
+        local tbl = Table(p, Next.PAGE_W, { { "Character", 0 }, { "Account", 170 }, { "Cooldown type", 290 }, { "Crafted last", 410 }, { "Remaining", 560 }, { "Available", 650 } }, 6, true, true)
         tbl:SetPoint("TOPLEFT", 0, p.top)
+        -- what the crafts of the period earned: the worth of what was made less its materials
+        local earnHead = Heading(p)
+        earnHead:SetPoint("TOPLEFT", tbl, "BOTTOMLEFT", 0, -16)
+        local upd = ReportNote(p, "Crafts")
+        local earn = Table(p, Next.PAGE_W, { { "Crafted", 0 }, { "Uses", 220 }, { "Worth/use", 270 }, { "Materials/use", 370 }, { "Profit/use", 480 }, { "Profit total", 585 }, { "Cooldown", 695 }, noAction = true }, 5, true, true)
+        earn:SetPoint("TOPLEFT", earnHead, "BOTTOMLEFT", 0, -6)
+        upd:SetPoint("BOTTOMRIGHT", earn, "TOPRIGHT", 0, 1)
+        earn.onToggle = function() p:Refresh() end
 
         -- history: every use in the chosen period; own filter: cooldown type or what was made
         local head = UI.Label(p, "History", "GameFontNormal")
@@ -1454,7 +1491,7 @@ Def({ key = "crafts", label = "Craft cooldowns ready", needs = "Statistics",
             return l
         end
         local dd = UI.Dropdown(p, 260, "Show", Choices, function() return filter end, function(v) filter = v p:Refresh() end)
-        local hist = Table(p, Next.PAGE_W, { { "Date", 0 }, { "Character", 130 }, { "Account", 300 }, { "Cooldown type", 420 }, { "Crafted", 560 } }, 11, true, true)
+        local hist = Table(p, Next.PAGE_W, { { "Date", 0 }, { "Character", 130 }, { "Account", 300 }, { "Cooldown type", 420 }, { "Crafted", 560 } }, 5, true, true)
         local function Match(e)
             if filter == "ALL" then return true end
             local kind, v = filter:match("^(%a+):(.*)$")
@@ -1473,9 +1510,35 @@ Def({ key = "crafts", label = "Craft cooldowns ready", needs = "Statistics",
             end end
             tbl:Fill(rows, S and "No craft cooldowns known yet." or "Needs the Statistics module.")
 
+            local erows, total = {}, 0
+            for _, e in ipairs(Report("CraftReport")) do
+                local cd = COOLDOWN[e.id]
+                -- (nothing recorded as used, no cooldown: conjured things and the like)
+                if e.known or cd then
+                    local worth, cost = e.worth / e.uses, e.cost / e.uses
+                    local profit = e.known and e.worth - e.cost or nil
+                    total = total + (profit or 0)
+                    local children = {}
+                    for i, m in ipairs(e.mats) do
+                        local n = m.a / e.uses
+                        children[i] = { (n % 1 < 0.05 and "%.0f x " or "%.1f x "):format(n) .. ItemText(m.id, m.n, m.q), "", "", Plus(m.worth / e.uses), "", Plus(m.worth), "",
+                            color = { 0.72, 0.72, 0.72 }, link = m.id ~= 0 and "item:" .. m.id or nil,
+                            sort = { m.n or "", 0, 0, m.worth, 0, m.worth, "" } }
+                    end
+                    erows[#erows + 1] = { ItemText(e.id, e.n, e.q) .. (e.made > e.uses and ("|cff888888  %d made|r"):format(e.made) or ""), tostring(e.uses), Plus(worth),
+                        e.known and Plus(cost) or "|cff888888not recorded|r", profit and Signed(profit / e.uses) or NONE, profit and Signed(profit) or NONE, cd or NONE,
+                        id = "craft:" .. tostring(e.id ~= 0 and e.id or e.n), children = #children > 0 and children or nil, what = "materials",
+                        sort = { e.n or "", e.uses, worth, cost, profit and profit / e.uses or 0, profit or 0, cd or "" } }
+                end
+            end
+            table.sort(erows, function(a, b) return a.sort[6] > b.sort[6] end)
+            earnHead:SetText("Earned by crafting, " .. range.text .. (total ~= 0 and ":  " .. Signed(total) or ""))
+            upd.Update()
+            earn:Fill(erows, "Nothing crafted in this period.")
+
             -- the history below the list
             head:ClearAllPoints()
-            head:SetPoint("TOPLEFT", tbl, "BOTTOMLEFT", 0, -22)
+            head:SetPoint("TOPLEFT", earn, "BOTTOMLEFT", 0, -20)
             dd:ClearAllPoints()
             dd:SetPoint("RIGHT", p, "RIGHT", 0, 0)
             dd:SetPoint("TOP", head, "TOP", 0, 4)
@@ -1503,7 +1566,7 @@ Def({ key = "crafts", label = "Craft cooldowns ready", needs = "Statistics",
             summary:SetText(count > 0 and (("%d used: %s%s"):format(count, table.concat(txt, ", "), #parts > 4 and ", ..." or "")) or "")
             hist:Fill(hrows, S and "No Transmute, Mooncloth or Salt Shaker used in this period." or "Needs the Statistics module.")
             if S then dd.Refresh() end
-            p:SetHeight(-p.top + tbl:GetHeight() + 22 + 20 + 10 + hist:GetHeight())
+            p:SetHeight(-p.top + tbl:GetHeight() + 34 + earn:GetHeight() + 42 + hist:GetHeight())
         end
         return p
     end,
@@ -1895,21 +1958,22 @@ Def({ key = "quests", label = "Quests to turn in", needs = "Quest Tracker",
             quick = { Opt("Accept from NPCs", "acceptNPC"), Opt("Accept shared", "acceptShared"), Opt("Turn in completed", "turnIn"),
                 Opt("Share new quests", "autoShare", "Share newly accepted quests with the group.") }
         end
-        local p = Panel(parent, "Quests of the team", quick)
+        local p = Panel(parent, nil, quick)
         local members = Table(p, Next.PAGE_W, { { "Character", 0 }, { "Account", 170 }, { "Ready", 300 }, { "Quests", 370 }, { "Ready to turn in", 440 } }, 5, false, true)
         members:SetPoint("TOPLEFT", 0, p.top)
-        local function Heading(text, above)
-            local h = UI.Label(p, text, "GameFontNormal")
-            h:SetPoint("TOPLEFT", above, "BOTTOMLEFT", 0, -16)
-            h:SetTextColor(A[1], A[2], A[3])
-            return h
-        end
-        local unshared = Table(p, Next.PAGE_W, { { "Quest", 0 }, { "Has it", 360 }, { "Missing", 440 } }, 4, false, true)
-        unshared:SetPoint("TOPLEFT", Heading("Not everyone has", members), "BOTTOMLEFT", 0, -6)
-        local doneHead = Heading("Turned in", unshared)
-        local done = Table(p, Next.PAGE_W, { { "Date", 0 }, { "Quest", 130 }, { "Character", 440 }, { "Account", 600 } }, 6, true, true)
+        -- side by side: quests not everyone has, and the period by zone; below the quests turned in
+        local missHead, zoneHead, doneHead = Heading(p, "Not everyone has"), Heading(p), Heading(p)
+        missHead:SetPoint("TOPLEFT", members, "BOTTOMLEFT", 0, -16)
+        zoneHead:SetPoint("TOPLEFT", members, "BOTTOMLEFT", HALF + 20, -16)
+        local unshared = Table(p, HALF, { { "Quest", 0 }, { "Missing", 210 }, noAction = true }, 4, false, true)
+        unshared:SetPoint("TOPLEFT", missHead, "BOTTOMLEFT", 0, -6)
+        local zones = Table(p, HALF, { { "Zone", 0 }, { "Quests", 140 }, { "XP", 195 }, { "Gold", 265 }, noAction = true }, 4, true, true)
+        zones:SetPoint("TOPLEFT", zoneHead, "BOTTOMLEFT", 0, -6)
+        local done = Table(p, Next.PAGE_W, { { "Turned in", 0 }, { "Quest", 130 }, { "Characters", 370 }, { "Zone", 450 }, { "XP", 580 }, { "Gold", 640 }, { "Reward items", 715 }, noAction = true }, 8, true, true)
         done:SetPoint("TOPLEFT", doneHead, "BOTTOMLEFT", 0, -6)
-        local function TurnedIn(e) return e.k == "quest" and e.st == "turnin" end
+        done.onToggle = function() p:Refresh() end
+        local upd = ReportNote(p, "Quests turned in")
+        upd:SetPoint("BOTTOMRIGHT", done, "TOPRIGHT", 0, 1)
         function p:Refresh()
             local range, match = Next.FilterRange(), Next.FilterMatcher()
             local rows, rows2, rows3 = {}, {}, {}
@@ -1922,21 +1986,51 @@ Def({ key = "quests", label = "Quests to turn in", needs = "Quest Tracker",
                 for _, e in ipairs(Q.Unshared()) do
                     local names, any = {}, false
                     for _, key in ipairs(e.missing) do names[#names + 1] = ns.ShownName(key) any = any or match(key) end
-                    if any then rows2[#rows2 + 1] = { e.title or ("#" .. e.id), tostring(e.have), table.concat(names, ", "), first = { 1, 1, 1 } } end
+                    if any then rows2[#rows2 + 1] = { e.title or ("#" .. e.id), table.concat(names, ", "), first = { 1, 1, 1 } } end
                 end
             end
             members:Fill(rows, Q and "No team member matches." or "Needs the Quest Tracker module.")
             unshared:Fill(rows2, "No quest is missing.")
-            for _, e in ipairs(Feed("quests", TurnedIn, range)) do
-                if match(e.c, e.acct) then
-                    local name = e.n or ("Quest #" .. tostring(e.s))
-                    rows3[#rows3 + 1] = { When(e.t), name, ns.ShownName(e.c), (AccountCell(e.c)), first = { 1, 1, 1 }, reveal = e.c, revealCol = 3,
-                        sort = { e.t, name, ns.ShownName(e.c), select(2, AccountCell(e.c)) } }
-                end
+            -- one line per quest and day (the team turns it in together), folding open into the characters
+            local byZone, zoneList, groups, byQuest = {}, {}, {}, {}
+            local sumX, sumG, count = 0, 0, 0
+            for _, e in ipairs(Report("QuestReport")) do
+                count, sumX, sumG = count + 1, sumX + e.x, sumG + e.g
+                local z = byZone[e.zone]
+                if not z then z = { n = e.zone, count = 0, x = 0, g = 0 } byZone[e.zone] = z zoneList[#zoneList + 1] = z end
+                z.count, z.x, z.g = z.count + 1, z.x + e.x, z.g + e.g
+                local key = e.id .. "|" .. date("%Y-%m-%d", e.t)
+                local g = byQuest[key]
+                if not g then g = { key = key, n = e.n, zone = e.zone, t = e.t, x = 0, g = 0, w = 0, list = {} } byQuest[key] = g groups[#groups + 1] = g end
+                g.x, g.g, g.w = g.x + e.x, g.g + e.g, g.w + e.w
+                g.list[#g.list + 1] = e
             end
-            doneHead:SetText(("Turned in, %s: %d"):format(range.text, #rows3))
-            done:Fill(rows3, "No quest turned in in this period (this account).")
-            p:SetHeight(-p.top + members:GetHeight() + unshared:GetHeight() + done:GetHeight() + 72)
+            for i, g in ipairs(groups) do
+                local function Cells(name, who, t)
+                    return { When(t.t), name, who, t.zone, t.x > 0 and Group(t.x) or NONE, Plus(t.g), Plus(t.w), sort = { t.t, name, #g.list, t.zone, t.x, t.g, t.w } }
+                end
+                local children = {}
+                for j, e in ipairs(g.list) do
+                    children[j] = Cells(ns.ShownName(e.c), "", e)
+                    children[j].color, children[j].reveal, children[j].revealCol = { 0.72, 0.72, 0.72 }, e.c, 2
+                end
+                local row = Cells(g.n, tostring(#g.list), g)
+                row.color, row.id, row.children = { 1, 1, 1 }, g.key, children
+                rows3[i] = row
+            end
+            table.sort(zoneList, function(a, b) if a.x ~= b.x then return a.x > b.x end if a.g ~= b.g then return a.g > b.g end return a.n < b.n end)
+            local zrows = {}
+            for i, z in ipairs(zoneList) do
+                zrows[i] = { z.n, tostring(z.count), z.x > 0 and Group(z.x) or NONE, Plus(z.g), first = { 1, 1, 1 }, sort = { z.n, z.count, z.x, z.g } }
+            end
+            zoneHead:SetText("By zone, " .. range.text)
+            zones:Fill(zrows, "No quest turned in.")
+            doneHead:ClearAllPoints()
+            doneHead:SetPoint("TOPLEFT", 0, p.top - members:GetHeight() - 34 - math.max(unshared:GetHeight(), zones:GetHeight()) - 16)
+            doneHead:SetText(("Turned in, %s: %d%s"):format(range.text, count, count > 0 and ("  |cffbfbfbf(%s XP, %s)|r"):format(Group(sumX), Money(sumG)) or ""))
+            upd.Update()
+            done:Fill(rows3, "No quest turned in in this period.")
+            p:SetHeight(-p.top + members:GetHeight() + math.max(unshared:GetHeight(), zones:GetHeight()) + done:GetHeight() + 68)
         end
         return p
     end,
@@ -1969,13 +2063,22 @@ Def({ key = "mail", label = "Mails in inbox",
         end
     end,
     Panel = function(parent)
-        local p = Panel(parent, "Mails per character")
-        local tbl = Table(p, Next.PAGE_W, { { "Character", 0 }, { "Account", 220 }, { "Mails", 380 }, { "Counted", 470 }, { "New mail", 640 } }, 8, true, true)
+        local p = Panel(parent, nil)
+        local tbl = Table(p, HALF, { { "Character", 0 }, { "Account", 130 }, { "Mails", 215 }, { "Counted", 265 }, { "New", 345 }, noAction = true }, 5, true, true)
         tbl:SetPoint("TOPLEFT", 0, p.top)
+        -- the auctions of the period: the totals beside the mail counts, below per item
+        local totals = Table(p, HALF, { { "Auctions", 0 }, { "Count", 150 }, { "Gold", 230 }, noAction = true }, 5)
+        totals:SetPoint("TOPLEFT", HALF + 20, p.top)
+        local aucHead = Heading(p)
+        local upd = ReportNote(p, "Auctions")
+        local auc = Table(p, Next.PAGE_W, { { "Item", 0 }, { "Posted", 215 }, { "Sold", 270 }, { "Not sold", 320 }, { "Sold %", 385 }, { "Per sale", 440 }, { "Revenue", 530 }, { "Deposits", 625 }, { "Result", 710 }, noAction = true }, 7, true, true)
+        auc:SetPoint("TOPLEFT", aucHead, "BOTTOMLEFT", 0, -6)
+        upd:SetPoint("BOTTOMRIGHT", auc, "TOPRIGHT", 0, 1)
+        auc.onToggle = function() p:Refresh() end
         local head = UI.Label(p, "", "GameFontNormal")
-        head:SetPoint("TOPLEFT", tbl, "BOTTOMLEFT", 0, -16)
+        head:SetPoint("TOPLEFT", auc, "BOTTOMLEFT", 0, -16)
         head:SetTextColor(A[1], A[2], A[3])
-        local hist = Table(p, Next.PAGE_W, { { "Date", 0 }, { "Character", 130 }, { "Account", 270 }, { "Item / money", 380 }, { "Details", 590 } }, 10, true, true)
+        local hist = Table(p, Next.PAGE_W, { { "Date", 0 }, { "Character", 130 }, { "Account", 270 }, { "Item / money", 380 }, { "Details", 590 } }, 5, true, true)
         hist:SetPoint("TOPLEFT", head, "BOTTOMLEFT", 0, -6)
         -- everything taken from or put into a mail (auction mails too); money shown by its item's row is skipped
         local AUCTION = { sold = true, won = true, outbid = true, returned = true }
@@ -1990,7 +2093,43 @@ Def({ key = "mail", label = "Mails in inbox",
                 rows[#rows + 1] = { ns.ShownName(e[1]), (AccountCell(e[1])), tostring(e[2] or 0), Ago(e[3]), waiting[e[1]] and "|cff4fb3ffyes|r" or "",
                     first = { 1, 1, 1 }, reveal = e[1], sort = { ns.ShownName(e[1]), select(2, AccountCell(e[1])), e[2] or 0, e[3] or 0, waiting[e[1]] and 1 or 0 } }
             end end
-            tbl:Fill(rows, "No counts yet: open a mailbox once on each character.")
+            tbl:Fill(rows, "Open a mailbox once on each character.")
+            local sum, arows = { posted = 0, sold = 0, rev = 0, back = 0, dep = 0, lost = 0 }, {}
+            for _, e in ipairs(Report("AuctionReport")) do
+                for k in pairs(sum) do sum[k] = sum[k] + (e[k] or 0) end
+                -- (which deposit an unsold auction had isn't told: the item's average)
+                if e.posted > 0 then sum.lost = sum.lost + e.dep / e.posted * math.min(e.back, e.posted) end
+                local function Cells(name, t)
+                    local ended = t.sold + t.back
+                    return { name, tostring(t.posted), tostring(t.sold), tostring(t.back), ended > 0 and ("%.0f%%"):format(t.sold / ended * 100) or NONE,
+                        t.sold > 0 and Plus(t.rev / t.sold) or NONE, Plus(t.rev), Plus(t.dep), Signed(t.rev - t.dep),
+                        sort = { name, t.posted, t.sold, t.back, ended > 0 and t.sold / ended or -1, t.sold > 0 and t.rev / t.sold or 0, t.rev, t.dep, t.rev - t.dep } }
+                end
+                local row = Cells(e.n and ItemText(e.id, e.n, e.q) or "|cff888888Unknown item|r", e)
+                row.sort[1] = e.n or ""
+                row.id, row.children = "auction:" .. (e.n or ""), {}
+                for char, c in pairs(e.chars) do
+                    local child = Cells(ns.ShownName(char), c)
+                    child.color, child.reveal = { 0.72, 0.72, 0.72 }, char
+                    table.insert(row.children, child)
+                end
+                table.sort(row.children, function(a, b) return a.sort[7] > b.sort[7] or (a.sort[7] == b.sort[7] and a.sort[1] < b.sort[1]) end)
+                arows[#arows + 1] = row
+            end
+            table.sort(arows, function(a, b) if a.sort[7] ~= b.sort[7] then return a.sort[7] > b.sort[7] end return a.sort[1] < b.sort[1] end)
+            local white = { 1, 1, 1 }
+            totals:Fill({
+                { "Sold", tostring(sum.sold), Signed(sum.rev), first = white },
+                { "Not sold", tostring(sum.back), NONE, first = white },
+                { "Posted (deposits)", tostring(sum.posted), Signed(-sum.dep), first = white },
+                { "Deposits lost, about", "", Signed(-math.floor(sum.lost + 0.5)), first = { 0.7, 0.7, 0.7 } },
+                { "Result", "", Signed(sum.rev - sum.dep), first = white },
+            })
+            aucHead:ClearAllPoints()
+            aucHead:SetPoint("TOPLEFT", 0, p.top - math.max(tbl:GetHeight(), totals:GetHeight()) - 16)
+            aucHead:SetText("Auctions by item, " .. range.text)
+            upd.Update()
+            auc:Fill(arows, "No auction posted, sold or returned in this period.")
             local hrows, T = {}, Next.FeedText
             for _, e in ipairs(Feed("mail", Mailed, range)) do
                 if match(e.c, e.acct) then
@@ -2002,7 +2141,7 @@ Def({ key = "mail", label = "Mails in inbox",
             end
             head:SetText(("Sent and received, %s: %d"):format(range.text, #hrows))
             hist:Fill(hrows, "Nothing sent or received by mail in this period (this account).")
-            p:SetHeight(-p.top + tbl:GetHeight() + 36 + hist:GetHeight())
+            p:SetHeight(-p.top + math.max(tbl:GetHeight(), totals:GetHeight()) + auc:GetHeight() + 68 + hist:GetHeight())
         end
         return p
     end,
@@ -2122,7 +2261,7 @@ Next.RegisterPage("dashboard", function(body)
     if ns.Ledger and ns.Coalesce then
         local soon = ns.Coalesce(Live, 3)
         ns.Ledger.Listen(function(e)
-            if body:IsVisible() and (e.k == "money" or e.k == "quest" or (open == "instances" and (e.k == "loot" or e.k == "kill" or e.k == "xp")) or (e.k == "loot" and (e.st == "mail" or e.st == "auction"))) then soon() end
+            if body:IsVisible() and (e.k == "money" or e.k == "quest" or (open == "instances" and (e.k == "loot" or e.k == "kill" or e.k == "xp")) or (e.k == "loot" and (e.st == "mail" or e.st == "auction" or e.st == "create"))) then soon() end
         end)
     end
     local tick = 0
