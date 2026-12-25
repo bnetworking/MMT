@@ -12,7 +12,7 @@
 --   3. a window on the corpse closed (the corpse is free):   LRF:<guid or ->
 --      a member that got its loot after a failed try:          LRS:<guid or ->
 --   4. where the reminders show (Boss Loot > "Show the reminder"): "Loot again:
---      Moira, Nylra" as raid warning text with a sound, when the corpse is free (or 3
+--      Monika, Elsa" as raid warning text with a sound, when the corpse is free (or 3
 --      seconds after the first failed try), until they have looted it (20 s at most).
 --      "Only for bosses" (lrCueBoss): only tries on a boss's corpse - the try sends ":B"
 --      after the name (LRW:<guid>:<name>:B), as the trying character knows the corpse.

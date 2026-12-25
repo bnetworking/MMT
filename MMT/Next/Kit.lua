@@ -22,7 +22,7 @@ Kit.HEIGHT = Next.TAB_H                    -- height of a tab with a description
 Kit.GAP = 10                               -- between tiles
 Kit.ROW = 24                               -- height of an option row
 Kit.PAD = 10                               -- inside a group tile
-local SLIDER_W, BOX_W, CHOICE_W, COLOR_W, IN_GAP = 90, 44, 150, 60, 8
+local SLIDER_W, BOX_W, CHOICE_W, COLOR_W, KEY_W, IN_GAP = 90, 44, 150, 100, 120, 8
 
 -- the page a block belongs to redraws it
 local function Track(parent, w)
@@ -31,10 +31,15 @@ local function Track(parent, w)
     if page then table.insert(page.widgets, w) end
 end
 
--- get, set of one setting: Kit.Bind(function() return M.db end, "reserve")
-function Kit.Bind(where, key)
+-- get, set of one setting: Kit.Bind(function() return M.db end, "reserve"[, after]);
+-- after(v): what else has to happen when it changes
+function Kit.Bind(where, key, after)
     return function() local t = where() return t and t[key] end,
-           function(v) local t = where() if t then t[key] = v end end
+           function(v)
+               local t = where()
+               if t then t[key] = v end
+               if after then after(v) end
+           end
 end
 
 ---------------------------------------------------------------------------
@@ -111,13 +116,74 @@ end
 Kit.Number = Number
 
 ---------------------------------------------------------------------------
--- An option: always one row. [x] label ........ slider [input] / [drop-down] / [colour]
+-- An amount of money: gold, silver, copper. m = { get =, set = } in copper
+---------------------------------------------------------------------------
+local COINS = { { 44, 10000, "Interface\\MoneyFrame\\UI-GoldIcon", 5 }, { 26, 100, "Interface\\MoneyFrame\\UI-SilverIcon", 2 },
+    { 26, 1, "Interface\\MoneyFrame\\UI-CopperIcon", 2 } }
+local MONEY_W = 44 + 26 + 26 + 3 * 16 + 2 * 6
+local function Money(parent, m)
+    local f = CreateFrame("Frame", nil, parent)
+    f:SetSize(MONEY_W, UI.ROW - 2)
+    local boxes = {}
+    f.boxes = boxes
+    local function Show(typed)
+        local v = m.get() or 0
+        for i, c in ipairs(COINS) do
+            local part = math.floor(v / c[2])
+            if i > 1 then part = part % 100 end
+            if boxes[i] == typed or not boxes[i]:HasFocus() then boxes[i]:SetText(("%.0f"):format(part)) end
+        end
+    end
+    local x = 0
+    for i, c in ipairs(COINS) do
+        local e = UI.EditBox(f, c[1], "")
+        e:SetNumeric(true)
+        e:SetMaxLetters(c[4])
+        e:SetJustifyH("CENTER")
+        e:SetTextInsets(2, 2, 0, 0)
+        e:SetPoint("LEFT", x, 0)
+        local icon = f:CreateTexture(nil, "ARTWORK")
+        icon:SetSize(13, 13)
+        icon:SetTexture(c[3])
+        icon:SetPoint("LEFT", e, "RIGHT", 2, 0)
+        x = x + c[1] + 16 + 6
+        e:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
+        e:SetScript("OnEscapePressed", function(self) self.mmtDrop = true self:ClearFocus() end)
+        e:HookScript("OnEditFocusGained", function(self) self:HighlightText() end)
+        e:HookScript("OnEditFocusLost", function(self)
+            self:HighlightText(0, 0)
+            local drop = self.mmtDrop
+            self.mmtDrop = nil
+            if not drop then   -- only the part typed here changes
+                local old = m.get() or 0
+                local was = math.floor(old / c[2])
+                if i > 1 then was = was % 100 end
+                local new = old + ((tonumber(self:GetText()) or 0) - was) * c[2]
+                if new ~= old then m.set(new) Show(self) ns.Refresh() return end
+            end
+            Show(self)
+        end)
+        boxes[i] = e
+    end
+    f.Refresh = function() Show() end
+    return f
+end
+Kit.Money = Money
+
+---------------------------------------------------------------------------
+-- An option: always one row. [x] label ........ slider [input] / [drop-down] / [colour] / ...
 -- o = { label =, tip =, get =, set =          the checkbox (left out: only a label)
 --       number = { get =, set =, min =, max =, step =, slider = },
 --       choice = { get =, set =, list = { { value =, text = }, ... } or a function, width = },
+--       multi  = { list =, isOn = function(value), toggle = function(value), width = },  several choices
 --       color  = { get =, set = },
---       when   = function }                   greyed out while it returns false
--- The value on the right is greyed out while the checkbox is off.
+--       money  = { get =, set = },            copper
+--       key    = "BINDING_NAME",              a key binding
+--       button = { text =, onClick =, width = },
+--       when   = function }                   greyed out while it returns false; a second
+--                                             value says why (shown in the tooltip)
+-- One value per option. It is greyed out while the checkbox is off. tip: a text, or a
+-- function returning one. row.left, row.value: the two parts.
 ---------------------------------------------------------------------------
 function Kit.Option(parent, width, o)
     local row = CreateFrame("Frame", nil, parent)
@@ -129,15 +195,32 @@ function Kit.Option(parent, width, o)
     elseif o.choice then
         valueW = o.choice.width or CHOICE_W
         value = UI.Dropdown(row, valueW, "", o.choice.list, o.choice.get, o.choice.set)
+    elseif o.multi then
+        valueW = o.multi.width or CHOICE_W
+        value = UI.MultiDropdown(row, valueW, "", o.multi.list, o.multi.isOn, o.multi.toggle)
     elseif o.color then
         valueW = COLOR_W
         value = UI.Color(row, valueW, "", o.color.get, o.color.set)
+    elseif o.money then
+        valueW = MONEY_W
+        value = Money(row, o.money)
+    elseif o.key then
+        valueW = KEY_W
+        value = UI.KeyBind(row, valueW, o.key)
+    elseif o.button then
+        valueW = o.button.width or KEY_W
+        value = UI.Button(row, valueW, o.button.text, function(...)
+            o.button.onClick(...)
+            ns.Refresh()
+        end)
     end
     if value then value:SetPoint("RIGHT") end
+    local tip = o.tip
+    local function Tip() if type(tip) == "function" then return tip() end return tip end
     local left
     local leftW = width - (value and valueW + IN_GAP or 0)
     if o.get then
-        left = UI.Check(row, leftW, o.label, o.get, o.set, o.tip)
+        left = UI.Check(row, leftW, o.label, o.get, o.set, Tip())
     else
         left = CreateFrame("Frame", nil, row)
         left:SetSize(leftW, UI.ROW - 4)
@@ -146,12 +229,34 @@ function Kit.Option(parent, width, o)
         left.label:SetPoint("RIGHT")
         left.label:SetJustifyH("LEFT")
         left.label:SetWordWrap(false)
-        if o.tip then left:EnableMouse(true) UI.Tooltip(left, o.label, o.tip) end
+        if tip then left:EnableMouse(true) UI.Tooltip(left, o.label, Tip()) end
     end
     left:SetPoint("LEFT")
+    if tip and (o.choice or o.multi or o.key or o.button) then UI.Tooltip(value, o.label, Tip()) end
+    -- greyed out, the parts take no mouse: the row shows the tooltip then, and why it is off
+    local why
+    row:SetScript("OnEnter", function(self)
+        local text = Tip()
+        if not (text or why) then return end
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:SetText(o.label)
+        if text then GameTooltip:AddLine(text, 1, 1, 1, true) end
+        if why then GameTooltip:AddLine(why, 1, 0.5, 0.25, true) end
+        GameTooltip:Show()
+    end)
+    row:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    row:EnableMouse(false)
     row.left, row.value = left, value
     row.Refresh = function()
-        local on = not o.when or (o.when() and true or false)
+        local on = true
+        why = nil
+        if o.when then
+            on, why = o.when()
+            on = on and true or false
+            if on then why = nil end
+        end
+        row:EnableMouse(not on)
+        if type(tip) == "function" then UI.Tooltip(left, o.label, tip()) end
         if left.Refresh then left.Refresh() end
         UI.SetActive(left, on)
         if value then
@@ -173,15 +278,34 @@ function Kit.Column(parent, x, y, width)
     return setmetatable({ parent = parent, x = x, y = y, width = width }, Column)
 end
 
--- everything added after this depends on fn (greyed out while it returns false), besides
--- its own "when"; Depends() ends it
-function Column:Depends(fn) self.on = fn end
+-- everything added after this depends on fn (greyed out while it returns false; a second
+-- value says why), besides its own "when". indent: moved in a little, for options below one
+-- of several checkboxes. They nest; Depends() ends the last one.
+local INDENT = 16
+function Column:Depends(fn, indent)
+    self.on = self.on or {}
+    if fn then
+        local by = indent and INDENT or 0
+        table.insert(self.on, { fn = fn, by = by })
+        self.x, self.width = self.x + by, self.width - by
+    else
+        local last = table.remove(self.on)
+        if last then self.x, self.width = self.x - last.by, self.width + last.by end
+    end
+end
 
 function Column:When(own)
-    local on = self.on
-    if not on then return own end
-    if not own then return on end
-    return function() return on() and own() end
+    local all = {}
+    for _, d in ipairs(self.on or {}) do all[#all + 1] = d.fn end
+    all[#all + 1] = own
+    if #all == 0 then return nil end
+    return function()
+        for _, fn in ipairs(all) do
+            local on, why = fn()
+            if not on then return false, why end
+        end
+        return true
+    end
 end
 
 function Column:Add(frame, height)
@@ -196,7 +320,7 @@ function Column:Space(h) self.y = self.y - (h or 8) end
 function Column:Follow(frame, own)
     local when = self:When(own)
     if when then
-        Track(self.parent, { Refresh = function() UI.SetActive(frame, when() and true or false) end })
+        Track(self.parent, { Refresh = function() UI.SetActive(frame, (when()) and true or false) end })
     end
     return frame
 end
@@ -216,6 +340,34 @@ function Column:Note(text)
     fs:SetJustifyH("LEFT")
     fs:SetPoint("TOPLEFT", self.parent, "TOPLEFT", self.x, self.y - 2)
     self.y = self.y - math.max(Kit.ROW - 4, (fs:GetStringHeight() or 12) + 8)
+    return self:Follow(fs)
+end
+
+-- a heading inside a tile, for a second topic that belongs to the first
+function Column:Header(text)
+    self.y = self.y - 6
+    local fs = UI.Label(self.parent, text, "GameFontNormal")
+    fs:SetPoint("TOPLEFT", self.parent, "TOPLEFT", self.x, self.y)
+    fs:SetTextColor(A[1], A[2], A[3])
+    local line = self.parent:CreateTexture(nil, "ARTWORK")
+    line:SetColorTexture(1, 1, 1, 0.08)
+    line:SetSize(self.width, 1)
+    line:SetPoint("TOPLEFT", self.parent, "TOPLEFT", self.x, self.y - 16)
+    self.y = self.y - 22
+    return self:Follow(fs)
+end
+
+-- a text that says how things are now: fn() returns it, asked again on every redraw.
+-- lines: the room it gets (1)
+function Column:Status(fn, lines)
+    local fs = UI.Label(self.parent, "")
+    fs:SetTextColor(0.85, 0.85, 0.85)
+    fs:SetSize(self.width, (lines or 1) * 13)
+    fs:SetJustifyH("LEFT")
+    fs:SetJustifyV("TOP")
+    fs:SetPoint("TOPLEFT", self.parent, "TOPLEFT", self.x, self.y - 3)
+    self.y = self.y - (lines or 1) * 13 - 8
+    Track(self.parent, { Refresh = function() fs:SetText(fn() or "") end })
     return self:Follow(fs)
 end
 
@@ -246,6 +398,29 @@ function Kit.GroupTile(parent, g)
         return h
     end
     return t, col
+end
+
+-- lays filled tiles out: Kit.Stack({ { left1, left2 }, { right1 } }). The tiles of a column go
+-- below each other with the height they need; the last ones are drawn out so all columns
+-- end at the same height. Returns that height (more than Kit.HEIGHT doesn't fit: Kit.Scroll).
+function Kit.Stack(columns)
+    local ends, most = {}, 0
+    for i, tiles in ipairs(columns) do
+        local y = 0
+        for n, t in ipairs(tiles) do
+            local _, _, _, x = t:GetPoint(1)
+            t:ClearAllPoints()
+            t:SetPoint("TOPLEFT", t:GetParent(), "TOPLEFT", x or 0, -y)
+            y = y + t:Fit() + (n < #tiles and Kit.GAP or 0)
+        end
+        ends[i] = y
+        most = math.max(most, y)
+    end
+    for i, tiles in ipairs(columns) do
+        local last = tiles[#tiles]
+        if last then last:SetHeight(last:GetHeight() + most - ends[i]) end
+    end
+    return most
 end
 
 ---------------------------------------------------------------------------
@@ -303,7 +478,7 @@ Kit.List = ns.ConfigHelpers.List
 ---------------------------------------------------------------------------
 -- /mmtnext kit: every block with example values (nothing is saved)
 ---------------------------------------------------------------------------
-local demo = { bags = true, bagsAt = 2, scale = 1, who = "LEADER", mode = true, kind = "BEAM", master = false,
+local demo = { worth = 12550, roles = { Cloth = true }, bags = true, bagsAt = 2, scale = 1, who = "LEADER", mode = true, kind = "BEAM", master = false,
     herbs = true, ore = false, size = 100, color = { r = 1, g = 0.84, b = 0.36 } }
 local function D(key) return Kit.Bind(function() return demo end, key) end
 local function Num(key, min, max, step, slider)
@@ -322,6 +497,12 @@ local function OptionsTab(body)
     local cget, cset = D("who")
     c:Option({ label = "Checkbox and drop-down", get = get, set = set, choice = { get = cget, set = cset,
         list = { { value = "LEADER", text = "Leader" }, { value = "TEAM", text = "Whole team" } } } })
+    c:Option({ label = "Several choices", multi = { list = { { value = "Cloth", text = "Cloth" }, { value = "Ore", text = "Ore" }, { value = "Herbs", text = "Herbs" } },
+        isOn = function(v) return demo.roles[v] end, toggle = function(v) demo.roles[v] = not demo.roles[v] or nil end } })
+    get, set = D("worth")
+    c:Option({ label = "Money", money = { get = get, set = set } })
+    c:Option({ label = "Row with a button", button = { text = "Do it", onClick = function() demo.clicks = (demo.clicks or 0) + 1 end } })
+    c:Status(function() return ("Status text: clicked %d times"):format(demo.clicks or 0) end)
     c:Note("A note explains what the options above can't say themselves.")
     c:Button("Button", function() end)
 
@@ -333,14 +514,17 @@ local function OptionsTab(body)
     d:Check("Herbs", get, set)
     get, set = D("ore")
     d:Check("Ore", get, set)
+    d:Depends(function() return demo.ore, "Only with \"Ore\" on." end, true)
+    d:Option({ label = "Depends on \"Ore\"", tip = "Hover over it while it is greyed out: the tooltip says why.", number = Num("bagsAt", 0, 20) })
+    d:Depends()
+    d:Header("Heading")
     cget, cset = D("kind")
     d:Option({ label = "Style", choice = { get = cget, set = cset, list = { { value = "SPARKLES", text = "Sparkles" }, { value = "BEAM", text = "Beam of light" } } } })
     d:Option({ label = "Size", number = Num("size", 50, 200, 5) })
     cget, cset = D("color")
     d:Option({ label = "Color", color = { get = cget, set = cset } })
     d:Depends()
-    local h = math.max(t1:Fit(), t2:Fit())
-    t1:Fit(h); t2:Fit(h)
+    Kit.Stack({ { t1 }, { t2 } })
 end
 
 local function ListsTab(body)

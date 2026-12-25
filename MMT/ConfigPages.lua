@@ -2587,6 +2587,12 @@ function ns.OpenExclusionList(window, view)
     f.view = view
     f.status.Show_("")
     f.Layout()
+    -- opened from /mmt or from /mmtnext: it belongs to the window that opened it
+    if f:GetParent() ~= window then
+        f:SetParent(window)
+        f:SetFrameStrata(window:GetFrameStrata())
+        f:SetFrameLevel(window:GetFrameLevel() + 50)
+    end
     f:ClearAllPoints()
     f:SetPoint("TOPLEFT", window, "TOPRIGHT", 6, 0)
     f:Show()

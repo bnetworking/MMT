@@ -5,7 +5,7 @@
 # MMT - Manage My Team
 
 A lean multiboxing assistant for World of Warcraft: Forever (interface 16001).
-Version 1.4.98: core addon (MMT) plus optional modules (MMT_*).
+Version 1.4.99: core addon (MMT) plus optional modules (MMT_*).
 To install, download the repository (Code > Download ZIP) and copy the four `MMT*` folders.
 
 ## Install
@@ -584,7 +584,7 @@ team list. Closing it marks it as seen; `/mmt setup` opens it again.
   the member whose window holds that corpse takes its own quest items and closes it once
   its master loot is handed out (never on the FTL leader), and a closed window tells the
   team the corpse is free (LRF); a member that got its loot after a failed try says so
-  (LRS). "\"Loot again\" reminder" (on): "Loot again: Moira, Nylra" as raid warning text
+  (LRS). "\"Loot again\" reminder" (on): "Loot again: Monika, Elsa" as raid warning text
   with a sound where the boss loot reminders show, once the corpse is free (or 3 seconds
   after the failed try), for up to 20 seconds; "Only for bosses" (off) leaves out tries on
   trash (the rest still works there). The debug log has every loot window (items,

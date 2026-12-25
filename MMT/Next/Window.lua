@@ -52,10 +52,19 @@ function Next.RegisterPage(key, build) Next.builders[key] = build end
 local function Section(key)
     for _, def in ipairs(CORE) do if def.key == key then return def end end
 end
--- a section of its own (def as in CORE; hidden: not in the navigation)
+-- a section of its own (def as in CORE; hidden: not in the navigation). module = M: listed
+-- under MODULES, greyed out with a "Switch on" button while the module is off; its tabs sync
+-- the module's settings unless they say otherwise. Call it while loading.
 function Next.AddSection(def)
-    if not Section(def.key) then CORE[#CORE + 1] = def end
+    if window or not (def and def.key and def.tabs) or Section(def.key) then
+        ns.Debug("mmtnext: section %s not added", tostring(def and def.key))
+        return false
+    end
+    CORE[#CORE + 1] = def
+    return true
 end
+-- the settings window's frame, for side windows that belong to it (nil until it was opened)
+function Next.Window() return window end
 -- a tab in a section, e.g. a module's. Call it while loading (the window isn't built yet).
 -- t = { key =, title =, desc =, build = function(body), sync = M or page key, before = tab key }
 function Next.AddTab(section, t)
@@ -137,7 +146,9 @@ function Next.Legacy(parent, key, onSync)
     return host
 end
 -- settings, team or roles changed (here or in /mmt): the shown legacy pages redraw
+local UpdateNav
 local function RefreshShownLegacy()
+    if window and window:IsVisible() then UpdateNav() end
     for _, host in ipairs(legacyHosts) do if host:IsVisible() then RefreshLegacy(host) end end
 end
 Next.RefreshLegacy = RefreshShownLegacy   -- ns.RefreshConfig (Config.lua): a page asks to redraw
@@ -168,6 +179,10 @@ local function SyncOf(sync)
     end
     return type(sync) == "table" and sync or nil
 end
+local function SyncSpec(page, t)
+    if t.sync ~= nil then return SyncOf(t.sync) end   -- (false: nothing to send)
+    return SyncOf(page.def.sync or t.module or page.def.module)
+end
 local function CurrentSync()
     local page = pages[current]
     if not page then return nil end
@@ -178,22 +193,49 @@ local function UpdateHead()
     if window and window.sync then window.sync:SetShown(CurrentSync() ~= nil) end
 end
 
+-- grey cover over a tab of a switched-off module
+local function OffCover(content, m)
+    local o = CreateFrame("Frame", nil, content)
+    o.mmtNoSearch = true
+    o:SetAllPoints()
+    o:SetFrameLevel(content:GetFrameLevel() + 60)
+    o:EnableMouse(true)
+    UI.Fill(o, 0.05, 0.05, 0.06, 0.85)
+    local text = UI.Label(o, m.title .. " is switched off.", "GameFontNormal")
+    text:SetPoint("TOP", 0, -120)
+    local sub = UI.Label(o, "Its settings are kept. Switch it on to use and change them.")
+    sub:SetPoint("TOP", text, "BOTTOM", 0, -8)
+    sub:SetTextColor(0.6, 0.6, 0.6)
+    local on = UI.Button(o, 160, "Switch on", function()
+        for _, entry in ipairs(ns.InstalledModules()) do
+            if entry.module == m then ns.SetModuleEnabled(entry, true) end
+        end
+        ns.RefreshConfig()
+    end)
+    on:SetPoint("TOP", sub, "BOTTOM", 0, -14)
+    return function() o:SetShown(not m.enabled) end
+end
+
 -- the content of a tab, built when it is first needed (opened, or read by the search)
 local function BuildTab(page, t)
     local content = page.tabFrames[t.key]
     if content.built then return content end
     content.built = true
-    page.tabSync[t.key] = SyncOf(t.sync)
+    page.tabSync[t.key] = SyncSpec(page, t)
     if t.legacy then
         Next.Legacy(content, t.legacy, function(spec) page.tabSync[t.key] = spec end)
     elseif t.build then
         local body = content.body
         body.widgets = {}
+        -- redraws the tab while it is seen, e.g. from a game event (a changed setting does it by itself)
+        function body.Redraw() if body:IsVisible() then RefreshLegacy(body) end end
         local ok, err = pcall(t.build, body)
         if not ok then
             local l = Placeholder(body, "This tab could not be built: " .. tostring(err))
             l:SetTextColor(1, 0.4, 0.4)
         end
+        local m = t.module or page.def.module
+        if m then body.widgets[#body.widgets + 1] = { Refresh = OffCover(content, m) } end
         body:HookScript("OnShow", function() RefreshLegacy(body) end)
         legacyHosts[#legacyHosts + 1] = body
         RefreshLegacy(body)
@@ -312,21 +354,28 @@ local function NavItem(parent, def)
     bg:SetAllPoints()
     local label = UI.Label(b, def.title, "GameFontNormal")
     label:SetPoint("LEFT", 12, 0)
+    local state = UI.Label(b, "")
+    state:SetPoint("RIGHT", -8, 0)
+    state:SetTextColor(0.4, 0.4, 0.4)
     local hl = b:CreateTexture(nil, "HIGHLIGHT")
     hl:SetAllPoints(); hl:SetColorTexture(1, 1, 1, 0.04)
     b.Update = function()
         local selected = current == def.key
+        local off = def.module and not def.module.enabled
+        state:SetText(off and "off" or "")
         if selected then
             bg:SetColorTexture(A[1], A[2], A[3], 0.28)
             label:SetTextColor(1, 1, 1)
         else
             bg:SetColorTexture(0, 0, 0, 0)
-            label:SetTextColor(0.7, 0.7, 0.7)
+            if off then label:SetTextColor(0.4, 0.4, 0.4) else label:SetTextColor(0.7, 0.7, 0.7) end
         end
     end
     b:SetScript("OnClick", function() Next.Select(def.key) end)
     return b
 end
+
+UpdateNav = function() for _, b in ipairs(window.nav) do b.Update() end end
 
 function Next.Select(key, quiet)
     if not pages[key] then key = CORE[1].key end
@@ -336,7 +385,7 @@ function Next.Select(key, quiet)
         if k == key and not page.frame then BuildPage(page) end
         if page.frame then page.frame:SetShown(k == key) end
     end
-    for _, b in ipairs(window.nav) do b.Update() end
+    UpdateNav()
     if pages[key].refresh then pcall(pages[key].refresh) end
     UpdateHead()
     if changed and not quiet then SlideIn(pages[key].frame) end
@@ -389,8 +438,19 @@ local function Build()
     head:SetTextColor(A[1], A[2], A[3], 0.8)
     w.nav = {}
     local y = NAV_TOP - NAV_HEAD
-    for _, def in ipairs(CORE) do
-        pages[def.key] = { def = def, key = def.key, title = def.title }
+    -- MMT's own sections, then those of modules by title
+    local order, mods = {}, {}
+    for _, def in ipairs(CORE) do table.insert(def.module and mods or order, def) end
+    table.sort(mods, function(a, b) return a.title < b.title end)
+    for _, def in ipairs(mods) do order[#order + 1] = def end
+    for _, def in ipairs(order) do
+        pages[def.key] = { def = def, key = def.key, title = def.title, module = def.module }
+        if def == mods[1] then
+            local mh = UI.Label(nav, "MODULES")
+            mh:SetPoint("TOPLEFT", 20, y - 12)
+            mh:SetTextColor(A[1], A[2], A[3], 0.8)
+            y = y - 12 - NAV_HEAD
+        end
         if not def.hidden then
             local b = NavItem(nav, def)
             b:SetPoint("TOPLEFT", 8, y)
@@ -420,7 +480,7 @@ local function Build()
     -- the headline row's right side: the settings search, "Sync to Team" next to it
     local function Settings()   -- the sections with settings (no figures)
         local list = {}
-        for _, def in ipairs(CORE) do
+        for _, def in ipairs(order) do
             if not (def.hidden or def.key == "dashboard" or def.key == "livefeed") then list[#list + 1] = pages[def.key] end
         end
         return list

@@ -423,7 +423,7 @@ function mod.BossLootTab(panel, PANEL_H)
     lrDeps[#lrDeps + 1] = LR:Check("Free the corpse for the others", function() return M.db.lrYield ~= false end, function(v) M.db.lrYield = v and true or false end,
         "When a team member waits for the corpse in this character's loot window, it takes its own quest items and closes the window (after the master loot is handed out). Never on the character you play (the FTL leader).")
     lrDeps[#lrDeps + 1] = LR:Check("\"Loot again\" reminder", function() return M.db.lrCue ~= false end, function(v) M.db.lrCue = v and true or false end,
-        "\"Loot again: Moira, Nylra\" as raid warning text with a sound, once the corpse is free (or 3 seconds after the failed try), on the character set in \"Show the reminder\".")
+        "\"Loot again: Monika, Elsa\" as raid warning text with a sound, once the corpse is free (or 3 seconds after the failed try), on the character set in \"Show the reminder\".")
     lrDeps[#lrDeps + 1] = LR:Check("Only for bosses", function() return M.db.lrCueBoss == true end, function(v) M.db.lrCueBoss = v and true or false end,
         "The \"Loot again\" reminder only when the failed try was on a boss's corpse - not on trash (e.g. every character looting its own Scourgestone). The empty window is still closed and the corpse freed on trash too.")
     LR:Note("|cff999999Press your loot key again until everyone has looted.|r")
