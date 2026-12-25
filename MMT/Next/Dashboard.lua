@@ -406,6 +406,8 @@ local function Table(parent, width, columns, maxRows, sortable, scroll)
     return f
 end
 
+Next.DataTile, Next.Table = Tile, Table   -- for other sections (DesignGuide.md)
+
 -- a panel: title (+ a summary next to it), the filters, then the content from panel.top
 -- down. quick = { { text, get, set, tip }, ... }, or function(parent, width) -> frame with
 -- Refresh(): the settings behind the "Quick Settings" button, over the right half.

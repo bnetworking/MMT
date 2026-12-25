@@ -850,7 +850,7 @@ function UI.SyncButton(page, text, onClick, tipTitle, tipText)
     b.label:SetPoint("RIGHT", -6, 0)
     b.label:SetJustifyH("CENTER")
     b.label:SetTextColor(1, 1, 1)
-    b.text = text
+    b.text, b.icon = text, icon
     b:SetScript("OnClick", function() if onClick then onClick() end end)
     b:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_TOPRIGHT")
@@ -877,6 +877,12 @@ function UI.SyncButton(page, text, onClick, tipTitle, tipText)
     b:SetScript("OnShow", b.Update)
     syncButtons[#syncButtons + 1] = b
     b.Update()
+    -- a page shown in /mmtnext: the window's own button (top right) does it instead
+    local host = rawget(page, "mmtSyncHost")
+    if host then
+        host({ run = onClick, title = tipTitle or text, tip = tipText })
+        b:Hide()
+    end
     return b
 end
 

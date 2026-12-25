@@ -1,10 +1,12 @@
 -- MMT next (the 2.0 design, work in progress): the new settings window.
 -- Hidden from normal use: only /mmtnext opens it, and nothing is built before that.
--- Reads and writes the same settings as /mmt once its pages are filled in; for now
--- the pages are empty placeholders.
+-- Reads and writes the same settings as /mmt. A section without its new design yet is an
+-- empty placeholder, or shows the /mmt page as it is.
 --
--- Phase 1: the window (15% larger than /mmt), the CORE navigation, the selected
--- entry in the accent colour, and the page sliding in from the left.
+-- The parts and their names (DesignGuide.md): a section (navigation on the left) opens its
+-- panel (the rest of the window): the headline row (section name in gold; "Sync to Team" and
+-- the settings search in the top right corner), a row of tabs, the tab's description and
+-- its content. What goes into a tab: Kit.lua. Modules add tabs with Next.AddTab.
 
 local _, ns = ...
 local UI = ns.UI
@@ -19,11 +21,16 @@ local PAD = 20
 -- width of a page: the page area (it clips) starts 1 px in (the navigation's inset) and
 -- 2 px are kept free, so a 1 px frame at the right edge is never cut off
 Next.PAGE_W = WIDTH - 1 - NAV - 2 * PAD - 2
-local BODY_TOP = -46   -- page content starts below the title and its description
+Next.GOLD = { 1, 0.82, 0 }   -- the headline
+local BODY_TOP = -46   -- a panel without tabs: content starts below the headline and its description
+local TABS_TOP, TAB_ROW, TAB_DESC = -30, 26, 24   -- a panel with tabs: the tab row, its height, the row of the description
+-- height of a tab's content (with a description)
+Next.TAB_H = HEIGHT - 2 * PAD + TABS_TOP - TAB_ROW - 8 - TAB_DESC
 -- the page sliding in: how far it comes from (left) and how long it takes
 local SLIDE_FROM, SLIDE_TIME = 40, 0.22
 
--- CORE navigation, in this order; tabs = sub-pages shown as tabs at the top of the page
+-- CORE navigation, in this order; tabs = { { key, title, desc (one row below the tabs),
+-- build(body) or legacy = page of /mmt, sync = see SyncOf }, ... }
 local CORE = {
     { key = "dashboard",   title = "Dashboard", desc = "Everything you need to know about all your current teams." },
     { key = "livefeed",    title = "Live Feed", desc = "Everything this character gains or loses, as it happens (the new MMT next tracking)." },
@@ -41,6 +48,31 @@ local pages = {}   -- [key] = { def, frame }
 Next.builders = {}  -- [page key] = function(body): fills a page (Next/<Page>.lua); body.Refresh is called on show
 
 function Next.RegisterPage(key, build) Next.builders[key] = build end
+
+local function Section(key)
+    for _, def in ipairs(CORE) do if def.key == key then return def end end
+end
+-- a section of its own (def as in CORE; hidden: not in the navigation)
+function Next.AddSection(def)
+    if not Section(def.key) then CORE[#CORE + 1] = def end
+end
+-- a tab in a section, e.g. a module's. Call it while loading (the window isn't built yet).
+-- t = { key =, title =, desc =, build = function(body), sync = M or page key, before = tab key }
+function Next.AddTab(section, t)
+    local def = Section(section)
+    if not def or window or not (t and t.key and t.build) then
+        ns.Debug("mmtnext: tab %s not added to %s", tostring(t and t.key), tostring(section))
+        return false
+    end
+    def.tabs = def.tabs or {}
+    local at = #def.tabs + 1
+    for i, o in ipairs(def.tabs) do
+        if o.key == t.key then return false end
+        if o.key == t.before then at = i end
+    end
+    table.insert(def.tabs, at, t)
+    return true
+end
 
 ---------------------------------------------------------------------------
 -- The page sliding in: a moment out of sight to the left, then moving right
@@ -80,18 +112,19 @@ Next.SlideIn = SlideIn
 -- page or tab of this window, until it gets its new design. Same settings, same
 -- widgets: changes show in both windows.
 ---------------------------------------------------------------------------
-local legacyHosts = {}
+local legacyHosts = {}   -- also the bodies of tabs built with Kit.lua: redrawn the same way
 local function RefreshLegacy(host)
     for _, w in ipairs(host.widgets) do pcall(w.Refresh) end
     if host.OnRefresh then pcall(host.OnRefresh) end
 end
-function Next.Legacy(parent, key)
+function Next.Legacy(parent, key, onSync)
     local page = ns.configPages and ns.configPages[key]
     if not page then return nil end
     local host = CreateFrame("Frame", nil, parent)
     host:SetPoint("TOPLEFT")
     host:SetSize(698, 564)
     host.widgets = {}
+    host.mmtSyncHost = onSync   -- the page's own Sync button goes to the top right (UI.SyncButton)
     local ok, err = pcall(page.build, host)
     if not ok then
         local l = UI.Label(host, "This page could not be built: " .. tostring(err))
@@ -122,23 +155,72 @@ local function Placeholder(parent, text)
     return l
 end
 
+-- what "Sync to Team" sends for a tab or section: { run, title, tip }, nil: nothing to send.
+-- sync = a page of ns.PAGE_SYNC, a module (with sync = true), or that table itself
+local function SyncOf(sync)
+    if type(sync) == "string" then
+        local spec = ns.PAGE_SYNC and ns.PAGE_SYNC[sync]
+        return spec and { run = function() ns.SendPageSettings(sync) end, title = "Sync " .. spec.title .. " settings",
+            tip = "Sends only these settings of your active profile to your group and online team members. Each of them gets a dialog to accept them (or accepts on its own)." }
+    elseif type(sync) == "table" and sync.SyncToTeam then
+        return sync.sync and { run = function() sync:SyncToTeam() end, title = "Sync " .. tostring(sync.title) .. " settings",
+            tip = "Sends only the settings of this module of your active profile to your group and online team members. Each of them gets a dialog to accept them." }
+    end
+    return type(sync) == "table" and sync or nil
+end
+local function CurrentSync()
+    local page = pages[current]
+    if not page then return nil end
+    if page.tab then return page.tabSync[page.tab] end
+    return SyncOf(page.def.sync)
+end
+local function UpdateHead()
+    if window and window.sync then window.sync:SetShown(CurrentSync() ~= nil) end
+end
+
+-- the content of a tab, built when it is first needed (opened, or read by the search)
+local function BuildTab(page, t)
+    local content = page.tabFrames[t.key]
+    if content.built then return content end
+    content.built = true
+    page.tabSync[t.key] = SyncOf(t.sync)
+    if t.legacy then
+        Next.Legacy(content, t.legacy, function(spec) page.tabSync[t.key] = spec end)
+    elseif t.build then
+        local body = content.body
+        body.widgets = {}
+        local ok, err = pcall(t.build, body)
+        if not ok then
+            local l = Placeholder(body, "This tab could not be built: " .. tostring(err))
+            l:SetTextColor(1, 0.4, 0.4)
+        end
+        body:HookScript("OnShow", function() RefreshLegacy(body) end)
+        legacyHosts[#legacyHosts + 1] = body
+        RefreshLegacy(body)
+    else
+        Placeholder(content, t.title .. ": not built yet.")
+    end
+    return content
+end
+
 local function BuildTabs(page, frame)
     local def = page.def
     local bar = CreateFrame("Frame", nil, frame)
-    bar:SetPoint("TOPLEFT", 0, BODY_TOP)
-    bar:SetPoint("TOPRIGHT", 0, BODY_TOP)
-    bar:SetHeight(26)
+    bar.mmtNoSearch = true
+    bar:SetPoint("TOPLEFT", 0, TABS_TOP)
+    bar:SetPoint("TOPRIGHT", 0, TABS_TOP)
+    bar:SetHeight(TAB_ROW)
     local line = bar:CreateTexture(nil, "ARTWORK")
     line:SetColorTexture(1, 1, 1, 0.08)
     line:SetPoint("BOTTOMLEFT"); line:SetPoint("BOTTOMRIGHT")
     line:SetHeight(1)
-    page.tabs, page.tabFrames = {}, {}
+    page.tabs, page.tabFrames, page.tabSync = {}, {}, {}
     local x = 0
     for _, t in ipairs(def.tabs) do
         local b = CreateFrame("Button", nil, bar)
         local label = UI.Label(b, t.title, "GameFontNormal")
         label:SetPoint("CENTER", 0, 1)
-        b:SetSize(label:GetStringWidth() + 28, 26)
+        b:SetSize(label:GetStringWidth() + 28, TAB_ROW)
         b:SetPoint("BOTTOMLEFT", x, 0)
         x = x + b:GetWidth() + 4
         local under = b:CreateTexture(nil, "OVERLAY")
@@ -153,10 +235,20 @@ local function BuildTabs(page, frame)
             if on then label:SetTextColor(1, 1, 1) else label:SetTextColor(0.6, 0.6, 0.6) end
         end
         local content = CreateFrame("Frame", nil, frame)
-        content:SetPoint("TOPLEFT", bar, "BOTTOMLEFT", 0, -12)
+        content:SetPoint("TOPLEFT", bar, "BOTTOMLEFT", 0, -8)
         content:SetPoint("BOTTOMRIGHT")
-        if not (t.legacy and Next.Legacy(content, t.legacy)) then
-            Placeholder(content, t.title .. ": not built yet.")
+        content.mmtTab = { label = t.title, show = function() Next.SelectTab(page, t.key) end }   -- for the search
+        content.body = content
+        if t.desc then
+            local desc = UI.Label(content, t.desc, "GameFontHighlight")
+            desc:SetPoint("TOPLEFT", 0, -2)
+            desc:SetPoint("RIGHT")
+            desc:SetJustifyH("LEFT")
+            desc:SetWordWrap(false)
+            desc:SetTextColor(0.6, 0.6, 0.6)
+            content.body = CreateFrame("Frame", nil, content)
+            content.body:SetPoint("TOPLEFT", 0, -TAB_DESC)
+            content.body:SetPoint("BOTTOMRIGHT")
         end
         content:Hide()
         page.tabFrames[t.key] = content
@@ -167,37 +259,46 @@ local function BuildTabs(page, frame)
 end
 
 function Next.SelectTab(page, key, quiet)
+    if not page.tabFrames[key] then return end
     page.tab = key
+    for _, t in ipairs(page.def.tabs) do if t.key == key then BuildTab(page, t) end end
     for k, f in pairs(page.tabFrames) do f:SetShown(k == key) end
     for _, b in ipairs(page.tabs) do b.Update() end
+    UpdateHead()
     if not quiet then SlideIn(page.tabFrames[key]) end
 end
 
 local function BuildPage(page)
     local frame = CreateFrame("Frame", nil, window.content)
+    page.frame = frame
     frame:SetAllPoints()
-    local title = UI.Label(frame, page.def.title, "GameFontNormalLarge")
+    if current ~= page.def.key then frame:Hide() end
+    local head = CreateFrame("Frame", nil, frame)   -- the headline row
+    head.mmtNoSearch = true
+    head:SetPoint("TOPLEFT"); head:SetPoint("TOPRIGHT")
+    head:SetHeight(20)
+    local title = UI.Label(head, page.def.title, "GameFontNormalLarge")
     title:SetPoint("TOPLEFT", 0, 0)
-    title:SetTextColor(1, 1, 1)
-    -- the description row below the title (slightly smaller)
-    local desc = UI.Label(frame, page.def.desc or "", "GameFontHighlight")
-    desc:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -6)
-    desc:SetTextColor(0.6, 0.6, 0.6)
+    title:SetTextColor(Next.GOLD[1], Next.GOLD[2], Next.GOLD[3])
     if page.def.tabs then
         BuildTabs(page, frame)
-    else
-        local body = CreateFrame("Frame", nil, frame)
-        body:SetPoint("TOPLEFT", 0, BODY_TOP - 8)
-        body:SetPoint("BOTTOMRIGHT")
-        local build = Next.builders[page.def.key]
-        if build then
-            build(body)
-            page.refresh = body.Refresh
-        else
-            Placeholder(body, "Not built yet.")
-        end
+        return frame
     end
-    page.frame = frame
+    -- the description row below the headline (slightly smaller)
+    local desc = UI.Label(head, page.def.desc or "", "GameFontHighlight")
+    desc:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -6)
+    desc:SetTextColor(0.6, 0.6, 0.6)
+    local body = CreateFrame("Frame", nil, frame)
+    body:SetPoint("TOPLEFT", 0, BODY_TOP - 8)
+    body:SetPoint("BOTTOMRIGHT")
+    local build = Next.builders[page.def.key]
+    if build then
+        build(body)
+        page.refresh = body.Refresh
+    else
+        body.mmtNoSearch = true
+        Placeholder(body, "Not built yet.")
+    end
     return frame
 end
 
@@ -237,6 +338,7 @@ function Next.Select(key, quiet)
     end
     for _, b in ipairs(window.nav) do b.Update() end
     if pages[key].refresh then pcall(pages[key].refresh) end
+    UpdateHead()
     if changed and not quiet then SlideIn(pages[key].frame) end
 end
 
@@ -288,11 +390,13 @@ local function Build()
     w.nav = {}
     local y = NAV_TOP - NAV_HEAD
     for _, def in ipairs(CORE) do
-        pages[def.key] = { def = def }
-        local b = NavItem(nav, def)
-        b:SetPoint("TOPLEFT", 8, y)
-        y = y - NAV_ROW - NAV_GAP
-        w.nav[#w.nav + 1] = b
+        pages[def.key] = { def = def, key = def.key, title = def.title }
+        if not def.hidden then
+            local b = NavItem(nav, def)
+            b:SetPoint("TOPLEFT", 8, y)
+            y = y - NAV_ROW - NAV_GAP
+            w.nav[#w.nav + 1] = b
+        end
     end
 
     -- right: the page area; it clips, so a page sliding in never shows over the navigation
@@ -313,6 +417,36 @@ local function Build()
     close:SetScript("OnClick", function() w:Hide() end)
 
     window = w
+    -- the headline row's right side: the settings search, "Sync to Team" next to it
+    local function Settings()   -- the sections with settings (no figures)
+        local list = {}
+        for _, def in ipairs(CORE) do
+            if not (def.hidden or def.key == "dashboard" or def.key == "livefeed") then list[#list + 1] = pages[def.key] end
+        end
+        return list
+    end
+    local box = ns.NewSearch({ pages = Settings, select = function(page) Next.Select(page.key) end, build = function(page)
+        if not page.frame then BuildPage(page) end
+        for _, t in ipairs(page.def.tabs or {}) do BuildTab(page, t) end
+    end }).Box(w, 220, -40, -13)
+    local sync = UI.SyncButton(w, "Sync to Team", function()
+        local s = CurrentSync()
+        if s and s.run then s.run() end
+    end)
+    sync:SetSize(126, 20)
+    sync.icon:SetSize(14, 14)
+    sync:ClearAllPoints()
+    sync:SetPoint("RIGHT", box, "LEFT", -8, 0)
+    for _, f in ipairs({ box, sync }) do f:SetFrameLevel(w:GetFrameLevel() + 60) end
+    sync:SetScript("OnEnter", function(self)
+        local s = CurrentSync()
+        if not s then return end
+        GameTooltip:SetOwner(self, "ANCHOR_BOTTOMRIGHT")
+        GameTooltip:SetText(s.title or "Sync to Team")
+        if s.tip then GameTooltip:AddLine(s.tip, 1, 1, 1, true) end
+        GameTooltip:Show()
+    end)
+    w.sync = sync
     Next.Select(CORE[1].key, true)
 end
 
@@ -328,8 +462,12 @@ function Next.Toggle()
 end
 
 SLASH_MMTNEXT1 = "/mmtnext"
-SlashCmdList.MMTNEXT = function()
+SlashCmdList.MMTNEXT = function(msg)
     if not ns.ready then return end
-    local ok, err = pcall(Next.Toggle)
+    local kit = (msg or ""):lower():match("^%s*kit%s*$")   -- the building blocks (Kit.lua)
+    local ok, err = pcall(function()
+        if not (kit and window and window:IsShown()) then Next.Toggle() end
+        if kit then Next.Select("kit") end
+    end)
     if not ok then ns.Print("mmtnext: %s", tostring(err)) end
 end

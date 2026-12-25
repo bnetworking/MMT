@@ -133,6 +133,9 @@ With `sync = true`, the core adds a "Sync to team" button to `M.Page` and the co
 
 ### Settings page layout
 
+(A new settings window is in the works: its rules and building blocks are in
+[DesignGuide.md](DesignGuide.md). The page described here stays needed until then.)
+
 The core pages use one design: a grey intro line on top, then framed tiles with an icon and
 a title (two side by side fill the page). `MMT.ConfigHelpers` gives modules the same parts:
 
