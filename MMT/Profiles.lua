@@ -44,6 +44,10 @@ ns.defaults = {
         bagBad      = 0,         -- ... red at or below
         durWarn     = 60,        -- durability %: yellow below (cogwheel of "Durability")
         durBad      = 25,        -- ... red below
+        reagentWarn = true,      -- warn when a character is low on class reagents (Reagents.lua, cogwheel of "Class Reagents")
+        reagentPerk = true,      -- ... not for characters with the Legacy perk "Reagent Economy"
+        reagentAt   = { PALADIN = 20, SHAMAN = 2, PRIEST = 10, DRUID = 5, MAGE = 0 },   -- low at or below (0: never)
+        reagentDruid = "BOTH",   -- BOTH | SEED (Rebirth) | GIFT (Gift of the Wild)
         layerMark   = false,     -- layer shown in orange when not yours (cogwheel of "Layer")
         levelUpHint = true,      -- pulsing "LvlUp available" when the ready quests reach the next level (LevelUp.lua)
         flightHint  = true,      -- "Fly to X, mm:ss" / "arrived X" in place of the XP (Flight.lua)

@@ -26,10 +26,12 @@ local RAID_WARNING_SOUND = (SOUNDKIT and SOUNDKIT.RAID_WARNING) or 8959
 --   Bags: John full, Monika 2 free.  Quest log: Apple full (25/25).
 local function Show(list)
     local cfg = Cfg()
-    local bags, quests, breath = {}, {}, {}
+    local bags, quests, breath, reagents = {}, {}, {}, {}
     for _, w in ipairs(list) do
         if w.kind == "BAGS" then
             bags[#bags + 1] = w.who .. " " .. (w.a == 0 and "full" or (w.a .. " free"))
+        elseif w.kind == "REAG" then   -- (Reagents.lua: a = left, b = the item's name)
+            reagents[#reagents + 1] = w.who .. (w.a == 0 and (" has no " .. w.b .. " left") or (" has only " .. w.a .. " " .. w.b .. " left"))
         elseif w.kind == "BREATH" then
             breath[#breath + 1] = w.who .. " " .. (w.a == 0 and "out of breath" or (w.a .. " s left"))
         else
@@ -40,6 +42,7 @@ local function Show(list)
     if #breath > 0 then lines[#lines + 1] = "Drowning: " .. ns.AndList(breath) .. "." end
     if #bags > 0 then lines[#lines + 1] = "Bags: " .. ns.AndList(bags) .. "." end
     if #quests > 0 then lines[#lines + 1] = "Quest log: " .. ns.AndList(quests) .. "." end
+    if #reagents > 0 then lines[#lines + 1] = "Reagents: " .. ns.AndList(reagents) .. "." end
     if #lines == 0 then return end
     local text = table.concat(lines, "  ")
     ns.Print("|cffffa020%s|r", text)
@@ -55,6 +58,7 @@ local function Add(key, kind, a, b)
     if not ns.AlertAllowed("warn", ("%s:%s:%s:%s"):format(key, kind, a, tostring(b))) then return end
     warnings.Add({ who = ns.ShownName(key), kind = kind, a = a, b = b or 0 })
 end
+ns.AddWarning = Add
 
 ns.Listen("TEAM_MESSAGE", function(key, sender, text, _, channel)
     local kind, a, b = text:match("^NOTE:WARN:(%u+):(%d+):?(%d*)$")

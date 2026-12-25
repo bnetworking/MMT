@@ -293,6 +293,7 @@ local function RowTooltip(row)
         tip:AddDoubleLine(s.rep.name, ("%s  %d / %d"):format(standing, s.rep.cur or 0, s.rep.max or 0),
             1, 1, 1, c and c.r or 1, c and c.g or 1, c and c.b or 1)
     end
+    if ns.ReagentTooltip then ns.ReagentTooltip(tip, key, s) end
     if ns.PetTooltip and ns.XPPieceOn("pet") then ns.PetTooltip(tip, key) end
     if ns.HasMail and ns.HasMail(key) then tip:AddDoubleLine("Mail", "new mail waiting", 1, 1, 1, 1, 0.82, 0) end
     tip:AddDoubleLine("Layer", s.layer and ("#" .. s.layer) or "unknown", 1, 1, 1, 0.7, 0.7, 0.7)

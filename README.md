@@ -5,7 +5,7 @@
 # MMT - Manage My Team
 
 A lean multiboxing assistant for World of Warcraft: Forever (interface 16001).
-Version 1.4.96: core addon (MMT) plus optional modules (MMT_*).
+Version 1.4.97: core addon (MMT) plus optional modules (MMT_*).
 To install, download the repository (Code > Download ZIP) and copy the four `MMT*` folders.
 
 ## Install
@@ -165,7 +165,8 @@ team list. Closing it marks it as seen; `/mmt setup` opens it again.
   without class colours, the level-up and XP-gain highlights), Rested
   XP ("RXP 35%") and Quest XP available ("QXP 20%") (colour and opacity on the bar; the RXP / QXP text follows in a
   lighter shade), Free bag slots and Durability (when they turn yellow / red; durability
-  lowest or average), Currency: Money (format), Level ("L60" or "60"), Layer (orange when not your
+  lowest or average), Class Reagents (off by default: Ankh, Symbol of Kings, candles, seeds; the
+  limit per class, the warning for the leader, not for characters with the Legacy perk "Reagent Economy"), Currency: Money (format), Level ("L60" or "60"), Layer (orange when not your
   layer), Reputation ("Watch my faction on every character": every team character watches
   the faction this one watches, so the Info window compares the same one). Window-wide choices (class colours, what the bars show) stay in Basics
   ("Enable drag&drop mode for the Info window" /
