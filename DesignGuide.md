@@ -183,6 +183,57 @@ Inside `build(body)`:
   `M:On("PARTY_LOOT_METHOD_CHANGED", body.Redraw)`.
 - `MMT.Next.Window()` is the window, for side windows that open next to it.
 
+## Adding a Dashboard tile
+
+A module can add a data tile with its own panel to the Dashboard. The tile is listed in the
+menu behind the cogwheel, where the user switches it on and picks its place. It starts
+switched off, because the Dashboard shows at most five tiles.
+
+```lua
+if MMT.Next and MMT.Next.AddTile then
+    MMT.Next.AddTile({
+        key = "example",                 -- unique; start it with your module's name
+        label = "Things found",          -- below the figure and in the cogwheel menu
+        module = M,                      -- a dash while the module is off
+        fill = function(tile)            -- the key figure
+            tile:Value(M.count or 0, { 1, 1, 1 })      -- text, color, icon (the last two are optional)
+            tile.tip = function(tt)
+                tt:SetText("Things found", 1, 1, 1)
+                tt:AddLine("What the figure means.", 0.9, 0.9, 0.9, true)
+            end
+        end,
+        filters = true,                  -- the character and date filters above the panel
+        panel = function(body)           -- built when the tile is first clicked
+            local list = MMT.Next.Table(body, body:GetWidth(), { { "Character", 0 }, { "Found", 300 } }, 15, true, true)
+            list:SetPoint("TOPLEFT")
+            body.OnRefresh = function()
+                local match, range = MMT.Next.FilterMatcher(), MMT.Next.FilterRange()
+                local rows = {}
+                for key, n in pairs(M:FoundBetween(range.from, range.before)) do   -- your own function
+                    if match(key) then rows[#rows + 1] = { MMT.ShownName(key), n, sort = { MMT.ShownName(key), n } } end
+                end
+                list:Fill(rows, "Nothing found in this period.")
+            end
+        end,
+    })
+end
+-- when the figure changes:
+if MMT.Next and MMT.Next.RefreshDashboard then MMT.Next.RefreshDashboard() end
+```
+
+| Field | |
+|---|---|
+| `key`, `label`, `fill` | Required. `AddTile` returns false if one is missing or the key is taken |
+| `module` | Your module. While it is off, the tile shows a dash and the panel a "Switch on" button |
+| `panel` | `panel(body)`, like `build(body)` of a tab: `Kit` blocks, `body.OnRefresh`, `body.Redraw()`. Left out: the tile has no details |
+| `filters` | `true`: the character and date filters. `FilterMatcher()` returns a function that takes a character's full name (and, if you have it, the account's id). `FilterRange()` returns `from` and `before` as times; `before` is nil for the current session |
+| `quick` | `{ { label, get, set, tip }, ... }`: checkboxes behind a "Quick Settings" button |
+
+- The panel has room for 799 x 545 pixels, 799 x 513 with filters or Quick Settings.
+- `fill` and `body.OnRefresh` also run every 30 seconds while the Dashboard is open. Only
+  show figures there that are ready; don't collect them.
+- One figure per tile, and a label of about 20 characters.
+
 ## Building blocks (`MMT.Next.Kit`)
 
 | Block | |

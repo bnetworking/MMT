@@ -5,7 +5,8 @@
 -- tables and charts, with the same filters on every panel (Filters.lua: character /
 -- account, date). A panel's settings are behind "Quick Settings" (top right of the
 -- panel): they open over its right half and are put away again there. The cogwheel
--- (top right) chooses which tiles are shown and their order.
+-- (above the tiles, right) chooses which tiles are shown and their order. Modules add
+-- tiles of their own to it with Next.AddTile (DesignGuide.md).
 --
 -- Tiles: Gold, Craft cooldowns, Instances, Quests (shown by default), Mail.
 -- Character names follow the privacy setting, also of characters outside the
@@ -2188,6 +2189,69 @@ Def({ key = "mail", label = "Mails in inbox",
 })
 
 ---------------------------------------------------------------------------
+-- Tiles of modules (DesignGuide.md, "Adding a Dashboard tile"). They are listed in the
+-- cogwheel menu, switched off until the user picks them.
+-- d = { key =, label =, module = M, fill = function(tile), panel = function(body),
+--       filters = true: the character and date filters above the panel,
+--       quick = { { label, get, set, tip }, ... }: a "Quick Settings" button }
+---------------------------------------------------------------------------
+local AREA_H = 545   -- room below the tiles
+local function ModulePanel(d, parent)
+    local p = Panel(parent, nil, d.quick)
+    local top = (d.filters or d.quick) and -p.top or 0
+    p.bar:SetShown(d.filters and true or false)
+    p:SetHeight(AREA_H)
+    local body = CreateFrame("Frame", nil, p)
+    body:SetPoint("TOPLEFT", 0, -top)
+    body:SetSize(Next.PAGE_W, AREA_H - top)
+    local redraw = Next.AddHost(body)
+    function body.Redraw() if body:IsVisible() then redraw() end end
+    if d.panel then
+        local ok, err = pcall(d.panel, body)
+        if not ok then
+            local l = UI.Label(body, "This panel could not be built: " .. tostring(err))
+            l:SetPoint("TOPLEFT", 0, -8)
+            l:SetWidth(Next.PAGE_W)
+            l:SetJustifyH("LEFT")
+            l:SetTextColor(1, 0.4, 0.4)
+        end
+    else
+        local l = UI.Label(body, "No details for this tile.")
+        l:SetPoint("TOPLEFT", 0, -8)
+        l:SetTextColor(0.55, 0.55, 0.55)
+    end
+    if d.module then body.widgets[#body.widgets + 1] = { Refresh = Next.OffCover(body, d.module) } end
+    function p:Refresh() redraw() end
+    return p
+end
+function Next.AddTile(d)
+    if type(d) ~= "table" or type(d.key) ~= "string" or type(d.label) ~= "string" or type(d.fill) ~= "function" or BY_KEY[d.key] then
+        ns.Debug("mmtnext: tile %s not added", tostring(type(d) == "table" and d.key or d))
+        return false
+    end
+    Def({ key = d.key, label = d.label, module = d.module,
+        Fill = function(t)
+            if d.module and not d.module.enabled then
+                t:Value("-", GREY)
+                t.tip = function(tt) tt:SetText(d.label, 1, 1, 1) tt:AddLine(d.module.title .. " is switched off.", 0.9, 0.9, 0.9) end
+                return
+            end
+            t.tip = nil
+            local ok, err = pcall(d.fill, t)
+            if not ok then
+                t:Value("?", RED)
+                t.tip = function(tt) tt:SetText(d.label, 1, 1, 1) tt:AddLine(tostring(err), 1, 0.4, 0.4, true) end
+            end
+        end,
+        Panel = function(parent) return ModulePanel(d, parent) end,
+    })
+    ns.Fire("DASHBOARD_CHANGED")
+    return true
+end
+-- a module's figures changed: the tiles and the open panel redraw (if they are seen)
+function Next.RefreshDashboard() ns.Fire("DASHBOARD_CHANGED") end
+
+---------------------------------------------------------------------------
 -- Which tiles are shown (MMTDB.next)
 ---------------------------------------------------------------------------
 local DEFAULT_ON = { gold = true, crafts = true, instances = true, quests = true, mail = true }
@@ -2195,11 +2259,12 @@ local function Saved()
     MMTDB.next = MMTDB.next or {}
     local s = MMTDB.next
     if type(s.dashOrder) ~= "table" then s.dashOrder = {} end
-    -- drop unknown / doubled keys; tiles added later go to the end
+    -- drop doubled keys; tiles added later go to the end. Unknown ones stay: the tile of a
+    -- module that isn't loaded right now keeps its place
     local seen = {}
     for i = #s.dashOrder, 1, -1 do
         local k = s.dashOrder[i]
-        if not BY_KEY[k] or seen[k] then table.remove(s.dashOrder, i) else seen[k] = true end
+        if seen[k] then table.remove(s.dashOrder, i) else seen[k] = true end
     end
     for _, d in ipairs(TILES) do if not seen[d.key] then s.dashOrder[#s.dashOrder + 1] = d.key end end
     if type(s.dashOn) ~= "table" then
@@ -2218,7 +2283,7 @@ end
 local function Shown()
     local s, out = Saved(), {}
     for _, k in ipairs(s.dashOrder) do
-        if s.dashOn[k] and #out < MAX_TILES then out[#out + 1] = k end
+        if BY_KEY[k] and s.dashOn[k] and #out < MAX_TILES then out[#out + 1] = k end
     end
     return out
 end
@@ -2297,6 +2362,7 @@ Next.RegisterPage("dashboard", function(body)
     ns.Listen("QUESTS_CHANGED", ns.Coalesce and ns.Coalesce(Live, 1) or Live)
     ns.Listen("DASHBOARD_CHANGED", Live)
     ns.Listen("DASHBOARD_FILTER", Live)
+    ns.Listen("REFRESH", ns.Coalesce and ns.Coalesce(Live, 0.2) or Live)   -- e.g. a module switched on or off
     -- (money, a mail, a quest: the open panel follows within 3 seconds)
     if ns.Ledger and ns.Coalesce then
         local soon = ns.Coalesce(Live, 3)
@@ -2316,7 +2382,7 @@ Next.RegisterPage("dashboard", function(body)
     local page = body:GetParent()
     local cog = CreateFrame("Button", nil, page)
     cog:SetSize(20, 20)
-    cog:SetPoint("TOPRIGHT", 0, 0)
+    cog:SetPoint("TOPRIGHT", -2, -27)   -- below the search box, in line with the last tile
     local icon = cog:CreateTexture(nil, "ARTWORK")
     icon:SetAllPoints()
     icon:SetTexture("Interface\\Buttons\\UI-OptionsButton")
@@ -2325,7 +2391,7 @@ Next.RegisterPage("dashboard", function(body)
         icon:SetVertexColor(1, 1, 1)
         GameTooltip:SetOwner(self, "ANCHOR_LEFT")
         GameTooltip:SetText("Dashboard tiles", 1, 1, 1)
-        GameTooltip:AddLine("Choose which tiles are shown, and their order.", 0.9, 0.9, 0.9)
+        GameTooltip:AddLine("Choose which tiles are shown, and their order. Modules can add tiles of their own.", 0.9, 0.9, 0.9)
         GameTooltip:Show()
     end)
     cog:SetScript("OnLeave", function() icon:SetVertexColor(0.7, 0.7, 0.7) GameTooltip:Hide() end)
@@ -2333,7 +2399,7 @@ Next.RegisterPage("dashboard", function(body)
     local cfg = CreateFrame("Frame", nil, page)
     cfg:SetFrameLevel(page:GetFrameLevel() + 90)   -- (over an open Quick Settings)
     cfg:SetPoint("TOPRIGHT", cog, "BOTTOMRIGHT", 0, -6)
-    cfg:SetSize(300, 54 + #TILES * 24)
+    cfg:SetWidth(300)
     cfg:EnableMouse(true)
     UI.Fill(cfg, 0.07, 0.07, 0.08, 0.98)
     UI.Border(cfg, A[1], A[2], A[3], 0.6)
@@ -2347,25 +2413,17 @@ Next.RegisterPage("dashboard", function(body)
     local cclose = UI.TextButton(cfg, "x", function() cfg:Hide() end)
     cclose:SetPoint("TOPRIGHT", -4, -4)
     cfg.rows = {}
-    local function FillCfg()
-        local s = Saved()
-        for i, k in ipairs(s.dashOrder) do
-            local r, d = cfg.rows[i], BY_KEY[k]
-            r.key = k
-            local missing = (d.needs == "Statistics" and not Stats()) or (d.needs == "Quest Tracker" and not Quests())
-            r.check.label:SetText(d.label .. (missing and ("  |cff888888(needs %s)|r"):format(d.needs) or ""))
-            r.check.Refresh()
-            r.up:SetShown(i > 1)
-            r.down:SetShown(i < #s.dashOrder)
-        end
-    end
-    local function Move(i, dir)
-        local o = Saved().dashOrder
-        if o[i + dir] then o[i], o[i + dir] = o[i + dir], o[i] end
+    local FillCfg
+    local function Move(k, dir)   -- past the next listed tile (tiles of unloaded modules aren't)
+        local o, at = Saved().dashOrder, nil
+        for i, v in ipairs(o) do if v == k then at = i end end
+        local to = at and at + dir
+        while to and o[to] and not BY_KEY[o[to]] do to = to + dir end
+        if to and o[to] then o[at], o[to] = o[to], o[at] end
         FillCfg()
         Refresh()
     end
-    for i = 1, #TILES do
+    local function CfgRow(i)
         local r = CreateFrame("Frame", nil, cfg)
         r:SetSize(276, 22)
         r:SetPoint("TOPLEFT", 12, -46 - (i - 1) * 24)
@@ -2379,11 +2437,31 @@ Next.RegisterPage("dashboard", function(body)
             Refresh()
         end)
         r.check:SetPoint("LEFT")
-        r.up = UI.TextButton(r, "^", function() Move(i, -1) end, 20)
+        r.up = UI.TextButton(r, "^", function() Move(r.key, -1) end, 20)
         r.up:SetPoint("RIGHT", -22, 0)
-        r.down = UI.TextButton(r, "v", function() Move(i, 1) end, 20)
+        r.down = UI.TextButton(r, "v", function() Move(r.key, 1) end, 20)
         r.down:SetPoint("RIGHT", 0, 0)
-        cfg.rows[i] = r
+        return r
+    end
+    FillCfg = function()
+        local list = {}
+        for _, k in ipairs(Saved().dashOrder) do if BY_KEY[k] then list[#list + 1] = k end end
+        for i, k in ipairs(list) do
+            local r, d = cfg.rows[i] or CfgRow(i), BY_KEY[k]
+            cfg.rows[i] = r
+            r.key = k
+            local note = ""
+            if (d.needs == "Statistics" and not Stats()) or (d.needs == "Quest Tracker" and not Quests()) then
+                note = ("  |cff888888(needs %s)|r"):format(d.needs)
+            elseif d.module and not d.module.enabled then
+                note = "  |cff888888(module off)|r"
+            end
+            r.check.label:SetText(d.label .. note)
+            r.check.Refresh()
+            r.up:SetShown(i > 1)
+            r.down:SetShown(i < #list)
+        end
+        cfg:SetHeight(54 + #list * 24)
     end
     cog:SetScript("OnClick", function()
         if cfg:IsShown() then cfg:Hide() else FillCfg() cfg:Show() end

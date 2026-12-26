@@ -215,6 +215,13 @@ local function OffCover(content, m)
     on:SetPoint("TOP", sub, "BOTTOM", 0, -14)
     return function() o:SetShown(not m.enabled) end
 end
+Next.OffCover = OffCover
+-- a frame with Kit blocks outside of a tab (body.widgets): redrawn like a tab
+function Next.AddHost(body)
+    body.widgets = body.widgets or {}
+    legacyHosts[#legacyHosts + 1] = body
+    return function() RefreshLegacy(body) end
+end
 
 -- the content of a tab, built when it is first needed (opened, or read by the search)
 local function BuildTab(page, t)
