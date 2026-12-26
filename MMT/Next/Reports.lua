@@ -144,6 +144,7 @@ Ledger.Listen(function(e)
         days[Today(e.t)], session = nil, nil
     end
 end)
+ns.Listen("LEDGER_IMPORTED", function() days, session = {}, nil end)
 local function Day(day)
     if not days[day] then days[day] = Build(Ledger.DayEvents(day, WANTED)) end
     return days[day]
@@ -175,6 +176,7 @@ function Ledger.AskReports(now)   -- now: asked for by a click
         -- (kept in an older format: everything once more)
         for day in pairs((versions[acc] == FORMAT or whole[acc]) and t or {}) do if not known[acc] or day > known[acc] then known[acc] = day end end
     end
+    known.h = Ledger.HistoryKnown("rec")
     ns.SendLong("LXQ:" .. ns.Pack(ns.Serialize(known)), nil, "BULK")
 end
 function Ledger.ReportsAt() return Ledger.DB().teamRecAt or {} end
@@ -242,11 +244,11 @@ ns.Listen("TEAM_MESSAGE", function(key, _, text)
     if kind == "LXQ" then
         -- from the last day it has on (that one again: it may have been going on)
         local from, list = t[db.acc], {}
-        if type(from) ~= "string" then from = Today(time() - SEND_DAYS * 86400) end
+        if type(from) ~= "string" or Ledger.HistoryAsked(t) then from = Today(time() - SEND_DAYS * 86400) end
         for day in pairs(db.ev) do
             if day >= from and next(Day(day)) then list[day] = Day(day) end
         end
-        ns.SendLong("LXD:" .. ns.Pack(ns.Serialize({ v = FORMAT, acc = db.acc, days = list, ses = Session() })), ns.WhisperTarget(key), "BULK")
+        ns.SendLong("LXD:" .. ns.Pack(ns.Serialize({ v = FORMAT, acc = db.acc, hv = db.hv, days = list, ses = Session() })), ns.WhisperTarget(key), "BULK")
         return
     end
     if type(t.acc) ~= "string" or t.acc == db.acc then return end
@@ -259,6 +261,7 @@ ns.Listen("TEAM_MESSAGE", function(key, _, text)
     local first = Today(time() - KEEP_DAYS * 86400)
     for day in pairs(own) do if day < first then own[day] = nil end end
     db.teamRecAt[t.acc] = time()
+    Ledger.HistoryGot("rec", t)
     db.teamRecV = db.teamRecV or {}
     db.teamRecV[t.acc] = tonumber(t.v) or 1
     whole[t.acc] = true

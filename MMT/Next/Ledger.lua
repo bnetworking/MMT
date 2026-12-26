@@ -1,6 +1,9 @@
 -- MMT next: the ledger - one detailed record of everything a character gains or
 -- loses, running in the background next to the old Statistics (which stay as
--- they are). The MMT next statistics will be built on it.
+-- they are). The MMT next statistics are built on it. It needs no module: kills come from
+-- Kills.lua, characters / accounts / craft cooldowns from Data.lua, quest logs from
+-- QuestData.lua; Import.lua brings in what the old modules recorded before. Modules read it
+-- as MMT.Ledger and MMT.Data (CreateModules.md).
 --
 -- Saved separately (MMTLedgerDB, per WoW account):
 --   ev    = { [date] = { packed event, ... } }  oldest first, kept 60 days
@@ -13,7 +16,11 @@
 --   life  = { [char key] = { since, sec = seconds online, rested = rested experience used,
 --             n = { [kind] = events }, [kind] = { [source type] = amount } } }
 --           totals since the ledger began, never pruned
---   acc   = this account's id (the same as Statistics', when it is loaded)
+--             npc / npcd = { [NPC] = kills / deaths by it }, kd / dd = { [NPC] = { ["<level>|<zone>"] = count } },
+--             before = the totals of Statistics from before the ledger began (Import.lua)
+--   acc   = this account's id (the same as Statistics', when it has one)
+--   entries = { { t, c, n, map, again }, ... }  instances entered in the last hours (the limit per hour)
+--   hv    = when old data was imported last (the team then asks for the older days again)
 --
 -- An event - the same fields for every kind, the ones that don't apply stay empty:
 --   t   time (unix)              c   character (team key)     z   zone key ("z:<uiMap>", "i:<instance map>", "n:<name>")
@@ -47,8 +54,9 @@
 --          s / n = the item, p = the winner, d = won | lost | all passed
 --   ml     master loot given out by this character: s / n = the item, a = count, p = to whom
 --   flight st = flight, n = "<from> - <to>", dur = seconds in the air (its cost: the money event)
---   kill   normal | elite | rare | boss | dungeon boss | critter (from Statistics)
---   death  npc | other                                   quest  turnin | accept | abandon
+--   im  1 = imported from the old modules (Import.lua); d = "day total": only the day is known
+--   kill   normal | elite | rare | boss | dungeon boss | critter (Kills.lua)
+--   death  npc | fall | other                                   quest  turnin | accept | abandon
 --   loot   (items; a negative amount: items that left - sold, posted, sent, given)
 --          corpse | gathered (herbs, ore, skinning, fishing) | chest (chests and other objects) |
 --          container (clams, sacks, lockboxes) | loot (looted, source unknown) | quest | create |
@@ -61,8 +69,8 @@
 --        seg = { { s, e }, ... } (time inside), lvS, lvE, xpS, xpE, reset = true,
 --        sum = { xp, money, kills, deaths, quests, loot = value, sec } (when it ends) }
 --   The run's events carry its id (i); re-entering the same instance within 30 minutes
---   (and no reset) continues it. A reset by the group's leader counts (Statistics tells
---   the team), and so does the answer to Statistics' question: "Same instance" links the
+--   (and no reset) continues it. A reset by the group's leader counts (told to the team),
+--   and so does the answer to the question after entering: "Same instance" links the
 --   run to the earlier one (same = its id), "New instance" splits it.
 
 local _, ns = ...
@@ -85,6 +93,19 @@ local function Nth(n, f, ...)
     return Plain(r[n + 1])
 end
 
+-- what a module saved (also when it is switched off or not installed any more)
+function Ledger.StatsStore(name)
+    local all = MMTDB and MMTDB.moduleData
+    local t = type(all) == "table" and all[name or "Statistics"]
+    return type(t) == "table" and t or {}
+end
+-- is an old module running here, with that option on? It then sends the team messages both
+-- understand, so the core doesn't send them a second time
+function Ledger.ModuleOn(name, option)
+    local m = ns.modules and ns.modules[name]
+    return m ~= nil and m.enabled == true and (not option or (m.db or {})[option] ~= false)
+end
+
 local function DB()
     MMTLedgerDB = MMTLedgerDB or {}
     local d = MMTLedgerDB
@@ -96,8 +117,7 @@ local function DB()
     d.zones = d.zones or {}
     d.runSeq = d.runSeq or 0
     if not d.acc then
-        local S = MMT and MMT.StatsDashboard
-        d.acc = (S and S.AccountId and S.AccountId()) or ("%08x"):format(math.random(0, 0x7fffffff))
+        d.acc = Ledger.StatsStore().accountId or ("%04x%04x"):format(math.random(0, 0xffff), math.random(0, 0xffff))
     end
     return d
 end
@@ -159,6 +179,8 @@ local function Zone()
     end
 end
 
+Ledger.Zone, Ledger.Today = Zone, Today
+
 ---------------------------------------------------------------------------
 -- Adding an event (and its day record)
 ---------------------------------------------------------------------------
@@ -167,8 +189,8 @@ local lastQuest   -- { e = the quest event, t }: rewards, money and reputation t
 local listeners = {}
 
 -- packing: one line per event
-local FIELDS = { "t", "c", "z", "lv", "k", "st", "s", "n", "a", "r", "q", "v", "rb", "gb", "i", "qi", "d", "p", "tm", "m", "lk", "g", "dur", "dl", "ah", "mk" }
-local NUMERIC = { t = true, lv = true, a = true, q = true, v = true, rb = true, gb = true, i = true, qi = true, tm = true, m = true, lk = true, dur = true, dl = true, ah = true }
+local FIELDS = { "t", "c", "z", "lv", "k", "st", "s", "n", "a", "r", "q", "v", "rb", "gb", "i", "qi", "d", "p", "tm", "m", "lk", "g", "dur", "dl", "ah", "mk", "im" }
+local NUMERIC = { t = true, lv = true, a = true, q = true, v = true, rb = true, gb = true, i = true, qi = true, tm = true, m = true, lk = true, dur = true, dl = true, ah = true, im = true }
 local charIndex
 local function CharNo(key)
     local d = DB()
@@ -212,9 +234,15 @@ local function Unpack(line, chars)
     return e
 end
 -- an event changed after it was added (a later name, a quest's rewards)
+-- (its place can have moved: imported events are put in between, by time)
 local function Save(e)
     local list = e._day and DB().ev[e._day]
-    if list and list[e._idx] then list[e._idx] = Pack(e) end
+    if not list then return end
+    if list[e._idx] ~= e._line then
+        e._idx = nil
+        for i = #list, 1, -1 do if list[i] == e._line then e._idx = i break end end
+    end
+    if e._idx then e._line = Pack(e) list[e._idx] = e._line end
 end
 
 local LevelRec   -- (below: a character's record of a level)
@@ -224,7 +252,8 @@ local function Life(c)
     local d = DB()
     d.life = d.life or {}
     local l = d.life[c]
-    if not l then l = { since = time(), sec = 0, rested = 0, n = {} } d.life[c] = l end
+    if not l then l = { sec = 0, rested = 0, n = {} } d.life[c] = l end
+    l.since = l.since or time()
     return l
 end
 -- a kill's rested bonus (known with the event or a moment later): day and lifetime
@@ -285,12 +314,7 @@ local function LevelAdd(e)
     elseif e.k == "money" and not e.tm then r.money = (r.money or 0) + (e.a or 0) end
 end
 
-local function AddDaily(e)
-    LevelAdd(e)
-    local l = Life(e.c)
-    l[e.k] = l[e.k] or {}
-    l[e.k][e.st or "other"] = (l[e.k][e.st or "other"] or 0) + (e.a or 0)
-    l.n[e.k] = (l.n[e.k] or 0) + 1
+local function AddDay(e)
     local d = DB().daily
     local day = Today(e.t)
     d[day] = d[day] or {}
@@ -305,7 +329,38 @@ local function AddDaily(e)
         r.z[e.z] = z
         z[e.k] = (z[e.k] or 0) + (e.a or 0)
     end
+end
+local function AddDaily(e)
+    LevelAdd(e)
+    local l = Life(e.c)
+    l[e.k] = l[e.k] or {}
+    l[e.k][e.st or "other"] = (l[e.k][e.st or "other"] or 0) + (e.a or 0)
+    l.n[e.k] = (l.n[e.k] or 0) + 1
+    AddDay(e)
     if e.rb then AddRested(e, e.rb) end
+end
+-- older events (Import.lua), put in by time: they count for their day, not for the totals
+-- since the ledger began (life). The reports start over (LEDGER_IMPORTED).
+function Ledger.Insert(list)
+    local d, days = DB(), {}
+    local first = Today(time() - EVENT_DAYS * 86400)
+    for _, e in ipairs(list) do
+        local day = Today(e.t)
+        e.im = 1
+        AddDay(e)
+        if day >= first then
+            days[day] = days[day] or {}
+            table.insert(days[day], { e.t, Pack(e) })
+        end
+    end
+    for day, new in pairs(days) do
+        for _, line in ipairs(d.ev[day] or {}) do new[#new + 1] = { tonumber(line:match("^%d+")) or 0, line } end
+        for i, x in ipairs(new) do x[3] = i end
+        table.sort(new, function(a, b) if a[1] ~= b[1] then return a[1] < b[1] end return a[3] < b[3] end)
+        local out = {}
+        for i, x in ipairs(new) do out[i] = x[2] end
+        d.ev[day] = out
+    end
 end
 
 -- e = { k = kind, st, s, n, a, r, q, v, rb, gb } (time, character, zone, level, run are added)
@@ -335,7 +390,7 @@ function Ledger.Add(e)
     d.ev[day] = d.ev[day] or {}
     local list = d.ev[day]
     list[#list + 1] = Pack(e)
-    e._day, e._idx = day, #list
+    e._day, e._idx, e._line = day, #list, list[#list]
     AddDaily(e)
     recentEvents[#recentEvents + 1] = { e = e, t = now }
     if #recentEvents > 20 then table.remove(recentEvents, 1) end
@@ -457,10 +512,7 @@ end
 local function GuidName(guid)
     if not guid then return nil end
     if guidNames[guid] then return guidNames[guid] end
-    local S = MMT and MMT.StatsDashboard
-    local n = S and S.NpcNameForGuid and S.NpcNameForGuid(guid)
-    if n then return n end
-    n = ns.NpcName and ns.NpcName(NpcIDOf(guid))   -- built-in names (core NpcNames.lua)
+    local n = ns.NpcName and ns.NpcName(NpcIDOf(guid))   -- learned (Kills.lua), else built in (NpcNames.lua)
     if n then return n end
     for _, unit in ipairs({ "target", "mouseover", "softinteract" }) do
         if Plain(Safe(UnitGUID, unit)) == guid then return Plain(Safe(UnitName, unit)) end
@@ -531,7 +583,9 @@ local function NameKillFrom(from)
     local now = time()
     for _, e in ipairs(recentKills) do
         if now - e.t <= 300 and (e.n == nil or e.n == "(unknown NPC)") and not e.named then
+            Ledger.CountNpc("npc", "kd", e, -1)
             e.n, e.s, e.named = from.n, e.s or from.s, true
+            Ledger.CountNpc("npc", "kd", e, 1)
             Save(e)
             for _, fn in ipairs(listeners) do pcall(fn, e) end
             return
@@ -1892,14 +1946,28 @@ ns.On("UI_INFO_MESSAGE", function(_, msg)
 end)
 
 ---------------------------------------------------------------------------
--- Kills and deaths (counted by Statistics: it knows how, despite the hidden names)
+-- Kills and deaths (Kills.lua finds them, despite the hidden names)
 ---------------------------------------------------------------------------
 local function NpcID(guid)
     guid = Plain(guid)
     return type(guid) == "string" and tonumber(guid:match("^%a+%-%d+%-%d+%-%d+%-%d+%-(%d+)%-")) or nil
 end
-ns.Listen("STAT_KILL", function(name, guid, kind)
+-- counts per NPC, never pruned: life[char].npc / npcd (kills / deaths by it), and with level
+-- and zone kd / dd (the same shape as Statistics' killDetail / deathDetail)
+function Ledger.CountNpc(field, detail, e, n)
+    if not (e and e.c and e.n) then return end
+    local l = Life(e.c)
+    l[field], l[detail] = l[field] or {}, l[detail] or {}
+    local v = (l[field][e.n] or 0) + n
+    l[field][e.n] = v > 0 and v or nil
+    local x, key = l[detail][e.n] or {}, (e.lv or 0) .. "|" .. (e.z or "?")
+    v = (x[key] or 0) + n
+    x[key] = v > 0 and v or nil
+    l[detail][e.n] = next(x) and x or nil
+end
+ns.Listen("LEDGER_KILL", function(name, guid, kind)
     local e = Ledger.Add({ k = "kill", st = kind or "normal", n = name, s = NpcID(guid), a = 1 })
+    Ledger.CountNpc("npc", "kd", e, 1)
     lastKill = { n = name, s = e and e.s, t = GetTime(), e = e }
     guid = Plain(guid)
     if guid and name and name ~= "(unknown NPC)" then guidNames[guid] = name end
@@ -1909,13 +1977,15 @@ ns.Listen("STAT_KILL", function(name, guid, kind)
     end
 end)
 -- an unknown kill got its name: the latest unknown kill of the last seconds
-ns.Listen("STAT_KILL_NAMED", function(name, guid)
+ns.Listen("LEDGER_KILL_NAMED", function(name, guid)
     local now = time()
     for i = #recentKills, 1, -1 do
         local e = recentKills[i]
         if now - e.t > 15 then break end
         if e.n == nil or e.n == "(unknown NPC)" then
+            Ledger.CountNpc("npc", "kd", e, -1)
             e.n, e.s = name, e.s or NpcID(guid)
+            Ledger.CountNpc("npc", "kd", e, 1)
             Save(e)
             guid = Plain(guid)
             if guid then guidNames[guid] = name end
@@ -1923,13 +1993,7 @@ ns.Listen("STAT_KILL_NAMED", function(name, guid)
         end
     end
 end)
--- who killed you: Statistics tells it on death (an NPC targeting you), or the same
--- here (without Statistics); either can come first
-local killer, killerAt
-ns.Listen("STAT_DEATH", function(name)
-    name = Plain(name)
-    if name then killer, killerAt = name, GetTime() end
-end)
+-- who killed you: an NPC targeting you at that moment
 local function TargetsMe(unit)
     return Plain(Safe(UnitExists, unit)) and not Plain(Safe(UnitIsPlayer, unit)) and Plain(Safe(UnitCanAttack, "player", unit))
         and Plain(Safe(UnitIsUnit, unit .. "target", "player"))
@@ -1961,10 +2025,10 @@ ns.On("PLAYER_DEAD", function()
     offerer = nil
     local this = death
     local own = FindKiller()
+    local fell = Ledger.JustFell and Ledger.JustFell()
     C_Timer.After(0.3, function()
-        local name = (killerAt and GetTime() - killerAt < 2 and killer) or own
-        killer, killerAt = nil, nil
-        this.e = Ledger.Add({ k = "death", st = name and "npc" or "other", n = name, a = 1 })
+        this.e = Ledger.Add({ k = "death", st = own and "npc" or fell and "fall" or "other", n = own, a = 1 })
+        Ledger.CountNpc("npcd", "dd", this.e, 1)
     end)
 end)
 if type(AcceptResurrect) == "function" then
@@ -2334,44 +2398,8 @@ end)
 
 end
 
-do
----------------------------------------------------------------------------
--- Levels: Statistics' level history imported once per character (kept, not shown:
--- the MMT next statistics build on it)
----------------------------------------------------------------------------
-local function Copy(t)
-    if type(t) ~= "table" then return t end
-    local o = {}
-    for k, v in pairs(t) do o[k] = Copy(v) end
-    return o
-end
-local function ImportLevels()
-    local S = MMT and MMT.StatsDashboard
-    if not (S and S.LevelHistory) then return end
-    local d = DB()
-    d.levelsImported = d.levelsImported or {}
-    d.levels = d.levels or {}
-    for key, levels in pairs(S.LevelHistory() or {}) do
-        if not d.levelsImported[key] and type(levels) == "table" then
-            d.levels[key] = d.levels[key] or {}
-            for L, r in pairs(levels) do
-                local ours = d.levels[key][L]
-                if not ours then
-                    ours = Copy(r)
-                    ours.imported = true
-                    d.levels[key][L] = ours
-                else
-                    ours.stats = Copy(r)   -- (begun here already: Statistics' record beside it)
-                end
-            end
-            d.levelsImported[key] = time()
-        end
-    end
-end
-ns.On("PLAYER_LOGIN", function() C_Timer.After(12, function() pcall(ImportLevels) end) end)
+-- the record of every level of a character (LevelRec above; older ones: Import.lua)
 function Ledger.Levels(c) local d = DB() d.levels = d.levels or {} if c then return d.levels[c] end return d.levels end
-
-end
 
 ---------------------------------------------------------------------------
 -- Instance runs
@@ -2401,11 +2429,64 @@ local function CloseRun()
     run = nil
 end
 
+-- The instances entered lately, for the hourly limit of the whole account. Every entry
+-- counts, except the answer "Same instance" and being back after a /reload or a login.
+local ENTRY_KEEP = 4 * 3600
+local function Entries()
+    local d = DB()
+    d.entries = d.entries or {}
+    local cut = time() - ENTRY_KEEP
+    for i = #d.entries, 1, -1 do if (d.entries[i].t or 0) < cut then table.remove(d.entries, i) end end
+    return d.entries
+end
+Ledger.PER_HOUR = 5    -- WoW: Forever (was 10 until November 2026)
+-- the entries of the last hour, oldest first
+function Ledger.Entries()
+    local out, since = {}, time() - 3600
+    for _, e in ipairs(Entries()) do if e.t > since then out[#out + 1] = e end end
+    table.sort(out, function(a, b) return a.t < b.t end)
+    return out
+end
+-- The chat line and the question after entering (Statistics' own while it runs)
+local ASK_GAP = 3 * 3600   -- entered again within 3 hours, no reset: ask whether it is the same
+local freshUI, reloaded = true, false   -- nothing entered since this UI loaded / it was a /reload
+ns.On("PLAYER_ENTERING_WORLD", function(_, reload) if reload == true then reloaded = true end end)
+local function Entered(name, last)   -- last: the earlier visit it may be (its end: last.e)
+    local ask, back = ns.Data and ns.Data.Get("askSameInstance") ~= false, freshUI and last ~= nil
+    local gap = last and time() - last.at or 0
+    if last and last.reset then last, back = nil, false end
+    if gap >= ASK_GAP then back = false end
+    if back and reloaded and gap < 3600 then return end
+    if not back then table.insert(Entries(), { t = time(), c = Me(), n = name, map = run and run.map }) end
+    local this = run
+    if Ledger.ModuleOn("Statistics") then return end
+    if ns.Data and ns.Data.Get("instanceNotes") ~= false then
+        local list = Ledger.Entries()
+        local text = ("Entered %s. Instances entered in the last hour: %d of %d."):format(tostring(name), #list, Ledger.PER_HOUR)
+        if #list >= Ledger.PER_HOUR then
+            text = text .. (" |cffff6666Limit reached:|r the next one can be entered at %s."):format(date("%H:%M", list[#list - Ledger.PER_HOUR + 1].t + 3600))
+        end
+        ns.Print(text)
+    end
+    if not (last and ask and gap < ASK_GAP) then return end
+    C_Timer.After(2, function()
+        if run ~= this or not run or run.e then return end
+        ns.UI.Confirm(("You %s %s again.\n\nIs this the same instance as your visit until %s? If it was reset meanwhile, choose \"New instance\"."):format(
+                back and "logged in inside" or "entered", name or "the instance", date("%H:%M", last.at)),
+            "Same instance", function() ns.Fire("INSTANCE_ANSWER", "same") end,
+            "New instance", function() ns.Fire("INSTANCE_ANSWER", "new") end)
+    end)
+end
+
 local function CheckRun()
     local me = Me()
     if not me then return end
     local inInstance, kind = Safe(IsInInstance)
-    if not (inInstance and (kind == "party" or kind == "raid")) then CloseRun() return end
+    if not (inInstance and (kind == "party" or kind == "raid")) then
+        CloseRun()
+        freshUI = false
+        return
+    end
     local name, mapID = Nth(1, GetInstanceInfo), tonumber(Nth(8, GetInstanceInfo))
     if not mapID then return end
     if run and run.map == mapID and run.c == me then return end
@@ -2413,12 +2494,19 @@ local function CheckRun()
     local now = time()
     -- the same instance again soon after leaving it (and no reset): its run continues
     local runs = DB().runs
+    local before   -- the last visit of it by this character
+    for i = #runs, 1, -1 do
+        local r = runs[i]
+        if r.c == me and r.map == mapID then before = { at = r.e or r.s, reset = r.reset } break end
+    end
     for i = #runs, math.max(1, #runs - 10), -1 do
         local r = runs[i]
         if r.c == me and r.map == mapID and r.e and now - r.e < REENTER and not r.reset then
             r.e, r.sum = nil, nil
             r.seg[#r.seg + 1] = { now }
             run = r
+            Entered(name, before)
+            freshUI = false
             return
         end
     end
@@ -2427,22 +2515,48 @@ local function CheckRun()
     local xp, _, lv = ReadXP()
     run = { id = d.runSeq, c = me, map = mapID, n = name, ty = kind, prof = ns.profileName, s = now, seg = { { now } }, lvS = lv, xpS = xp }
     runs[#runs + 1] = run
+    Entered(name, before)
+    freshUI = false
 end
 ns.On("PLAYER_ENTERING_WORLD", function() C_Timer.After(1, CheckRun) end)
 ns.On("ZONE_CHANGED_NEW_AREA", function() C_Timer.After(1, CheckRun) end)
 
--- the group's leader reset an instance (Statistics' team message): the next entry is new
+local function MarkReset(name)
+    for _, r in ipairs(DB().runs) do if r.n == name and r ~= run then r.reset = true end end
+end
+-- "Deadmines has been reset.": the group's leader also tells the team (SIR)
+local resetPattern
+ns.On("CHAT_MSG_SYSTEM", function(msg)
+    msg = Plain(msg)
+    if resetPattern == nil then
+        local fmt = Plain(INSTANCE_RESET_SUCCESS)
+        resetPattern = type(fmt) == "string" and ("^" .. fmt:gsub("([%^%$%(%)%.%[%]%*%+%-%?])", "%%%1"):gsub("%%s", "(.+)") .. "$") or false
+    end
+    local name = resetPattern and type(msg) == "string" and msg:match(resetPattern)
+    if not name then return end
+    MarkReset(name)
+    if not Ledger.ModuleOn("Statistics") and Plain(Safe(IsInGroup)) and Plain(Safe(UnitIsGroupLeader, "player")) then
+        ns.SendToTeam("SIR:" .. name, true, "ALERT")
+    end
+end)
+-- the group's leader reset an instance: the next entry is new
 ns.Listen("TEAM_MESSAGE", function(key, _, text)
     local name = type(text) == "string" and text:match("^SIR:(.+)$")
     if not name or key == Me() then return end
     local unit = ns.UnitForMember and ns.UnitForMember(key)
     if not unit or not Plain(Safe(UnitIsGroupLeader, unit)) then return end
-    for _, r in ipairs(DB().runs) do if r.n == name and r ~= run then r.reset = true end end
+    MarkReset(name)
 end)
--- the player's answer to Statistics' question after entering an instance again
+-- the player's answer to the question after entering an instance again
 ns.Listen("INSTANCE_ANSWER", function(answer)
     if not run or run.e then return end
     local d = DB()
+    local list = Entries()
+    local last = list[#list]
+    local seg1 = run.seg[#run.seg][1]
+    local counted = last and last.c == run.c and last.map == run.map and math.abs(last.t - seg1) <= 5
+    if answer == "same" and counted then table.remove(list)
+    elseif answer == "new" and not counted then list[#list + 1] = { t = seg1, c = run.c, n = run.n, map = run.map } end
     if answer == "same" and #run.seg == 1 and not run.same then
         for i = #d.runs, 1, -1 do
             local r = d.runs[i]
@@ -2500,15 +2614,21 @@ C_Timer.NewTicker(TICK, function()
     end
 end)
 
+-- the old Statistics and the ledger use the same account id: an account without one there
+-- gets the ledger's, before the module makes its own
+ns.On("ADDON_LOADED", function(name)
+    if name ~= "MMT" or not MMTDB then return end
+    MMTDB.moduleData = MMTDB.moduleData or {}
+    MMTDB.moduleData.Statistics = MMTDB.moduleData.Statistics or {}
+    local S = MMTDB.moduleData.Statistics
+    local d = DB()
+    if S.accountId then d.acc = S.accountId else S.accountId = d.acc end
+end)
 ns.On("PLAYER_LOGIN", function()
     DB()
     C_Timer.After(5, function()
         Prune()
         lastMoney = Money()
-        -- the same account id as Statistics (it may have made its own first)
-        local S = MMT and MMT.StatsDashboard
-        local id = S and S.AccountId and S.AccountId()
-        if id then DB().acc = id end
         lastXP, lastMax, lastLevel = ReadXP()
         pool = ReadPool()
     end)
@@ -2533,7 +2653,7 @@ function Ledger.Events(match, since, before)
     for _, day in ipairs(days) do
         for idx, line in ipairs(d.ev[day]) do
             local e = Unpack(line)
-            e.acct, e._day, e._idx = d.acc, day, idx   -- (before the match: it may filter by account)
+            e.acct, e._day, e._idx, e._line = d.acc, day, idx, line   -- (before the match: it may filter by account)
             if (not since or (e.t or 0) >= since) and (not before or (e.t or 0) < before) and (not match or match(e)) then
                 out[#out + 1] = e
             end
@@ -2578,6 +2698,8 @@ end
 Ledger.sessionStart = time()
 function Ledger.Runs() return DB().runs end
 -- a character's totals since the ledger began (nil: nothing yet); all characters with no key
+-- (before = Statistics' totals from before that: { since, kills, deaths, fall, quests, sec,
+-- earned = { [source] = copper }, spent, zones = { [zone key] = { sec, kill, death, quest, xp } } })
 function Ledger.Lifetime(c) local d = DB() d.life = d.life or {} if c then return d.life[c] end return d.life end
 function Ledger.ZoneName(key) return key and DB().zones[key] or nil end
 function Ledger.Account() return DB().acc end
@@ -2615,8 +2737,7 @@ local function Answer(key, request)
         local z = line:match("^[^\t]*\t[^\t]*\t([^\t]*)")
         if z and z ~= "" then zones[z] = d.zones[z] end
     end
-    local S = MMT and MMT.StatsDashboard
-    local nm = S and S.AccountName and S.AccountName() or nil
+    local nm = ns.Data and ns.Data.AccountName() or nil
     local n = math.max(1, math.ceil(#lines / LINES_PER_PART))
     local target = ns.WhisperTarget(key)
     for i = 1, n do
@@ -2676,12 +2797,11 @@ function Ledger.TeamZoneName(e)
     local m = e.from and team.members[e.from]
     return m and m.zones and e.z and m.zones[e.z] or nil
 end
--- an account's name: this one's (Statistics), or as its member sent it
+-- an account's name (Data.lua), or as its member sent it
 function Ledger.AccountName(acc)
-    if acc == DB().acc then
-        local S = MMT and MMT.StatsDashboard
-        return (S and S.AccountName and S.AccountName()) or "This account"
-    end
+    local name = ns.Data and ns.Data.AccountNameOf(acc)
+    if name then return name end
+    if acc == DB().acc then return "This account" end
     for _, m in pairs(team.members) do if m.acc == acc and m.nm then return m.nm end end
     return "Account " .. tostring(acc):sub(1, 4)
 end
@@ -2700,6 +2820,28 @@ do
 local days = {}     -- [day] = the sums of this account's day (made when first asked for)
 local session       -- the sums since the login / reload
 local sessions = {} -- [account] = { [char] = ... } of the others' sessions
+ns.Listen("LEDGER_IMPORTED", function() days, session = {}, nil end)
+-- Older days imported on an account (Import.lua): its answers carry when (hv). Requests tell
+-- the one known per account (h); when it differs, everything is sent once more.
+--   kind: "money" | "runs" | "rec"
+function Ledger.HistoryKnown(kind)
+    local h = {}
+    for id, v in pairs(DB().teamHv or {}) do
+        local acc, k = id:match("^(.*):(%a+)$")
+        if k == kind then h[acc] = v end
+    end
+    return h
+end
+function Ledger.HistoryAsked(t)   -- t: a request; must this account send everything?
+    local d = DB()
+    return d.hv ~= nil and type(t.h) == "table" and t.h[d.acc] ~= d.hv
+end
+function Ledger.HistoryGot(kind, t)   -- t: an answer
+    if type(t.acc) ~= "string" or not tonumber(t.hv) then return end
+    local d = DB()
+    d.teamHv = d.teamHv or {}
+    d.teamHv[t.acc .. ":" .. kind] = tonumber(t.hv)
+end
 Ledger.Listen(function(e) if e.k == "money" and e.t then days[Today(e.t)], session = nil, nil end end)
 
 local function AddUp(into, e)
@@ -2782,6 +2924,7 @@ function Ledger.AskMoneySources(now)   -- now: asked for by a click
     for acc, t in pairs(DB().teamMoney or {}) do
         for day in pairs(t) do if not known[acc] or day > known[acc] then known[acc] = day end end
     end
+    known.h = Ledger.HistoryKnown("money")
     ns.SendLong("LMQ:" .. ns.Pack(ns.Serialize(known)), nil, "BULK")
 end
 ns.On("PLAYER_LOGIN", function()
@@ -2817,10 +2960,11 @@ ns.Listen("TEAM_MESSAGE", function(key, _, text)
     if kind == "LMQ" then
         -- from the last day it has of us on (that one again: it may have been going on)
         local from, list = t[d.acc], {}
+        if Ledger.HistoryAsked(t) then from = nil end
         for day in pairs(d.ev) do
             if (type(from) ~= "string" or day >= from) and next(DaySums(day)) then list[day] = DaySums(day) end
         end
-        ns.SendLong("LMD:" .. ns.Pack(ns.Serialize({ acc = d.acc, days = list, ses = SessionSums() })), ns.WhisperTarget(key), "BULK")
+        ns.SendLong("LMD:" .. ns.Pack(ns.Serialize({ acc = d.acc, hv = d.hv, days = list, ses = SessionSums() })), ns.WhisperTarget(key), "BULK")
         return
     end
     if type(t.acc) ~= "string" or t.acc == d.acc then return end
@@ -2834,6 +2978,7 @@ ns.Listen("TEAM_MESSAGE", function(key, _, text)
     for day in pairs(own) do if day < first then own[day] = nil end end
     d.teamMoneyAt = d.teamMoneyAt or {}
     d.teamMoneyAt[t.acc] = time()
+    Ledger.HistoryGot("money", t)
     sessions[t.acc] = Clean(t.ses)
     ns.Fire("DASHBOARD_CHANGED")
 end)
@@ -2862,8 +3007,11 @@ function ns.LedgerReport(add)
             "", ns.Repr(e.n), tostring(e.s), tostring(e.a), e.q and (" q=" .. e.q) or "", e.v and (" v=" .. e.v) or "",
             tostring(e.z), tostring(e.lv), e.i and (" run=" .. e.i) or ""))
     end
+    if Ledger.KillReport then Ledger.KillReport(add) end
+    if ns.Data then ns.Data.Report(add) end
+    if Ledger.ImportReport then Ledger.ImportReport(add) end
     local life = d.life and d.life[Me()]
-    if life then
+    if life and life.since then
         local xp = 0
         for _, a in pairs(life.xp or {}) do xp = xp + a end
         add(("  lifetime since %s: xp=%d rested used=%d kills=%d online=%dh"):format(date("%Y-%m-%d", life.since), xp,

@@ -21,7 +21,7 @@ local A = UI.ACCENT
 local state = { char = "ALL", date = "7D", from = nil, to = nil }
 Next.filter = state
 
-local function Stats() return rawget(_G, "MMT") and MMT.StatsDashboard end
+local function Stats() return ns.Data end
 
 ---------------------------------------------------------------------------
 -- Days

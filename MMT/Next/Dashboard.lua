@@ -11,11 +11,8 @@
 -- Tiles: Gold, Craft cooldowns, Instances, Quests (shown by default), Mail.
 -- Character names follow the privacy setting, also of characters outside the
 -- active profile (ns.OutsideName: their class / slot in their own profile).
--- Data: Statistics (MMT.StatsDashboard: gold, craft cooldowns, instances, earned /
--- spent, mail of other accounts), Quest Tracker (MMT.QuestDashboard), the core
--- (mail counts of this account) and the ledger (quests turned in, mail history: this
--- account, plus the team's data once requested in Live Feed). A tile whose module is
--- off shows a dash.
+-- Data: the core's own, no module needed - MMT.Data (Data.lua: characters, accounts, gold,
+-- craft cooldowns, instance limit, mails; QuestData.lua: quest logs) and MMT.Ledger.
 --
 -- Saved account-wide in MMTDB.next: dashOrder (all tile keys, in order) and
 -- dashOn ([key] = true for the shown ones, at most MAX_TILES).
@@ -33,8 +30,7 @@ local ROW_H = 20
 local EARN, SPEND = { 0.4, 0.85, 0.4 }, { 0.93, 0.4, 0.4 }
 local GREEN, AMBER, RED, GREY = { 0.4, 0.85, 0.4 }, { 1, 0.8, 0.2 }, { 1, 0.4, 0.4 }, { 0.5, 0.5, 0.5 }
 
-local function Stats() return rawget(_G, "MMT") and MMT.StatsDashboard end
-local function Quests() return rawget(_G, "MMT") and MMT.QuestDashboard end
+local function Stats() return ns.Data end
 
 ---------------------------------------------------------------------------
 -- Formatting
@@ -66,7 +62,7 @@ local function Remaining(sec)
     return ("%dm"):format(math.max(1, m))
 end
 local function When(at) return date("%Y-%m-%d %H:%M", at) end
--- "WoW2", "WoW1 (this)", or "-" when the account isn't known (Statistics)
+-- "WoW2", "WoW1 (this)", or "-" when the account isn't known
 local function AccountCell(key)
     local S = Stats()
     local name, own
@@ -518,7 +514,7 @@ local function AxisText(copper)
     return copper < 0 and ("-" .. text) or text
 end
 
-local MAX_BARS = 62   -- (Statistics keeps 60 days)
+local MAX_BARS = 62   -- (60 days are kept)
 local function Chart(parent, width, height)
     local CHART_H = height or CHART_H
     local c = CreateFrame("Frame", nil, parent)
@@ -691,7 +687,7 @@ local function FlowBlock(parent, width, height)
     sums:SetWordWrap(false)
     local chart = Chart(b, width, height)
     chart:SetPoint("TOPLEFT", sums, "BOTTOMLEFT", 0, -8)
-    local none = UI.Label(b, "The chart needs the Statistics module.", "GameFontHighlight")
+    local none = UI.Label(b, "No gold recorded yet.", "GameFontHighlight")
     none:SetPoint("CENTER", chart)
     none:SetTextColor(0.5, 0.5, 0.5)
     -- flow = FlowOf(...) (its totals); bars: one pair per entry, or nil: one pair per day
@@ -708,7 +704,7 @@ local function FlowBlock(parent, width, height)
     return b
 end
 
--- Gold earned / spent in the chosen period by the chosen characters (Statistics):
+-- Gold earned / spent in the chosen period by the chosen characters:
 -- { e, s, list = { { day, e, s }, ... }, byChar = { [key] = { e, s } }, byAccount = { [id] = { e, s } },
 --   missing = characters whose account runs an older version (no figures per character) }
 local function FlowOf(range)
@@ -760,7 +756,7 @@ local function FlowOf(range)
             end
         end
     end
-    -- every day of the period that Statistics keeps
+    -- every day of the period that is kept
     local day, last = range.d1 < data.first and data.first or range.d1, range.d2
     while day <= last and #out.list < MAX_BARS do
         local t = perDay[day]
@@ -1120,19 +1116,14 @@ local TILES, BY_KEY = {}, {}
 local function Def(d) TILES[#TILES + 1] = d; BY_KEY[d.key] = d end
 
 -- Gold ----------------------------------------------------------------------
-Def({ key = "gold", label = "Total gold", needs = "Statistics",
+Def({ key = "gold", label = "Total gold",
     Fill = function(t)
         local S = Stats()
-        if not S then
-            t:Value("-", GREY)
-            t.tip = function(tt) tt:SetText("Total gold", 1, 1, 1) tt:AddLine("Needs the Statistics module.", 0.9, 0.9, 0.9) end
-            return
-        end
         local copper, chars = S.Gold()
         t:Value(Group(math.floor(copper / 10000)), { 1, 0.82, 0 }, "Interface\\MoneyFrame\\UI-GoldIcon")
         t.tip = function(tt)
             tt:SetText("Total gold", 1, 1, 1)
-            tt:AddLine(("%s on %d characters of all your accounts (as Statistics last saw them)."):format(Money(copper), chars), 0.9, 0.9, 0.9, true)
+            tt:AddLine(("%s on %d characters of all your accounts (as last heard from them)."):format(Money(copper), chars), 0.9, 0.9, 0.9, true)
         end
     end,
     Panel = function(parent)
@@ -1256,7 +1247,7 @@ Def({ key = "gold", label = "Total gold", needs = "Statistics",
                 rows[#rows + 1] = row
             end
             table.sort(rows, function(a, b) return a.order < b.order end)
-            byChar:Fill(rows, S and (Next.FilterKind() == "ALL" and "No gold recorded yet." or "No character matches.") or "Needs the Statistics module.")
+            byChar:Fill(rows, S and (Next.FilterKind() == "ALL" and "No gold recorded yet." or "No character matches."))
             -- one day / the session: a bar pair per character instead of a single one
             if sum and range.single then
                 local bars = {}
@@ -1316,7 +1307,7 @@ Def({ key = "gold", label = "Total gold", needs = "Statistics",
             end
             tbl:Show()
             before:Hide()
-            tbl:Fill(rows, S and ("No " .. what .. " to show.") or "Needs the Statistics module.")
+            tbl:Fill(rows, S and ("No " .. what .. " to show."))
             flow = open and halfFlow or wideFlow
             -- one day / the session: a column per group instead of a single one
             flow:Draw(Title(range.single and what or nil), sum, range.single and bars or nil, not open and Note() or nil)
@@ -1435,27 +1426,23 @@ end
 local COOLDOWN = { [12360] = "Transmute", [7076] = "Transmute", [7078] = "Transmute", [7080] = "Transmute", [7082] = "Transmute",
     [12808] = "Transmute", [12803] = "Transmute", [14342] = "Mooncloth", [15409] = "Salt Shaker" }
 local MADE_BY = { Mooncloth = 14342, ["Salt Shaker"] = 15409 }   -- cooldowns that always make the same
-Def({ key = "crafts", label = "Craft cooldowns ready", needs = "Statistics",
+Def({ key = "crafts", label = "Craft cooldowns ready",
     Fill = function(t)
         local S = Stats()
         local list = S and S.CraftCooldowns and S.CraftCooldowns()
         local ready = 0
         for _, e in ipairs(list or {}) do if e.readyAt == 0 then ready = ready + 1 end end
-        if not list then t:Value("-", GREY)
-        elseif #list == 0 then t:Value("0", GREY)
+        if #list == 0 then t:Value("0", GREY)
         else t:Value(("%d|cff888888 / %d|r"):format(ready, #list), ready > 0 and GREEN or nil) end
         t.tip = function(tt)
             tt:SetText("Craft cooldowns available", 1, 1, 1)
-            if not list then tt:AddLine("Needs the Statistics module.", 0.9, 0.9, 0.9)
-            elseif #list == 0 then tt:AddLine("None known yet: Transmute, Mooncloth and the Salt Shaker are read after login and shared by the team.", 0.9, 0.9, 0.9, true)
+            if #list == 0 then tt:AddLine("None known yet: Transmute, Mooncloth and the Salt Shaker are read after login and shared by the team.", 0.9, 0.9, 0.9, true)
             else tt:AddLine(("%d of %d ready."):format(ready, #list), 0.9, 0.9, 0.9) end
         end
     end,
     Panel = function(parent)
         local S = Stats()
         local p = Panel(parent, nil, S and {
-            { "Track craft cooldowns", function() return S.Get("trackCraftCD") ~= false end, function(v) S.Set("trackCraftCD", v) end,
-              "Transmute, Mooncloth and the Salt Shaker: read after login, every hour and after using one, and shared with the team." },
             { "Alert when ready", function() return S.Get("craftCDAlert") end, function(v) S.Set("craftCDAlert", v) end,
               "A chat line and a raid warning once a cooldown is ready (by the FTL leader's client for the team)." },
         })
@@ -1514,7 +1501,7 @@ Def({ key = "crafts", label = "Craft cooldowns ready", needs = "Statistics",
                     color = left > 0 and { 0.8, 0.8, 0.8 } or GREEN, first = { 1, 1, 1 }, reveal = e.key,
                     sort = { ns.ShownName(e.key), select(2, AccountCell(e.key)), e.type, e.made, left, e.readyAt } }
             end end
-            tbl:Fill(rows, S and "No craft cooldowns known yet." or "Needs the Statistics module.")
+            tbl:Fill(rows, "No craft cooldowns known yet.")
 
             -- cooldown uses the ledger may have missed (what was made is always the same item)
             local uses = {}
@@ -1592,7 +1579,7 @@ Def({ key = "crafts", label = "Craft cooldowns ready", needs = "Statistics",
             for i = 1, math.min(4, #parts) do txt[#txt + 1] = ("%s %d"):format(parts[i][1], parts[i][2]) end
             head:SetText("History, " .. range.text)
             summary:SetText(count > 0 and (("%d used: %s%s"):format(count, table.concat(txt, ", "), #parts > 4 and ", ..." or "")) or "")
-            hist:Fill(hrows, S and "No Transmute, Mooncloth or Salt Shaker used in this period." or "Needs the Statistics module.")
+            hist:Fill(hrows, "No Transmute, Mooncloth or Salt Shaker used in this period.")
             if S then dd.Refresh() end
             p:SetHeight(-p.top + tbl:GetHeight() + 34 + earn:GetHeight() + 42 + hist:GetHeight())
         end
@@ -1601,14 +1588,9 @@ Def({ key = "crafts", label = "Craft cooldowns ready", needs = "Statistics",
 })
 
 -- Instances (the hourly limit) -----------------------------------------------------
-Def({ key = "instances", label = "Instances this hour", needs = "Statistics",
+Def({ key = "instances", label = "Instances this hour",
     Fill = function(t)
         local S = Stats()
-        if not (S and S.Instances) then
-            t:Value("-", GREY)
-            t.tip = function(tt) tt:SetText("Instances this hour", 1, 1, 1) tt:AddLine("Needs the Statistics module.", 0.9, 0.9, 0.9) end
-            return
-        end
         local cap, list = S.Instances()
         local n = #list
         t:Value(("%d|cff888888 / %d|r"):format(n, cap), n >= cap and RED or n == cap - 1 and AMBER or nil)
@@ -1622,8 +1604,10 @@ Def({ key = "instances", label = "Instances this hour", needs = "Statistics",
     Panel = function(parent)
         local S = Stats()
         local p = Panel(parent, nil, S and {
-            { "Ask if a re-entered instance is the same", function() return S.Get("askSameInstance") ~= false end, function(v) S.Set("askSameInstance", v) end,
-              "On entering an instance: new or the same one, its visit number, and how many instances this account entered in the last hour. The answer also counts here." },
+            { "Ask if a re-entered instance is the same", function() return S.Get("askSameInstance") end, function(v) S.Set("askSameInstance", v) end,
+              "After entering an instance again: a question whether it is the same one. The answer decides whether it counts for the hourly limit, and whether both visits are one run here." },
+            { "Chat line on entering an instance", function() return S.Get("instanceNotes") end, function(v) S.Set("instanceNotes", v) end,
+              "How many instances this account entered in the last hour, and when the next one can be entered at the limit." },
         })
         local L = ns.Ledger
         local COUNT, TOP = 5, 5
@@ -1804,14 +1788,14 @@ Def({ key = "instances", label = "Instances this hour", needs = "Statistics",
             local list = Compared()
             local rows = {}
             if gold then
-                for _, e in ipairs(list) do
+                for _, e in ipairs(list) do if e.runs > 0 then
                     e.gh, e.lh = PerHour(e.g, e.sec) or 0, PerHour(e.loot, e.sec) or 0
                     local b = e.best
                     rows[#rows + 1] = { e.n, tostring(e.runs), Remaining(e.sec / e.runs), Gold(e.gh), Gold(e.lh), "|cffffffff" .. Gold(e.gh + e.lh) .. "|r",
                         b and Next.FeedText.Item({ s = b.id, n = b.n, q = b.q, a = 1 }):gsub("^1 x ", "") or DASH, first = { 1, 1, 1 },
                         link = b and "item:" .. b.id or nil, linkTip = b and ((b.auction and "Auctionator" or "Vendor price") .. ": " .. Money(b.each)) or nil,
                         sort = { e.n, e.runs, e.sec / e.runs, e.gh, e.lh, e.gh + e.lh, b and b.each or 0 } }
-                end
+                end end
                 table.sort(rows, function(a, b) return a.sort[6] > b.sort[6] end)
             else
                 -- how many runs the character logged in needs for its next level
@@ -1961,16 +1945,10 @@ Def({ key = "instances", label = "Instances this hour", needs = "Statistics",
 })
 
 -- Quests ---------------------------------------------------------------------------
-Def({ key = "quests", label = "Quests to turn in", needs = "Quest Tracker",
+Def({ key = "quests", label = "Quests to turn in",
     Fill = function(t)
-        local Q = Quests()
-        if not Q then
-            t:Value("-", GREY)
-            t.tip = function(tt) tt:SetText("Quests ready to turn in", 1, 1, 1) tt:AddLine("Needs the Quest Tracker module.", 0.9, 0.9, 0.9) end
-            return
-        end
-        local ready, unshared = 0, #Q.Unshared()
-        for _, e in ipairs(Q.Members()) do ready = ready + e.ready end
+        local ready, unshared = 0, #ns.Data.UnsharedQuests()
+        for _, e in ipairs(ns.Data.QuestMembers()) do ready = ready + e.ready end
         t:Value(tostring(ready) .. (unshared > 0 and " |cffffcc00!|r" or ""), ready > 0 and GREEN or nil)
         t.tip = function(tt)
             tt:SetText("Quests ready to turn in", 1, 1, 1)
@@ -1979,14 +1957,16 @@ Def({ key = "quests", label = "Quests to turn in", needs = "Quest Tracker",
         end
     end,
     Panel = function(parent)
-        local Q = Quests()
-        local quick
+        local D = ns.Data
+        local quick = {}
+        local Q = MMT.QuestDashboard   -- (its automation options, when the module is there)
         if Q then
             local function Opt(text, key, tip) return { text, function() return Q.Get(key) end, function(v) Q.Set(key, v) end, tip } end
             quick = { Opt("Accept from NPCs", "acceptNPC"), Opt("Accept shared", "acceptShared"), Opt("Turn in completed", "turnIn"),
-                Opt("Share new quests", "autoShare", "Share newly accepted quests with the group."),
-                Opt("Hide low-level quests", "hideGreyMissing", "\"Not everyone has\" leaves out members a quest is grey (far too low) for.") }
+                Opt("Share new quests", "autoShare", "Share newly accepted quests with the group.") }
         end
+        quick[#quick + 1] = { "Hide low-level quests", function() return D.Get("hideGreyMissing") end, function(v) D.Set("hideGreyMissing", v) end,
+            "\"Not everyone has\" leaves out members a quest is grey (far too low) for." }
         local p = Panel(parent, nil, quick)
         local members = Table(p, Next.PAGE_W, { { "Character", 0 }, { "Account", 170 }, { "Ready", 300 }, { "Quests", 370 }, { "Ready to turn in", 440 } }, 5, false, true)
         members:SetPoint("TOPLEFT", 0, p.top)
@@ -2011,8 +1991,8 @@ Def({ key = "quests", label = "Quests to turn in", needs = "Quest Tracker",
         function p:Refresh()
             local range, match = Next.FilterRange(), Next.FilterMatcher()
             local rows, rows2, rows3 = {}, {}, {}
-            if Q then
-                for _, e in ipairs(Q.Members()) do if match(e.key) then
+            do
+                for _, e in ipairs(D.QuestMembers()) do if match(e.key) then
                     rows[#rows + 1] = { ns.ShownName(e.key), (AccountCell(e.key)), e.known and tostring(e.ready) or "-", e.known and tostring(e.total) or "-",
                         e.known and table.concat(e.readyTitles, ", ") or "not synced yet",
                         color = e.ready > 0 and GREEN or nil, first = { 1, 1, 1 }, reveal = e.key }
@@ -2021,14 +2001,14 @@ Def({ key = "quests", label = "Quests to turn in", needs = "Quest Tracker",
                 local kind, value = Next.FilterKind()
                 local profile = kind == "prof" and value or ns.profileName
                 missHead:SetText(("Not everyone has  |cffbfbfbf(%s)|r"):format(tostring(profile)))
-                for _, e in ipairs(Q.Unshared(profile)) do
+                for _, e in ipairs(D.UnsharedQuests(profile)) do
                     local names, any = {}, false
                     for _, key in ipairs(e.missing) do names[#names + 1] = ns.ShownName(key) any = any or match(key) end
                     if any then rows2[#rows2 + 1] = { e.title or ("#" .. e.id), table.concat(names, ", "), first = { 1, 1, 1 },
                         onClick = function() end, clickTip = "Has it: " .. Names(e.holders) .. "\nMissing: " .. table.concat(names, ", ") } end
                 end
             end
-            members:Fill(rows, Q and "No team member matches." or "Needs the Quest Tracker module.")
+            members:Fill(rows, "No team member matches.")
             unshared:Fill(rows2, "No quest is missing.")
             -- one line per quest and day (the team turns it in together), folding open into the characters
             local byZone, zoneList, groups, byQuest = {}, {}, {}, {}
@@ -2355,11 +2335,11 @@ Next.RegisterPage("dashboard", function(body)
     end
     body.Refresh = Refresh
 
-    -- live: Statistics / Quest Tracker changes and the quick settings redraw; every
+    -- live: new data and the quick settings redraw; every
     -- 30 seconds the times count on while the Dashboard is shown
     local function Live() if body:IsVisible() then Refresh() end end
     ns.Listen("CRAFT_CD_CHANGED", Live)
-    ns.Listen("QUESTS_CHANGED", ns.Coalesce and ns.Coalesce(Live, 1) or Live)
+    ns.Listen("LEDGER_QUESTS", ns.Coalesce and ns.Coalesce(Live, 1) or Live)
     ns.Listen("DASHBOARD_CHANGED", Live)
     ns.Listen("DASHBOARD_FILTER", Live)
     ns.Listen("REFRESH", ns.Coalesce and ns.Coalesce(Live, 0.2) or Live)   -- e.g. a module switched on or off
@@ -2451,9 +2431,7 @@ Next.RegisterPage("dashboard", function(body)
             cfg.rows[i] = r
             r.key = k
             local note = ""
-            if (d.needs == "Statistics" and not Stats()) or (d.needs == "Quest Tracker" and not Quests()) then
-                note = ("  |cff888888(needs %s)|r"):format(d.needs)
-            elseif d.module and not d.module.enabled then
+            if d.module and not d.module.enabled then
                 note = "  |cff888888(module off)|r"
             end
             r.check.label:SetText(d.label .. note)

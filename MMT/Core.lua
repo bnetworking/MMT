@@ -4,7 +4,7 @@
 local ADDON, ns = ...
 _G.MMT = ns
 ns.title = "MMT"
-ns.version = "1.4.101"
+ns.version = "1.4.102"
 ns.prefix = "MMT"
 ns.LOGO = "Interface\\AddOns\\MMT\\Media\\Logo"   -- the MMT mark (Media/Logo.tga)
 ns.ICON = "Interface\\AddOns\\MMT\\Media\\Icon"   -- the mark on a dark tile (Media/Icon.tga)
@@ -414,7 +414,7 @@ function ns.OutsideName(key, mode)
         end
     end
     local class = ClassOf(key)
-    if not class and MMT and MMT.StatsDashboard and MMT.StatsDashboard.ClassOf then class = MMT.StatsDashboard.ClassOf(key) end
+    if not class and ns.Data and MMTDB then class = ns.Data.ClassOf(key) end
     if type(class) == "string" and class ~= "" and not ns.IsSecret(class) then return ClassLabel(class) .. " (alt)" end
     return "Character (alt)"
 end

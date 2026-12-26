@@ -12,6 +12,7 @@
 -- run = { c = character, map, n = name, s = start, e = end (nil: still inside),
 --   sec = time inside, p = its profile, x = XP, g = gold (without gold moved between own
 --   characters), k = kills, i = items looted,
+--   im = 1: imported from the old Statistics (no kills per NPC; il = 1: with its items),
 --   npc = { { name, kills, XP, gold, items, corpses with coins, { { item ID, times, count }, ... } }, ... },
 --   loot = { { item ID, name, quality, count, vendor price, auction price, source }, ... } }
 -- Item prices: Auctionator's when it was looted; the looter's account has none: this
@@ -31,6 +32,7 @@ local LOOTED = { corpse = true, chest = true, gathered = true, container = true,
 local details = {}   -- [run id] = the sums, until an event of the run is added or changed
 Ledger.Listen(function(e) if e.i then details[e.i] = nil end end)
 ns.Listen("LEDGER_RUNS", function() details = {} end)   -- (a run was split or linked)
+ns.Listen("LEDGER_IMPORTED", function() details = {} end)
 
 -- the run and those that continue it (r.same)
 local function Roots()
@@ -87,6 +89,9 @@ local function Sums(r)
             end
         end
     end
+    if r.im and r.sum then   -- (imported: Statistics' own totals)
+        d.x, d.g, d.k = r.sum.xp or 0, r.sum.money or 0, r.sum.kills or 0
+    end
     details[r.id] = d
     return d
 end
@@ -121,6 +126,7 @@ local function Summary(group)
         end
     end
     out.e = last.e
+    if first.im then out.im, out.il = 1, next(loot) and 1 or nil end
     for _, t in pairs(npc) do t.by = nil out.npc[#out.npc + 1] = t end
     table.sort(out.npc, function(a, b) if a[2] ~= b[2] then return a[2] > b[2] end return a[1] < b[1] end)
     for j = #out.npc, MAX_NPC + 1, -1 do out.npc[j] = nil end
@@ -154,6 +160,7 @@ function Ledger.AskRuns(now)   -- now: asked for by a click
     for acc, runs in pairs(Ledger.DB().teamRuns or {}) do
         for _, r in pairs(runs) do if r.e and r.e > (known[acc] or 0) then known[acc] = r.e end end
     end
+    known.h = Ledger.HistoryKnown("runs")
     ns.SendLong("LRQ:" .. ns.Pack(ns.Serialize(known)), nil, "BULK")
 end
 function Ledger.RunsAt() return Ledger.DB().teamRunsAt or {} end
@@ -171,7 +178,8 @@ local function Num(v) return tonumber(v) or 0 end
 local function Clean(r)
     if type(r) ~= "table" or type(r.c) ~= "string" or not tonumber(r.s) then return nil end
     local out = { c = r.c, map = tonumber(r.map), n = type(r.n) == "string" and r.n or nil, s = tonumber(r.s), e = tonumber(r.e),
-        p = type(r.p) == "string" and r.p or nil, sec = Num(r.sec), x = Num(r.x), g = Num(r.g), k = Num(r.k), i = Num(r.i), npc = {}, loot = {}, at = time() }
+        p = type(r.p) == "string" and r.p or nil, sec = Num(r.sec), x = Num(r.x), g = Num(r.g), k = Num(r.k), i = Num(r.i), npc = {}, loot = {}, at = time(),
+        im = tonumber(r.im), il = tonumber(r.il) }
     for _, t in ipairs(type(r.npc) == "table" and r.npc or {}) do
         if type(t) == "table" and type(t[1]) == "string" then
             local l = {}
@@ -202,14 +210,20 @@ ns.Listen("TEAM_MESSAGE", function(key, _, text)
     if kind == "LRQ" then
         -- the runs finished since the last one it has, and the one going on
         local from, groups, list = tonumber(t[db.acc]) or 0, Roots(), {}
+        local all = Ledger.HistoryAsked(t)
+        if all then from = 0 end
         for j = #groups, 1, -1 do
             local open, last = false, 0
             for _, r in ipairs(groups[j]) do
                 if not r.e then open = true elseif r.e > last then last = r.e end
             end
-            if (open or last > from) and #list < SEND_RUNS then list[#list + 1] = Summary(groups[j]) end
+            if (open or last > from) and #list < (all and KEEP_RUNS or SEND_RUNS) then list[#list + 1] = Summary(groups[j]) end
         end
-        ns.SendLong("LRD:" .. ns.Pack(ns.Serialize({ acc = db.acc, runs = list })), ns.WhisperTarget(key), "BULK")
+        for i = 1, math.max(1, #list), SEND_RUNS do   -- (a few per message)
+            local part = {}
+            for j = i, math.min(#list, i + SEND_RUNS - 1) do part[#part + 1] = list[j] end
+            ns.SendLong("LRD:" .. ns.Pack(ns.Serialize({ acc = db.acc, hv = db.hv, runs = part })), ns.WhisperTarget(key), "BULK")
+        end
         return
     end
     if type(t.acc) ~= "string" or t.acc == db.acc then return end
@@ -231,6 +245,7 @@ ns.Listen("TEAM_MESSAGE", function(key, _, text)
     for j = #own, 1, -1 do if j > KEEP_RUNS or own[j].s < cut then table.remove(own, j) end end
     db.teamRuns[t.acc] = own
     db.teamRunsAt[t.acc] = time()
+    Ledger.HistoryGot("runs", t)
     ns.Fire("DASHBOARD_CHANGED")
 end)
 
@@ -366,7 +381,7 @@ local function AllDrops()
     local npcs = {}
     for _, inst in ipairs(Ledger.Instances(function() return true end, 0, nil, LOOT_INSTANCES)) do
         local k, m = {}, {}   -- [npc] = { [character] = kills / corpses with coins }
-        for _, r in ipairs(inst.runs) do
+        for _, r in ipairs(inst.runs) do if not r.im then   -- (imported: kills per NPC unknown)
             local info = {}
             for _, l in ipairs(r.loot) do info[l[1]] = l end
             for _, v in ipairs(r.npc) do
@@ -384,7 +399,7 @@ local function AllDrops()
                     if l then t.n, t.q, t.v = t.n or (l[2] ~= "" and l[2] or nil), t.q or l[3], t.v or l[5] end
                 end
             end
-        end
+        end end
         for name, by in pairs(k) do
             local npc, most, coins = npcs[name], 0, 0
             -- every client counts the same kills, and gets its share of the same coins
@@ -441,7 +456,10 @@ function Ledger.InstanceStats(match)
                 by[key] = t
                 out[#out + 1] = t
             end
-            t.runs, t.sec, t.g = t.runs + 1, t.sec + inst.sec, t.g + inst.g
+            -- (an imported visit whose items weren't recorded says nothing about the gold per hour)
+            local items = false
+            for _, r in ipairs(inst.runs) do if not r.im or r.il then items = true end end
+            if items then t.runs, t.sec, t.g = t.runs + 1, t.sec + inst.sec, t.g + inst.g end
             if inst.x > 0 then
                 local x = t.xp
                 x.runs, x.sec, x.x, x.k = x.runs + 1, x.sec + inst.sec, x.x + inst.x, x.k + inst.k

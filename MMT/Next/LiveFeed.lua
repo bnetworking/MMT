@@ -41,7 +41,7 @@ local SOURCE = { kill = "Kill", quest = "Quest", explore = "Exploring", other = 
     pass = "Pass", disenchant = "Disenchant", master = "Given out", vendor = "Vendor",
     repair = "Repair", flight = "Flight", training = "Training", auction = "Auction", mail = "Mail", trade = "Trade",
     guildbank = "Guild bank", create = "Created", turnin = "Turned in", accept = "Accepted", abandon = "Abandoned",
-    npc = "NPC", level = "Level up", normal = "Normal", elite = "Elite", rare = "Rare", boss = "Boss",
+    npc = "NPC", fall = "Fall", level = "Level up", normal = "Normal", elite = "Elite", rare = "Rare", boss = "Boss",
     ["dungeon boss"] = "Dungeon boss", critter = "Critter" }
 local function SourceText(e)
     local st = e.st
@@ -59,8 +59,7 @@ local function Group(n)
 end
 local function Money(c)
     c = c or 0
-    local S = MMT.StatsDashboard
-    local text = (S and S.Money) and S.Money(math.abs(c)) or ns.FormatMoney(math.abs(c))
+    local text = ns.Data.Money(math.abs(c))
     return (c < 0 and "-" or "") .. text
 end
 local GREY = "|cff888888%s|r"
@@ -519,6 +518,7 @@ local function Tooltip(row)
     local zone = ZoneOf(e)
     GameTooltip:AddLine(("%s, level %s%s"):format(ns.ShownName(e.c or "?"), tostring(e.lv or "?"), zone and (" - " .. zone) or ""), 0.8, 0.8, 0.8)
     local GROUP = { s = "Solo", t = "With team members", p = "In a group with others" }
+    if e.im then GameTooltip:AddLine("Imported from the old statistics" .. (e.d == "day total" and ": what the whole day adds up to besides the single rows." or "."), 0.6, 0.6, 0.6, true) end
     if e.g and GROUP[e.g] then GameTooltip:AddLine(GROUP[e.g], 0.6, 0.6, 0.6) end
     if e.from then GameTooltip:AddLine("Team data from " .. ns.Ledger.AccountName(e.acct) .. " (this session only)", 0.6, 0.6, 0.6) end
     if e.m then
@@ -537,7 +537,7 @@ local function Tooltip(row)
         GameTooltip:AddLine("Quest item" .. (title and (": " .. title) or (e.qi > 0 and (" (quest " .. e.qi .. ")") or "")), 1, 0.82, 0)
     end
     if e.k == "death" then
-        GameTooltip:AddLine("Killed by: " .. (e.n or "unknown (no enemy targeting you)"), 1, 1, 1)
+        GameTooltip:AddLine("Killed by: " .. (e.n or e.st == "fall" and "falling" or "unknown (no enemy targeting you)"), 1, 1, 1)
         if e.d then GameTooltip:AddLine("Back to life: " .. e.d .. (e.p and (" by " .. (PartnerText(e) or e.p)) or ""), 1, 1, 1) end
         if e.dur then GameTooltip:AddLine(("Dead for: %dm %02ds"):format(math.floor(e.dur / 60), e.dur % 60), 1, 1, 1) end
         if e.dl then GameTooltip:AddLine("Durability lost: " .. e.dl .. "%", 1, 1, 1) end

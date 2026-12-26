@@ -408,6 +408,47 @@ end)
   whose "Reload now" button is a secure macro button running `/reload`; `before()` runs
   on the click, right before the reload (e.g. to save a setting).
 
+## Reading MMT's data
+
+The core records what the team does by itself, whatever modules are switched on. Modules can
+read it. Check that it is there (older cores don't have it): `if MMT.Data then ... end`.
+Characters are always full names. Don't change the returned tables.
+
+`MMT.Data` - how things are now, all accounts of the team (offline ones as last heard):
+
+| Function | Returns |
+| --- | --- |
+| `AccountIds()`, `AccountNameOf(id)`, `AccountOfChar(key)` | The accounts; `"WoW1"`; name, whether it is this account, id |
+| `GoldByChar()`, `Gold()` | `{ { key, g, r, we, ws, class, own, account, id }, ... }` (r = Undermine Reals, we / ws = earned / spent in 7 days); total and number of characters |
+| `FlowData()` | Gold earned / spent per day, by account and character |
+| `GuildBanks()`, `OtherMail()` | Guild bank gold; mails of the other accounts' characters |
+| `CraftCooldowns()`, `CraftHistory()` | Transmute, Mooncloth, Salt Shaker: ready when; every use |
+| `Instances()` | The limit per hour, and this account's entries of the last hour |
+| `LevelOf(key)`, `ClassOf(key)` | The last known ones |
+| `Quests(key)`, `QuestMembers()` | A member's quest log; ready / total per member |
+| `UnsharedQuests(profile)`, `QuestDone(key, id)` | Quests not everyone has; true / false, nil = not known |
+| `QuestHistory(key)`, `ProfessionHistory(key)` | Every quest / skill-up of a character of this account |
+
+`MMT.Ledger` - what happened, as single events (this account, 60 days):
+
+| Function | |
+| --- | --- |
+| `Events(match, since, before)` | The events `match(e)` accepts, oldest first. Fields and kinds: top of `MMT/Next/Ledger.lua` |
+| `Listen(fn)` | `fn(e)` for every new or changed event |
+| `Lifetime(key)`, `Levels(key)`, `Runs()`, `ZoneName(key)` | Totals per character (`before` = from before the ledger), per level, instance runs, zone names |
+| `NpcKind(name)` | `{ rare, dboss, big, critter }`, classification |
+
+Callbacks (`M:Listen`): `DASHBOARD_CHANGED` (gold, accounts, mails), `CRAFT_CD_CHANGED`,
+`LEDGER_QUESTS`, `LEDGER_IMPORTED` (older data was added).
+
+```lua
+-- how much a character looted today
+local sum, today = 0, date("%Y-%m-%d")
+for _, e in ipairs(MMT.Ledger.Events(function(e) return e.k == "money" and e.st == "corpse" end, time() - 86400)) do
+    if e.c == key and date("%Y-%m-%d", e.t) == today then sum = sum + e.a end
+end
+```
+
 ## Example 1: Team ready check
 
 `/exready` on any character asks the team. Every member answers its free bag slots and
