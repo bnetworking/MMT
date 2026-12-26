@@ -1976,8 +1976,25 @@ function Ledger.NameKill(e, name, id)
     Ledger.CountNpc("npc", "kd", e, -1)
     e.n, e.s = name, e.s or id
     Ledger.CountNpc("npc", "kd", e, 1)
-    SetKind(e, Ledger.KindOf and Ledger.KindOf(name, e.st))
+    SetKind(e, Ledger.KindOf and Ledger.KindOf(name, e.st, e.s))
     Save(e)
+end
+-- a day's kills recorded as "normal" for want of anything better: their kind by the NPC
+function Ledger.FixKinds(day)
+    local fixed = 0
+    for i, line in ipairs(DB().ev[day] or {}) do
+        if line:find("\tkill\tnormal\t", 1, true) then
+            local e = Unpack(line)
+            local kind = e.n and Ledger.KindOf(e.n, nil, e.s)
+            if kind and kind ~= e.st and not e.im then
+                e._day, e._idx, e._line = day, i, line
+                SetKind(e, kind)
+                Save(e)
+                fixed = fixed + 1
+            end
+        end
+    end
+    return fixed
 end
 -- the kind of the kill just counted unknown (the game hides the name, not the kind)
 ns.Listen("LEDGER_KILL_KIND", function(kind)

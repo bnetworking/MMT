@@ -403,18 +403,20 @@ local function NameFor(guid)
     return n
 end
 
--- the unknown kill was this NPC: its event in the ledger gets the name
--- the ledger's kind of kill for an NPC; one never seen up close: `else_`
--- (what was read from the unit while its name was hidden)
-function Ledger.KindOf(name, else_)
-    local n = Npcs()[name]
-    if not (n and (n.c or n.d or n.b or n.cr)) then return else_ end
+-- the ledger's kind of kill for an NPC: as seen in game, else by its ID / name from the
+-- built-in list (NpcNames.lua), else `else_`
+function Ledger.KindOf(name, else_, id)
+    local n = name ~= mod.UNKNOWN_NPC and Npcs()[name] or nil
+    if not (n and (n.c or n.d or n.b or n.cr)) then
+        local c = name ~= mod.UNKNOWN_NPC and ns.NpcRank and ns.NpcRank(id, name)
+        if not c or (c == "normal" and else_) then return else_ end
+        n = { c = c, b = c == "worldboss" or nil }
+    end
     return (n.d and "dungeon boss") or (n.b and "boss") or ((n.c == "rare" or n.c == "rareelite") and "rare") or (n.cr and "critter")
         or (n.c == "elite" and "elite") or "normal"
 end
--- the target just died with its name hidden: its classification is still readable
-local function TellHiddenKind()
-    local c = Plain(Safe(UnitClassification, "target"))
+-- a target that died with its name hidden: its classification, read while it was targeted
+local function TellHiddenKind(c)
     local kind = (c == "elite" and "elite") or ((c == "rare" or c == "rareelite") and "rare") or (c == "worldboss" and "boss") or nil
     if kind then ns.Fire("LEDGER_KILL_KIND", kind) end
 end
@@ -424,6 +426,7 @@ function Ledger.CorpseNamed(name)
     diag.renamedCorpse = diag.renamedCorpse + 1
     for _, e in ipairs(kills) do if not e.name then e.name = name break end end
 end
+-- the unknown kill was this NPC: its event in the ledger gets the name
 local function RenameUnknown(name, guid)
     if unknown <= 0 then return false end
     unknown = unknown - 1
@@ -567,10 +570,13 @@ end)
 --     threat in combat. Only NPCs this character or its group tapped.
 ---------------------------------------------------------------------------
 local targetName   -- the target's name, read while it was readable
+local targetClass  -- its classification (never hidden, but gone with the target right after its death)
 local TellTeam     -- below (1c)
 local function ReadTarget()
+    targetClass = nil
     if not Safe(UnitExists, "target") then targetName = nil return end
     if Safe(UnitIsPlayer, "target") then targetName = nil return end
+    targetClass = Plain(Safe(UnitClassification, "target"))
     local name = Plain(Safe(UnitName, "target"))
     targetName = (type(name) == "string" and name ~= "") and name or nil   -- nil: hidden (a new target)
 end
@@ -606,8 +612,9 @@ M:On("PLAYER_TARGET_DIED", function()
     D.hiddenName = D.hiddenName + 1
     local diedAt = GetTime()
     if mod.TargetDiedAt then mod.TargetDiedAt(diedAt) end
-    M:Debug("target died: name hidden, trying again")
-    C_Timer.After(0.1, TellHiddenKind)   -- (the kill event of the same death may come just after)
+    local class = Plain(Safe(UnitClassification, "target")) or targetClass
+    M:Debug("target died: name hidden (%s), trying again", tostring(class))
+    C_Timer.After(0.1, function() TellHiddenKind(class) end)   -- (the kill event of the same death may come just after)
     local tries = 0
     local function Again()
         tries = tries + 1
@@ -631,7 +638,7 @@ M:On("PLAYER_TARGET_DIED", function()
             end
             D.unknown = D.unknown + 1
             M:Debug("target died: name stayed hidden, counted as an unknown NPC")
-            if Count(mod.UNKNOWN_NPC, deadGuid, "target", diedAt) then TellHiddenKind() end
+            if Count(mod.UNKNOWN_NPC, deadGuid, "target", diedAt) then TellHiddenKind(class) end
         end
     end
     C_Timer.After(0.5, Again)

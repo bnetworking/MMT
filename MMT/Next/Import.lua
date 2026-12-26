@@ -431,11 +431,23 @@ local queue, job, inserted = nil, nil, 0
 local Tick
 local function Finish()
     queue, job = nil, nil
-    if inserted == 0 then return end
+    local st = State()
+    if not st.untold then return end
+    st.untold = nil
     Ledger.DB().hv = time()   -- the team asks for the older days again
     ns.Debug("ledger import: %d older events and instance runs", inserted)
     ns.Fire("LEDGER_IMPORTED")
     ns.Fire("DASHBOARD_CHANGED")
+end
+-- kills recorded as "normal" before the kinds were built in (Core 1.4.104)
+local function FixKinds()
+    local n = 0
+    for day in Each(Ledger.DB().ev) do
+        n = n + Ledger.FixKinds(day)
+        coroutine.yield()
+    end
+    ns.Debug("ledger: the kind of %d kills corrected", n)
+    return 0
 end
 function Tick()
     local fight = UnitAffectingCombat("player")
@@ -444,7 +456,8 @@ function Tick()
     if not job then
         local key = table.remove(queue, 1)
         if not key then Finish() return end
-        job = { name = "char:" .. key, co = coroutine.create(function() return N(ImportChar(key, OwnChars()[key])()) end) }
+        if key == "kinds" then job = { name = key, co = coroutine.create(FixKinds) }
+        else job = { name = "char:" .. key, co = coroutine.create(function() return N(ImportChar(key, OwnChars()[key])()) end) } end
     end
     startedAt = debugprofilestop and debugprofilestop() or 0
     local ok, n = coroutine.resume(job.co)
@@ -454,6 +467,7 @@ function Tick()
     elseif coroutine.status(job.co) == "dead" then
         st.done[job.name] = time()
         inserted = inserted + n
+        if n > 0 then st.untold = true end   -- (kept: a logout before Finish)
         job = nil
     end
     C_Timer.After(0.05, Tick)
@@ -465,6 +479,11 @@ ns.On("PLAYER_LOGIN", function()
         -- (a character without a cut came to Statistics after the ledger: complete already)
         for key in pairs(OwnChars()) do if Open(st, "char:" .. key) and st.cut[key] then queue[#queue + 1] = key end end
         table.sort(queue)
+        -- everything done, but never told (1.4.102 / 1.4.103)
+        if #queue == 0 and not Ledger.DB().hv then
+            for name in pairs(st.done) do if name:find("^char:") then st.untold = true end end
+        end
+        if Open(st, "kinds") then queue[#queue + 1] = "kinds" end
         Tick()
     end)
 end)
