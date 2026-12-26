@@ -1173,6 +1173,7 @@ end)
 -- Items: "You receive loot: [Linen Cloth]x2." / "You receive item: ..." / "You create: ..."
 ---------------------------------------------------------------------------
 local MadeBy, CraftSpell
+Ledger.SALT, Ledger.SALT_RAW = 15409, 8150   -- Refined Deeprock Salt, only made with the Salt Shaker, from Deeprock Salt
 local expectItem = {}   -- [item ID] = { t, n }: n recorded from a mail / trade, their chat lines are skipped
 local function Expect(id)
     local x = expectItem[id]
@@ -1300,6 +1301,8 @@ ns.On("CHAT_MSG_LOOT", function(text)
                 elseif Recent("auction") then st = "auction"
                 else st = "other" end
             end
+            -- made with an item (Salt Shaker): the game says "You receive ...", not "You create ..."
+            if (st == "loot" or st == "other") and id == Ledger.SALT then st = "create" end
             local slotInfo = ItemFrom(id)
             local from = st == "loot" and (slotInfo and slotInfo.kind and slotInfo or lootFrom)
             -- a quest item: told by the loot window, else the item's class "Quest"

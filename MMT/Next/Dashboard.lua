@@ -1421,11 +1421,11 @@ local function ReportNote(p, title)   -- "Updated ... ago" of the shared reports
     return TeamNote(p, title, function() return ns.Ledger.ReportsAt() end, function() ns.Ledger.AskReports(true) end)
 end
 -- a report of the ledger for the filters of now ({} without it)
-local function Report(name)
+local function Report(name, extra)
     local L = ns.Ledger
     if not (L and L[name]) then return {} end
     L.AskReports()
-    return L[name](Next.FilterRange(), Next.FilterMatcher())
+    return L[name](Next.FilterRange(), Next.FilterMatcher(), extra)
 end
 
 -- Craft cooldowns -------------------------------------------------------------
@@ -1433,6 +1433,7 @@ end
 -- (they share the Transmute cooldown), Mooncloth, Refined Deeprock Salt
 local COOLDOWN = { [12360] = "Transmute", [7076] = "Transmute", [7078] = "Transmute", [7080] = "Transmute", [7082] = "Transmute",
     [12808] = "Transmute", [12803] = "Transmute", [14342] = "Mooncloth", [15409] = "Salt Shaker" }
+local MADE_BY = { Mooncloth = 14342, ["Salt Shaker"] = 15409 }   -- cooldowns that always make the same
 Def({ key = "crafts", label = "Craft cooldowns ready", needs = "Statistics",
     Fill = function(t)
         local S = Stats()
@@ -1463,7 +1464,9 @@ Def({ key = "crafts", label = "Craft cooldowns ready", needs = "Statistics",
         local earnHead = Heading(p)
         earnHead:SetPoint("TOPLEFT", tbl, "BOTTOMLEFT", 0, -16)
         local upd = ReportNote(p, "Crafts")
-        local earn = Table(p, Next.PAGE_W, { { "Crafted", 0 }, { "Uses", 220 }, { "Worth/use", 270 }, { "Materials/use", 370 }, { "Profit/use", 480 }, { "Profit total", 585 }, { "Cooldown", 695 }, noAction = true }, 5, true, true)
+        -- an item folded open shows its crafts: the table takes the room of the history then
+        local EARN_ROWS, EARN_OPEN = 5, 13
+        local earn = Table(p, Next.PAGE_W, { { "Crafted", 0 }, { "Uses", 250 }, { "Worth/use", 295 }, { "Materials/use", 390 }, { "Profit/use", 495 }, { "Profit total", 595 }, { "Cooldown", 700 }, noAction = true }, EARN_OPEN, true, true)
         earn:SetPoint("TOPLEFT", earnHead, "BOTTOMLEFT", 0, -6)
         upd:SetPoint("BOTTOMRIGHT", earn, "TOPRIGHT", 0, 1)
         earn.onToggle = function() p:Refresh() end
@@ -1512,31 +1515,53 @@ Def({ key = "crafts", label = "Craft cooldowns ready", needs = "Statistics",
             end end
             tbl:Fill(rows, S and "No craft cooldowns known yet." or "Needs the Statistics module.")
 
-            local erows, total = {}, 0
-            for _, e in ipairs(Report("CraftReport")) do
+            -- cooldown uses the ledger may have missed (what was made is always the same item)
+            local uses = {}
+            for _, e in ipairs(S and S.CraftHistory() or {}) do
+                local id = MADE_BY[e.type]
+                if id and e.t >= range.from and (not range.before or e.t < range.before) and match(e.key, e.id) then
+                    uses[#uses + 1] = { t = e.t, c = e.key, id = id, n = e.made }
+                end
+            end
+            local erows, total, open = {}, 0, false
+            for _, e in ipairs(Report("CraftReport", uses)) do
                 local cd = COOLDOWN[e.id]
                 -- (nothing recorded as used, no cooldown: conjured things and the like)
-                if e.known or cd then
-                    local worth, cost = e.worth / e.uses, e.cost / e.uses
-                    local profit = e.known and e.worth - e.cost or nil
-                    total = total + (profit or 0)
+                if e.profit or cd then
+                    local worth, cost = e.worth / e.uses, e.profit and e.cost / e.known
+                    local each = e.profit and e.profit / e.known
+                    total = total + (e.profit or 0)
+                    local id = "craft:" .. tostring(e.id ~= 0 and e.id or e.n)
+                    open = open or earn.open[id]
                     local children = {}
-                    for i, m in ipairs(e.mats) do
-                        local n = m.a / e.uses
-                        children[i] = { (n % 1 < 0.05 and "%.0f x " or "%.1f x "):format(n) .. ItemText(m.id, m.n, m.q), "", "", Plus(m.worth / e.uses), "", Plus(m.worth), "",
-                            color = { 0.72, 0.72, 0.72 }, link = m.id ~= 0 and "item:" .. m.id or nil,
-                            sort = { m.n or "", 0, 0, m.worth, 0, m.worth, "" } }
+                    for i, x in ipairs(e.crafts) do   -- one line per craft
+                        local w, c = x.worth / x.uses, x.cost and x.cost / x.uses
+                        local tip = { "Materials:" }
+                        for _, m in ipairs(x.mats) do
+                            local n = m.a / x.uses
+                            tip[#tip + 1] = (n % 1 < 0.05 and "%.0f x " or "%.1f x "):format(n) .. ItemText(m.id, m.n, m.q) .. "  " .. Plus(m.worth / x.uses)
+                        end
+                        if #x.mats == 0 then tip[1] = "Materials not recorded." end
+                        children[i] = { (x.day or date("%Y-%m-%d %H:%M", x.t)) .. "  |cffffffff" .. ns.ShownName(x.c) .. "|r",
+                            x.uses > 1 and tostring(x.uses) or x.made > 1 and ("x" .. x.made) or "", Plus(w), c and Plus(c) or "|cff888888not recorded|r",
+                            c and Signed(w - c) or NONE, c and Signed(x.worth - x.cost) or NONE, "",
+                            color = { 0.72, 0.72, 0.72 }, clickTip = table.concat(tip, "\n"), onClick = function() end,
+                            sort = { x.t, x.made, w, c or 0, c and w - c or 0, c and x.worth - x.cost or 0, "" } }
                     end
                     erows[#erows + 1] = { ItemText(e.id, e.n, e.q) .. (e.made > e.uses and ("|cff888888  %d made|r"):format(e.made) or ""), tostring(e.uses), Plus(worth),
-                        e.known and Plus(cost) or "|cff888888not recorded|r", profit and Signed(profit / e.uses) or NONE, profit and Signed(profit) or NONE, cd or NONE,
-                        id = "craft:" .. tostring(e.id ~= 0 and e.id or e.n), children = #children > 0 and children or nil, what = "materials",
-                        sort = { e.n or "", e.uses, worth, cost, profit and profit / e.uses or 0, profit or 0, cd or "" } }
+                        cost and Plus(cost) or "|cff888888not recorded|r", each and Signed(each) or NONE, e.profit and Signed(e.profit) or NONE, cd or NONE,
+                        id = id, children = children, what = "crafts",
+                        sort = { e.n or "", e.uses, worth, cost or 0, each or 0, e.profit or 0, cd or "" } }
                 end
             end
             table.sort(erows, function(a, b) return a.sort[6] > b.sort[6] end)
             earnHead:SetText("Earned by crafting, " .. range.text .. (total ~= 0 and ":  " .. Signed(total) or ""))
             upd.Update()
+            local room = PANEL_H + p.top - tbl:GetHeight() - 34   -- below the heading
+            earn:Limit(open and math.max(EARN_ROWS, math.min(EARN_OPEN, math.floor((room - 16) / ROW_H) - 1)) or EARN_ROWS)
             earn:Fill(erows, "Nothing crafted in this period.")
+            for _, w in ipairs({ head, summary, dd, hist }) do w:SetShown(not open) end
+            if open then p:SetHeight(-p.top + tbl:GetHeight() + 34 + earn:GetHeight()) return end
 
             -- the history below the list
             head:ClearAllPoints()
