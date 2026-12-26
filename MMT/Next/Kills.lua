@@ -405,10 +405,13 @@ end
 
 -- the ledger's kind of kill for an NPC: as seen in game, else by its ID / name from the
 -- built-in list (NpcNames.lua), else `else_`
-function Ledger.KindOf(name, else_, id)
+-- (zone: its key; a name can be of another kind in an instance than elsewhere)
+function Ledger.KindOf(name, else_, id, zone)
     local n = name ~= mod.UNKNOWN_NPC and Npcs()[name] or nil
+    local there = zone and n and not (n.d or n.b) and ns.NpcRank and ns.NpcRank(nil, name, zone)
+    if there and there ~= "normal" and n.c == "normal" then n = nil end
     if not (n and (n.c or n.d or n.b or n.cr)) then
-        local c = name ~= mod.UNKNOWN_NPC and ns.NpcRank and ns.NpcRank(id, name)
+        local c = name ~= mod.UNKNOWN_NPC and ns.NpcRank and ns.NpcRank(id, name, zone)
         if not c or (c == "normal" and else_) then return else_ end
         n = { c = c, b = c == "worldboss" or nil }
     end
@@ -502,7 +505,7 @@ local function Count(name, guid, source, at)
     end
     if not name then unknown = unknown + 1 end
     if mod.OnEncounterKill then mod.OnEncounterKill(counted) end   -- an encounter's boss
-    ns.Fire("LEDGER_KILL", counted, guid, Ledger.KindOf(counted, "normal"))
+    ns.Fire("LEDGER_KILL", counted, guid, Ledger.KindOf(counted, "normal", nil, (CurrentZone())))
     sources[source] = sources[source] + 1
     M:Debug("kill %s (%s): %s", counted, source, mod.NpcKindText and mod.NpcKindText(counted) or "?")
     return true

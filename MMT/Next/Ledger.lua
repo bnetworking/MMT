@@ -260,6 +260,16 @@ local function Life(c)
 end
 -- an amount in the lifetime totals per zone and per money source; the sign of the event says
 -- whether it was earned or spent (delta: how much its amount changes these)
+-- what an NPC dropped for a character, kept for good: life[char].nl[NPC] = { k = kills since it is
+-- kept, m = copper, mt = corpses with coins, i = { [item ID] = corpses with it * 1e6 + count } };
+-- life[char].before.nl = the same from the old Statistics (its kills aren't known).
+-- Names, quality and vendor price of the items: MMTLedgerDB.items[id] = { n, q, v }
+function Ledger.Drops(l, name)
+    l.nl = l.nl or {}
+    local x = l.nl[name] or { i = {} }
+    l.nl[name] = x
+    return x
+end
 function Ledger.LifeAdd(l, e, delta)
     if (e.k == "kill" or e.k == "death" or e.k == "quest" or e.k == "xp") and e.z then
         l.zn = l.zn or {}
@@ -270,6 +280,19 @@ function Ledger.LifeAdd(l, e, delta)
         local side, st = (e.a or 0) < 0 and "spent" or "earned", e.tm and "team" or e.st or "other"
         l[side] = l[side] or {}
         l[side][st] = (l[side][st] or 0) + (side == "spent" and -delta or delta)
+        if e.st == "corpse" and e.n and (e.a or 0) > 0 then
+            local x = Ledger.Drops(l, e.n)
+            x.m, x.mt = (x.m or 0) + delta, (x.mt or 0) + (delta > 0 and 1 or delta < 0 and -1 or 0)
+        end
+    elseif e.k == "loot" and e.st == "corpse" and e.r and tonumber(e.s) and (e.a or 0) > 0 then
+        local x, id = Ledger.Drops(l, e.r), tonumber(e.s)
+        local n = (x.i[id] or 0) + (delta > 0 and 1 or -1) * 1e6 + delta
+        x.i[id] = n > 0 and n or nil
+        local d = DB()
+        d.items = d.items or {}
+        local it = d.items[id] or {}
+        d.items[id] = it
+        it.n, it.q, it.v = it.n or e.n, it.q or e.q, e.v or it.v
     end
 end
 -- a kill's rested bonus (known with the event or a moment later): day and lifetime
@@ -714,7 +737,7 @@ end
 -- a share here (its line was read): the looter's corpse, or wait for it
 function ShareTold(e)
     local c = TakeCoin(e)
-    if c then e.n = c.n Notify(e) else pend[#pend + 1] = { e = e, t = GetTime() } end
+    if c then Shift(e, -(e.a or 0)) e.n = c.n Shift(e, e.a or 0) Notify(e) else pend[#pend + 1] = { e = e, t = GetTime() } end
 end
 -- money not explained ("other"): a share whose "Your share" line is late or
 -- unreadable (in an instance the game may hide chat text from addons)
@@ -823,7 +846,9 @@ local function TeamCorpse(n, a)
             MakeShare(x.e, n)
             byTeam[#byTeam + 1] = GetTime()
         else
+            Shift(x.e, -(x.e.a or 0))
             x.e.n = n
+            Shift(x.e, x.e.a or 0)
             Notify(x.e)
         end
     else
@@ -1987,6 +2012,11 @@ function Ledger.CountNpc(field, detail, e, n)
     v = (x[key] or 0) + n
     x[key] = v > 0 and v or nil
     l[detail][e.n] = next(x) and x or nil
+    if field == "npc" then
+        local d = Ledger.Drops(l, e.n)
+        d.k = math.max(0, (d.k or 0) + n)
+        if d.k == 0 and not d.m and not next(d.i) then l.nl[e.n] = nil end
+    end
 end
 -- another kind (elite, dungeon boss, ...) for a kill: its totals move along
 local function SetKind(e, kind)
@@ -2000,7 +2030,7 @@ function Ledger.NameKill(e, name, id)
     Ledger.CountNpc("npc", "kd", e, -1)
     e.n, e.s = name, e.s or id
     Ledger.CountNpc("npc", "kd", e, 1)
-    SetKind(e, Ledger.KindOf and Ledger.KindOf(name, e.st, e.s))
+    SetKind(e, Ledger.KindOf and Ledger.KindOf(name, e.st, e.s, e.z))
     Save(e)
 end
 -- a day's kills recorded as "normal" for want of anything better: their kind by the NPC
@@ -2009,7 +2039,7 @@ function Ledger.FixKinds(day)
     for i, line in ipairs(DB().ev[day] or {}) do
         if line:find("\tkill\tnormal\t", 1, true) then
             local e = Unpack(line)
-            local kind = e.n and Ledger.KindOf(e.n, nil, e.s)
+            local kind = e.n and Ledger.KindOf(e.n, nil, e.s, e.z)
             if kind and kind ~= e.st and not e.im then
                 e._day, e._idx, e._line = day, i, line
                 SetKind(e, kind)

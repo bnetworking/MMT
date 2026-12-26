@@ -396,6 +396,11 @@ local function ImportChar(key, c)
         Sessions(key, cut)
         d.life[key] = d.life[key] or { sec = 0, rested = 0, n = {} }
         d.life[key].before = before
+        if st.done.drops then   -- (this character came later: a failed try before)
+            local old = { nl = {} }
+            for _, e in ipairs(events) do if e.k == "loot" or e.k == "money" then Ledger.LifeAdd(old, e, e.a or 0) end end
+            before.nl = old.nl
+        end
         d.levels, d.levelsImported, d.prof = d.levels or {}, d.levelsImported or {}, d.prof or {}
         if not d.levelsImported[key] and type(c.levels) == "table" then
             local mine = d.levels[key] or {}
@@ -577,6 +582,40 @@ local function Totals()
         return 0
     end
 end
+-- what the NPCs dropped (life.nl, kept since Core 1.4.106): from the events up to then
+local function DropsBefore()
+    local d = Ledger.DB()
+    local from, add = d.dropsFrom, {}
+    if not from then return 0 end
+    for day in Each(d.ev) do
+        for _, e in ipairs(Ledger.DayEvents(day, { "\tcorpse\t", "\tkill\t" })) do
+            if e.c and e.t and e.t < from and d.life[e.c] then
+                local a = add[e.c] or { new = { nl = {} }, old = { nl = {} } }
+                add[e.c] = a
+                local l = e.im and a.old or a.new
+                if e.k == "kill" and e.n and not e.im then local x = Ledger.Drops(l, e.n) x.k = N(x.k) + 1
+                elseif e.k == "loot" or e.k == "money" then Ledger.LifeAdd(l, e, e.a or 0) end
+            end
+            Breathe()
+        end
+    end
+    return function()
+        for key, a in pairs(add) do
+            local l = d.life[key]
+            for name, x in pairs(a.new.nl) do
+                local t = Ledger.Drops(l, name)
+                for _, k in ipairs({ "k", "m", "mt" }) do if x[k] then t[k] = N(t[k]) + x[k] end end
+                for id, n in pairs(x.i) do t.i[id] = N(t.i[id]) + n end
+            end
+            if next(a.old.nl) then
+                l.before = l.before or { v = 2 }
+                l.before.nl = a.old.nl
+            end
+        end
+        return 0
+    end
+end
+ns.On("PLAYER_LOGIN", function() local d = Ledger.DB() d.dropsFrom = d.dropsFrom or time() end)
 -- the first login with these totals: from now on they are counted; the time per zone and the
 -- visits so far are added at once
 ns.On("PLAYER_LOGIN", function()
@@ -605,7 +644,8 @@ function Tick()
         local key = table.remove(queue, 1)
         if not key then Finish() return end
         if key == "totals" then job = { name = key, co = coroutine.create(function() local apply = Totals() return type(apply) == "function" and apply() or 0 end) }
-        elseif key == "kinds" then job = { name = key, co = coroutine.create(FixKinds) }
+        elseif key == "drops" then job = { name = key, co = coroutine.create(function() local apply = DropsBefore() return type(apply) == "function" and apply() or 0 end) }
+        elseif key == "kinds2" then job = { name = key, co = coroutine.create(FixKinds) }
         else job = { name = "char:" .. key, co = coroutine.create(function() return N(ImportChar(key, OwnChars()[key])()) end) } end
     end
     startedAt = debugprofilestop and debugprofilestop() or 0
@@ -616,7 +656,7 @@ function Tick()
     elseif coroutine.status(job.co) == "dead" then
         st.done[job.name] = time()
         inserted = inserted + n
-        if job.name == "totals" then ns.Fire("LEDGER_TOTALS") end
+        if job.name == "totals" or job.name == "drops" then ns.Fire("LEDGER_TOTALS") end
         if n > 0 then st.untold = true end   -- (kept: a logout before Finish)
         job = nil
     end
@@ -633,8 +673,9 @@ ns.On("PLAYER_LOGIN", function()
         if #queue == 0 and not Ledger.DB().hv then
             for name in pairs(st.done) do if name:find("^char:") then st.untold = true end end
         end
-        if Open(st, "kinds") then queue[#queue + 1] = "kinds" end
+        if Open(st, "kinds2") then queue[#queue + 1] = "kinds2" end   -- (kinds: 1.4.104, fewer NPCs)
         if Open(st, "totals") then queue[#queue + 1] = "totals" end
+        if Open(st, "drops") then queue[#queue + 1] = "drops" end
         Tick()
     end)
 end)

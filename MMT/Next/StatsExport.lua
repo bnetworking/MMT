@@ -20,6 +20,7 @@ local KINDS = {
     { value = "GOLD_ACC", text = "Gold per day and account" },
     { value = "SOURCES", text = "Gold by source" },
     { value = "KILLS", text = "Kills and deaths by zone and level" },
+    { value = "LOOT", text = "Loot per NPC" },
     { value = "SUMMARY", text = "Kill summary" },
     { value = "JOURNAL", text = "Dungeon Journal" },
     { value = "QUESTS", text = "Quests" },
@@ -112,12 +113,21 @@ function Stats.CSV(kind, scope, sep, days)
         Row("Account", "Character", "What", "NPC", "Type", "Zone", "Instance", "Character level", "Count")
         for field, what in pairs({ kd = "Killed", dd = "Killed by" }) do
             local list = {}
-            Stats.Details(scope, field, function(name, v, zone, level, n, key) list[#list + 1] = { Name(key), name, zone or "", v and v:sub(1, 2) == "i:" and "yes" or "no", level or "", n } end)
+            Stats.Details(scope, field, function(name, v, zone, level, n, key) list[#list + 1] = { Name(key), name, zone or "", v and v:sub(1, 2) == "i:" and "yes" or "no", level or "", n, v } end)
             table.sort(list, function(a, b)
                 for i = 1, 3 do if a[i] ~= b[i] then return a[i] < b[i] end end
                 return tostring(a[5]) < tostring(b[5])
             end)
-            for _, e in ipairs(list) do Row(own, e[1], what, e[2], Stats.KindText(e[2]), e[3], e[4], e[5], e[6]) end
+            for _, e in ipairs(list) do Row(own, e[1], what, e[2], Stats.KindText(e[2], e[7]), e[3], e[4], e[5], e[6]) end
+        end
+    elseif kind == "LOOT" then
+        Row("NPC", "Type", "Kills with loot recorded", "Item", "Item ID", "Times looted", "Count", "Vendor value (gold)", "Partly from the old statistics")
+        for _, e in ipairs(Stats.Npcs(scope, "ALL", "ALL")) do
+            local kills, old, list = Stats.NpcLoot(scope, e[1])
+            local type_ = Stats.KindText(e[1], e.zone)
+            if list.money.times > 0 then Row(e[1], type_, kills, "Money", "", list.money.times, "", Gold(list.money.a), old and "yes" or "") end
+            table.sort(list, function(a, b) if a.times ~= b.times then return a.times > b.times end return a.id < b.id end)
+            for _, i in ipairs(list) do Row(e[1], type_, kills, i.n, i.id, i.times, i.a, i.v and Gold(i.v * i.a), old and "yes" or "") end
         end
     elseif kind == "SUMMARY" then
         Row("Account", "Character", "NPCs", "Rares", "Dungeon bosses", "Big baddies", "Critters", "Deaths", "By gravity", "Different instances", "Instance visits")
@@ -198,7 +208,7 @@ local TAG = "MMTLEDGER1:"
 local BY_CHAR = { "life", "levels", "prof", "qhist" }
 function Stats.Backup()
     local d, chars, n = Ledger.DB(), Data.Roster().chars, 0
-    local t = { v = 1, at = time(), acc = d.acc, chars = chars, zones = d.zones, npcs = d.npcs, npcIds = d.npcIds, xpNeed = d.xpNeed, runs = {} }
+    local t = { v = 1, at = time(), acc = d.acc, chars = chars, zones = d.zones, npcs = d.npcs, npcIds = d.npcIds, xpNeed = d.xpNeed, items = d.items, runs = {} }
     for _, k in ipairs(BY_CHAR) do t[k] = {} end
     for key in pairs(chars) do
         n = n + 1
@@ -227,7 +237,7 @@ function Stats.Restore(text)
     local t = plain and ns.Deserialize(plain)
     if type(t) ~= "table" or type(t.chars) ~= "table" or not tonumber(t.at) then return nil, "The backup could not be read (incomplete copy?)." end
     local d, chars = Ledger.DB(), Data.Roster().chars
-    for _, k in ipairs({ "zones", "npcs", "npcIds", "xpNeed" }) do d[k] = d[k] or {} Fill(d[k], t[k]) end
+    for _, k in ipairs({ "zones", "npcs", "npcIds", "xpNeed", "items" }) do d[k] = d[k] or {} Fill(d[k], t[k]) end
     for _, k in ipairs(BY_CHAR) do d[k] = d[k] or {} end
     local n, kept = 0, 0
     local take = {}

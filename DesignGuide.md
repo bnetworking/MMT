@@ -183,8 +183,11 @@ Inside `build(body)`:
   `M:On("PARTY_LOOT_METHOD_CHANGED", body.Redraw)`.
 - `figures = true` in the tab's definition: it has no settings, the search leaves it out.
 - `MMT.Next.Open(section, tab)` opens the window on a tab, e.g. from a button elsewhere.
-- `MMT.Next.Views(body, { { key, text }, ... }, get, set)`: small buttons at the top left that
-  switch between two or three views of the same tab.
+- `MMT.Next.Views(body, { { key, text }, ... }, get, set, title, tip)`: small buttons at the top
+  left that switch between two or three views of the same tab. Use them instead of a drop-down
+  for that; drop-downs are for filters and longer lists.
+- `MMT.Next.LootTable(panel, left, opts)`: the window with an NPC's loot table (see
+  `Dashboard.lua`).
 - `MMT.Next.Window()` is the window, for side windows that open next to it.
 
 ## Adding a Dashboard tile

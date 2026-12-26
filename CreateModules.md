@@ -444,6 +444,7 @@ characters). `scope` = `"CHAR"` (the one logged in), `"ACCOUNT"` or `"char:<full
 | Function | Returns |
 | --- | --- |
 | `KillTotals(scope)`, `Npcs(scope, kind, zone)`, `KillZones(scope)` | Kills and deaths: sums, per NPC, per zone |
+| `NpcLoot(scope, name)`, `Looted(scope)` | What an NPC dropped for these characters; gold value per NPC |
 | `Zones(scope)`, `Visits(scope)`, `Journal(scope, "i:<map>")` | Per zone; instance visits (180 days); an instance's visits and bosses |
 | `Quests(scope)`, `LevelRows(key)`, `SkillUps(scope, prof)` | Quests completed, what each level took, profession skill-ups |
 | `GoldSources(account id or "ALL")`, `GoldSeries(...)` | Gold per source; per day |

@@ -13,7 +13,7 @@ local W, ROW_H = Next.PAGE_W, 20
 local WHITE, GREY, MUTED = { 1, 1, 1 }, { 0.5, 0.5, 0.5 }, Kit.MUTED
 local Money = Data.Money
 
-local PICK = { scope = "CHAR", accounts = "ALL", gold = "OVERVIEW", guildBank = false, kind = "ALL", zone = "ALL", zones = "ZONES", junk = true, prof = "ALL" }
+local PICK = { scope = "CHAR", accounts = "ALL", gold = "OVERVIEW", guildBank = false, kind = "ALL", zone = "ALL", zones = "ZONES", junk = true, prof = "ALL", lootOf = "OWN" }
 local function S()
     MMTDB.next = MMTDB.next or {}
     MMTDB.next.stats = MMTDB.next.stats or {}
@@ -44,8 +44,8 @@ local function Signed(copper) return (copper < 0 and "-" or "") .. Money(math.ab
 local function When(t) return date("%Y-%m-%d %H:%M", t) end
 local function Ago(at) return SecondsToTime(math.max(60, time() - at), true) end
 
--- small buttons that switch what a tab shows: list = { { key, text }, ... }
-function Next.Views(parent, list, get, set)
+-- small buttons that switch what a tab shows: list = { { key, text }, ... }; title, tip: their tooltip
+function Next.Views(parent, list, get, set, title, tip)
     local f = CreateFrame("Frame", nil, parent)
     f:SetPoint("TOPLEFT")
     f:SetHeight(UI.ROW - 2)
@@ -55,6 +55,7 @@ function Next.Views(parent, list, get, set)
         b:SetWidth(math.max(60, (b.label:GetStringWidth() or 0) + 22))
         b:SetPoint("LEFT", x, 0)
         x = x + b:GetWidth() + 4
+        if title then UI.Tooltip(b, title, tip) end
         all[i] = b
     end
     f:SetWidth(x)
@@ -238,7 +239,7 @@ end }, function(b)
             end
         end
         if #rows > 0 then
-            table.insert(rows, 1, { "Total", Money(sum[1]), Money(sum[2]), Money(sum[3]), own and Money(sum[4]) or "-", color = WHITE, first = WHITE })
+            table.insert(rows, 1, { "Total", Money(sum[1]), Money(sum[2]), Money(sum[3]), own and Money(sum[4]) or "-", color = WHITE, first = WHITE, pin = 1 })
         end
         b.src[side]:Fill(rows, side == "e" and "Nothing earned in this time." or "Nothing spent in this time.")
     end
@@ -251,7 +252,7 @@ end)
 ---------------------------------------------------------------------------
 -- Kills
 ---------------------------------------------------------------------------
-local LEFT_W, RIGHT_X = 394, 404
+local LEFT_W, RIGHT_X = 428, 438
 Tab({ key = "kills", title = "Kills", desc = "Everything killed since tracking began. This account's characters only, not shared with the team.", build = function(b)
     b.scope = ScopeBox(b)
     b.scope:SetPoint("TOPLEFT")
@@ -264,16 +265,16 @@ Tab({ key = "kills", title = "Kills", desc = "Everything killed since tracking b
         { "gravity", "By gravity", { 0.6, 0.8, 1 }, "Deaths right after a fall." },
         { "critter", "Cuddly kills", { 0.5, 1, 0.55 }, "Rabbits, squirrels, toads... They had it coming.", "Interface\\Icons\\Spell_Nature_Polymorph" },
     })
-    local kind = UI.Dropdown(b, 193, "Type", Stats.KINDS, function() return S().kind end, function(v) S().kind = v end)
+    local kind = UI.Dropdown(b, 200, "Type", Stats.KINDS, function() return S().kind end, function(v) S().kind = v end)
     kind:SetPoint("TOPLEFT", 0, -96)
-    local zone = UI.Dropdown(b, 193, "Zone", function()
+    local zone = UI.Dropdown(b, 220, "Zone", function()
         local l = { { value = "ALL", text = "All zones" } }
         for _, z in ipairs(Stats.KillZones(S().scope)) do l[#l + 1] = { value = z.value, text = z.text } end
         table.sort(l, function(x, y) if x.value == "ALL" or y.value == "ALL" then return x.value == "ALL" and y.value ~= "ALL" end return x.text < y.text end)
         return l
     end, function() return S().zone end, function(v) S().zone = v end)
-    zone:SetPoint("TOPLEFT", 201, -96)
-    b.npcs = Next.Table(b, LEFT_W, { { "NPC", 0 }, { "Type", 176 }, { "Kills", 262 }, { "Killed you", 316 }, noAction = true }, 20, true, true)
+    zone:SetPoint("TOPLEFT", 208, -96)
+    b.npcs = Next.Table(b, LEFT_W, { { "NPC", 0 }, { "Type", 150 }, { "Kills", 226 }, { "Killed you", 276 }, { "Looted", 350 }, noAction = true }, 20, true, true)
     b.npcs:SetPoint("TOPLEFT", 0, -136)
     -- the Dungeon Journal
     local t = Kit.GroupTile(b, { title = "Dungeon Journal", icon = "Interface\\Icons\\INV_Misc_Book_11", x = RIGHT_X, y = -96, w = W - RIGHT_X, h = 326 })
@@ -286,12 +287,34 @@ Tab({ key = "kills", title = "Kills", desc = "Everything killed since tracking b
     b.visits:SetJustifyH("LEFT")
     b.visits:SetSpacing(4)
     b.visits:SetTextColor(MUTED[1], MUTED[2], MUTED[3])
-    b.bosses = Next.Table(t, tw, { { "Boss", 0 }, { "Killed", 230 }, { "Killed you", 296 }, noAction = true }, 7, true, true)
+    b.bosses = Next.Table(t, tw, { { "Boss", 0 }, { "Killed", 200 }, { "Killed you", 262 }, noAction = true }, 7, true, true)
     b.bosses:SetPoint("TOPLEFT", 10, -138)
     -- zones
     Head(b, "Zones with the most kills", RIGHT_X, -432)
-    b.top = Next.Table(b, W - RIGHT_X, { { "Zone", 0 }, { "Kills", 296 }, noAction = true }, 5, true, true)
+    b.top = Next.Table(b, W - RIGHT_X, { { "Zone", 0 }, { "Kills", 276 }, noAction = true }, 5, true, true)
     b.top:SetPoint("TOPLEFT", RIGHT_X, -450)
+    -- the loot table of an NPC clicked, over the right half
+    local OLD = "Includes loot from the old MMT statistics (%s). Its kills aren't known, so it doesn't count for the drop rate."
+    local function Old(old) return old and OLD:format("up to 30 days before the import") or nil end
+    local function Team() return S().lootOf == "TEAM" end
+    local host = CreateFrame("Frame", nil, b)   -- (what the drawer lies over)
+    host:SetPoint("TOPLEFT")
+    host:SetSize(W, Kit.HEIGHT)
+    host:SetFrameLevel(b:GetFrameLevel())
+    host.top, host.panelH = -96, Kit.HEIGHT
+    b.loot = Next.LootTable(host, false, { width = W - RIGHT_X, rows = 15, source = {
+        choice = { list = { { value = "OWN", text = "The characters picked" }, { value = "TEAM", text = "Whole team, last 30 instances" } },
+            get = function() return S().lootOf end, set = function(v) S().lootOf = v end },
+        NpcLoot = function(name)
+            if Team() then return Ledger.NpcLoot(name) end
+            local kills, old, list = Stats.NpcLoot(S().scope, name)
+            return kills, 0, list, kills > 0 and ("Kills with their loot recorded: |cffffffff%s|r"):format(Num(kills)) or "Not killed since its loot is recorded.", Old(old)
+        end,
+        ItemDrops = function(id)
+            if Team() then return Ledger.ItemDrops(id) end
+            local kills, list, old = Stats.ItemDrops(S().scope, id)
+            return kills, list, Old(old)
+        end } })
 end }, function(b)
     local scope = b.scope and S().scope
     for key, n in pairs(Stats.KillTotals(scope)) do b.boxes[key].number:SetText(Num(n)) end
@@ -300,12 +323,19 @@ end }, function(b)
     for _, z in ipairs(zones) do if z.value == S().zone then known = true end end
     if not known then S().zone = "ALL" end   -- (another character)
     local rows = {}
+    local looted = Stats.Looted(scope)
     for i, e in ipairs(Stats.Npcs(scope, S().kind, S().zone)) do
-        local kind = Stats.KindText(e[1])
-        rows[i] = { e[1], kind, Num(e[2]), e[3] > 0 and Num(e[3]) or "", first = e[1] == "(unknown NPC)" and GREY or WHITE, sort = { e[1], kind, e[2], e[3] },
-            tt = e[1] == "(unknown NPC)" and function(t) t:SetText("Unknown NPCs", 1, 1, 1) t:AddLine("In instances the game hides the names of dying NPCs. The name is known once a corpse is looted.", 0.8, 0.8, 0.8, true) end or nil }
+        local kind, gold, unknown = Stats.KindText(e[1], e.zone), looted[e[1]] or 0, e[1] == Stats.UNKNOWN
+        if unknown then kind = "" end
+        rows[i] = { e[1], kind, Num(e[2]), e[3] > 0 and Num(e[3]) or "", gold > 0 and (Money(gold):gsub(" %d+c$", "")) or "", first = unknown and GREY or WHITE, sort = { e[1], kind, e[2], e[3], gold },
+            pin = unknown and -1 or nil,
+            onClick = not unknown and function() b.loot.Show({ e[1] }, e[1]) end or nil,
+            clickTip = "Click for its loot table\nLooted: coins and the vendor value of its items, by the characters picked"
+                .. (kind == "?" and "\nIts type isn't known yet: target it once and MMT learns it" or ""),
+            tt = unknown and function(t) t:SetText("Unknown NPCs", 1, 1, 1) t:AddLine("In instances the game hides the names of dying NPCs. The name is known once a corpse is looted.", 0.8, 0.8, 0.8, true) end or nil }
     end
     b.npcs:Fill(rows, "No kills recorded yet.")
+    b.loot.Refresh()
     rows = {}
     for i, z in ipairs(zones) do rows[i] = { z.text .. (z.value:sub(1, 2) == "i:" and " |cff888888(instance)|r" or ""), Num(z.n), first = WHITE, sort = { z.text, z.n } } end
     b.top:Fill(rows, "No kills recorded yet.")
@@ -421,7 +451,7 @@ end }, function(b)
         local most
         for z, n in pairs(zones) do if not most or n > zones[most] or (n == zones[most] and z < most) then most = z end end
         local F = average and Avg or Num
-        table.insert(rows, 1, { "All", Duration(sum.t), "", F(sum.q), F(sum.k), F(sum.d), F(sum.i), F(sum.pf), most or "", color = A, first = A })
+        table.insert(rows, 1, { "All", Duration(sum.t), "", F(sum.q), F(sum.k), F(sum.d), F(sum.i), F(sum.pf), most or "", color = A, first = A, pin = 1 })
     end
     b.list:Fill(rows, "No levels recorded yet.")
     b.note:SetText(average and "Average per level of the characters that finished it. Time counts while logged in."

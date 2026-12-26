@@ -258,11 +258,12 @@ end
 ---------------------------------------------------------------------------
 Stats.KINDS = { { value = "ALL", text = "All kills" }, { value = "rare", text = "Rares" }, { value = "dboss", text = "Dungeon bosses" },
     { value = "big", text = "Big baddies" }, { value = "critter", text = "Critters" } }
-function Stats.KindText(name)
+-- the type of an NPC as text; zone (a zone value): where it was met; "?" = not known
+function Stats.KindText(name, zone)
     local kinds, class = Ledger.NpcKind(name)
-    if kinds.big then return "Big baddie" elseif kinds.dboss then return "Dungeon boss" elseif kinds.critter then return "Critter" end
-    class = (class and class ~= "normal") and class or ns.NpcRank and ns.NpcRank(nil, name)
-    return ({ elite = "Elite", rareelite = "Rare elite", rare = "Rare", worldboss = "World boss" })[class or ""] or ""
+    if kinds.big then return "Big baddie" elseif kinds.dboss then return "Boss" elseif kinds.critter then return "Critter" end
+    class = (class and class ~= "normal") and class or ns.NpcRank and ns.NpcRank(nil, name, zone) or class
+    return ({ elite = "Elite", rareelite = "Rare elite", rare = "Rare", worldboss = "World boss", normal = "Normal" })[class or ""] or "?"
 end
 local function IsKind(name, kind) return kind == "ALL" or not kind or (Ledger.NpcKind(name))[kind] == true end
 -- { all, rare, dboss, big, critter, deaths, gravity }
@@ -295,7 +296,9 @@ local function Details(scope, field, fn)
     end
 end
 Stats.Details = Details
--- every NPC: { { name, kills, deaths by it }, ... }, most kills first (zone: "ALL" or a zone value)
+Stats.UNKNOWN = "(unknown NPC)"
+-- every NPC: { { name, kills, deaths by it, zone = where most of the kills were }, ... }, most kills
+-- first, the unknown ones last (zone: "ALL" or a zone value)
 function Stats.Npcs(scope, kind, zone)
     local by, out = {}, {}
     local function Add(name, i, n)
@@ -313,12 +316,85 @@ function Stats.Npcs(scope, kind, zone)
         Details(scope, "kd", function(name, v, _, _, n) if v == zone then Add(name, 2, n) end end)
         Details(scope, "dd", function(name, v, _, _, n) if v == zone then Add(name, 3, n) end end)
     end
+    if zone == "ALL" then
+        local most = {}
+        Details(scope, "kd", function(name, v, _, _, n)
+            local m = v and by[name] and (most[name] or {})
+            if not m then return end
+            most[name] = m
+            m[v] = (m[v] or 0) + n
+        end)
+        for name, m in pairs(most) do
+            local e = by[name]
+            for v, n in pairs(m) do if not e.zone or n > m[e.zone] or (n == m[e.zone] and v < e.zone) then e.zone = v end end
+        end
+    else for _, e in ipairs(out) do e.zone = zone end end
     table.sort(out, function(a, b)
+        if (a[1] == Stats.UNKNOWN) ~= (b[1] == Stats.UNKNOWN) then return b[1] == Stats.UNKNOWN end
         if a[2] ~= b[2] then return a[2] > b[2] end
         if a[3] ~= b[3] then return a[3] > b[3] end
         return a[1] < b[1]
     end)
     return out
+end
+-- what the NPCs dropped for the characters (Ledger.Drops): fn(name, record, old = from the old Statistics)
+local function EachDrop(scope, fn)
+    for _, key in ipairs(Scoped(scope)) do
+        local l = Life(key)
+        for name, x in pairs(T(l.nl)) do fn(name, x, false) end
+        for name, x in pairs(T(T(l.before).nl)) do fn(name, x, true) end
+    end
+end
+local function Price(id) return N(T(T(Ledger.DB().items)[id]).v) end
+-- { [name] = copper }: coins and the items' vendor value
+function Stats.Looted(scope)
+    local out = {}
+    EachDrop(scope, function(name, x)
+        local sum = N(x.m)
+        for id, n in pairs(T(x.i)) do sum = sum + n % 1e6 * Price(id) end
+        out[name] = (out[name] or 0) + sum
+    end)
+    return out
+end
+-- the loot table of an NPC (as Ledger.NpcLoot): kills, whether some of it is from the old
+-- Statistics, { money = { times, a }, { id, n, q, v, times, a, new = times without the old ones }, ... }
+function Stats.NpcLoot(scope, name)
+    local kills, old, by, list = 0, false, {}, { money = { times = 0, a = 0, new = 0 } }
+    EachDrop(scope, function(who, x, before)
+        if who ~= name then return end
+        kills = kills + N(x.k)
+        if before then old = true end
+        list.money.times, list.money.a = list.money.times + N(x.mt), list.money.a + N(x.m)
+        if not before then list.money.new = list.money.new + N(x.mt) end
+        for id, n in pairs(T(x.i)) do
+            local it = T(T(Ledger.DB().items)[id])
+            local e = by[id]
+            if not e then e = { id = id, n = it.n, q = it.q, v = it.v, times = 0, a = 0, new = 0 } by[id] = e list[#list + 1] = e end
+            local times = math.floor(n / 1e6)
+            e.times, e.a = e.times + times, e.a + n % 1e6
+            if not before then e.new = e.new + times end
+        end
+    end)
+    return kills, old, list
+end
+-- the NPCs an item dropped from: kills of them all, { { n, kills, times, a, new, zones }, ... }, old
+function Stats.ItemDrops(scope, id)
+    local by, out, all, old = {}, {}, 0, false
+    EachDrop(scope, function(name, x, before)
+        local n = T(x.i)[id]
+        if not n then return end
+        local e = by[name]
+        if not e then e = { n = name, kills = 0, times = 0, a = 0, new = 0, zones = {} } by[name] = e out[#out + 1] = e end
+        local times = math.floor(n / 1e6)
+        e.times, e.a = e.times + times, e.a + n % 1e6
+        if before then old = true else e.new = e.new + times end
+    end)
+    EachDrop(scope, function(name, x) if by[name] then by[name].kills = by[name].kills + N(x.k) all = all + N(x.k) end end)
+    local seen = {}
+    Details(scope, "kd", function(name, v, text) if by[name] and v and not seen[name .. v] then seen[name .. v] = true table.insert(by[name].zones, text) end end)
+    for _, e in ipairs(out) do if #e.zones == 0 then e.zones[1] = "?" end end
+    table.sort(out, function(a, b) if a.times ~= b.times then return a.times > b.times end return a.n < b.n end)
+    return all, out, old
 end
 -- zones with kills: { { value, text, n }, ... }, most kills first
 function Stats.KillZones(scope)

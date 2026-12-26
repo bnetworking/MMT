@@ -155,7 +155,7 @@ local function Tile(parent, label)
 end
 
 -- columns: { { title, x }, ... }; Fill(rows): row = { "cell", ..., color = {r,g,b}, first = {r,g,b},
--- sort = { value per column }, tt = function(GameTooltip): the row's tooltip }. sortable: clicking a heading sorts by it, ascending,
+-- sort = { value per column }, pin = 1 / -1: always first / last, tt = function(GameTooltip): the row's tooltip }. sortable: clicking a heading sorts by it, ascending,
 -- then descending, then back to the order the rows came in.
 -- Nested rows: a row with children = { row, ... } and an id gets a + in front; a click on
 -- it shows its children below (indented; sorted by the same column), another hides them.
@@ -308,6 +308,7 @@ local function Table(parent, width, columns, maxRows, sortable, scroll)
             local sorted = {}
             for i, e in ipairs(from) do sorted[i] = e end
             table.sort(sorted, function(a, b)
+                if (a.pin or 0) ~= (b.pin or 0) then return (a.pin or 0) > (b.pin or 0) end
                 local x, y = a.sort and a.sort[col], b.sort and b.sort[col]
                 if type(x) == "string" then x = x:lower() end
                 if type(y) == "string" then y = y:lower() end
@@ -429,17 +430,18 @@ local function QuickChecks(parent, width, list)
 end
 -- a drawer over the right (or left) half of a panel: d.title, d.width (for its content, from
 -- (14, -44) down), d:Open(), d:Close(), d.onToggle(open). One open at a time.
-local function Drawer(p, left)
+local function Drawer(p, left, width)
+    width = width or HALF + 10
     local d = CreateFrame("Frame", nil, p)
     d:SetFrameLevel(p:GetFrameLevel() + 40)
-    d:SetSize(HALF + 10, PANEL_H + p.top)
+    d:SetSize(width, (p.panelH or PANEL_H) + p.top)
     d:SetPoint(left and "TOPLEFT" or "TOPRIGHT", 0, p.top)
     d:EnableMouse(true)
     d:EnableMouseWheel(true)   -- (the table below doesn't scroll along)
     d:SetScript("OnMouseWheel", function() end)
     UI.Fill(d, 0.07, 0.07, 0.08, 1)
     UI.Border(d, A[1], A[2], A[3], 0.5)
-    d.width = HALF + 10 - 28
+    d.width = width - 28
     d.title = UI.Label(d, "", "GameFontNormalLarge")
     d.title:SetPoint("TOPLEFT", 14, -12)
     d.title:SetTextColor(1, 1, 1)
@@ -500,6 +502,138 @@ local function Panel(parent, title, quick)
         function p:RefreshQuick() if d and d:IsShown() then d.content:Refresh() end end
     end
     return p
+end
+
+-- the loot table of an NPC, over the half where nothing was clicked: an NPC's opens on
+-- the left, an item's (of the NPC it dropped from; several: a dropdown) on the right.
+-- In it a click on an item shows every NPC that dropped it, a click on one of those its
+-- loot table; "Back" goes the same way back.
+-- p: the panel (p.top = where its content starts). opts, optional: width of the drawer; rows of its table; source =
+-- another source of the drops: { NpcLoot(name) -> kills, seen, list, text over the table, note
+-- below it, ItemDrops(id), choice = { list, get, set } (a drop-down over the table) }
+function Next.LootTable(p, left, opts)
+    local v = {}
+    opts = opts or {}
+    local L = opts.source or ns.Ledger
+    local drawer, drops, killText, pick, choice, note
+    local names, name, key
+    local item          -- { id, text }: the NPCs of this item are shown instead
+    local by, back      -- their table, the Back button
+    local trail = {}    -- what was shown before: { names, name, item }, ...
+    local Fill
+    local function Go(newNames, newName, newItem)
+        trail[#trail + 1] = { names, name, item }
+        names, name, item = newNames, newName, newItem
+        drops.offset, by.offset = 0, 0
+        Fill()
+    end
+    local function FillNpcs()
+        local kills, list, below = L.ItemDrops(item.id)
+        note:SetText(type(below) == "string" and below or "")
+        drawer.title:SetText(item.text)
+        killText:SetText(("Total kills: |cffffffff%d|r   |cff888888(%s)|r"):format(kills,
+            #list == 1 and "of the NPC that dropped it" or ("of the %d NPCs that dropped it"):format(#list)))
+        local rows = {}
+        for i, e in ipairs(list) do
+            local pct = e.kills > 0 and e.new ~= 0 and math.min(100, (e.new or e.times) / e.kills * 100) or nil
+            rows[i] = { e.n, tostring(e.times), pct and (pct < 10 and pct % 1 ~= 0 and ("%.1f%%"):format(pct) or ("%.0f%%"):format(pct)) or "|cff888888-|r",
+                e.zones[1] .. (#e.zones > 1 and ("|cff888888 +%d|r"):format(#e.zones - 1) or ""),
+                first = { 1, 1, 1 }, sort = { e.n, e.times, pct or 0, e.zones[1] },
+                onClick = function() Go({ e.n }, e.n) end,
+                clickTip = ("%d looted from %d of %d kills"):format(e.a, e.times, e.kills)
+                    .. (#e.zones > 1 and "\nIn: " .. table.concat(e.zones, ", ") or "") .. "\nClick for its loot table" }
+        end
+        by:Fill(rows, "No NPC recorded with it.")
+    end
+    local waiting   -- item names / prices asked for: filled again a moment later
+    function Fill(again)
+        back:SetShown(#trail > 0)
+        drops:SetShown(item == nil)
+        by:SetShown(item ~= nil)
+        if choice then choice:SetShown(item == nil) choice.Refresh() end
+        note:SetText("")
+        if item then pick:Hide() FillNpcs() return end
+        local kills, seen, list, over, below = L.NpcLoot(name)
+        drawer.title:SetText(name)
+        killText:SetText(over or ("Total kills: |cffffffff%d|r   |cff888888(in the last %d instance%s with it)|r"):format(kills, seen, seen == 1 and "" or "s"))
+        pick:SetShown(#names > 1)
+        pick.Refresh()
+        drops:ClearAllPoints()
+        drops:SetPoint("TOPLEFT", 14, #names > 1 and -86 or choice and -88 or -58)
+        note:SetText(below or "")
+        local rows, missing = {}, false
+        local function Row(text, times, worth, sortName, new)
+            local pct = kills > 0 and new ~= 0 and math.min(100, (new or times) / kills * 100) or nil
+            local row = { text, tostring(times), pct and (pct < 10 and pct % 1 ~= 0 and ("%.1f%%"):format(pct) or ("%.0f%%"):format(pct)) or "|cff888888-|r",
+                worth and worth > 0 and Money(worth) or "|cff888888-|r", sort = { sortName, times, pct or 0, worth or 0 } }
+            rows[#rows + 1] = row
+            return row
+        end
+        if list.money.times > 0 then Row("|cffffd100Money|r", list.money.times, list.money.a, "money", list.money.new) end
+        local GetInfo = C_Item and C_Item.GetItemInfo
+        for _, e in ipairs(list) do
+            if GetInfo and (not e.n or not e.v) then
+                -- (the game's own item data: name, quality, vendor price)
+                local ok, n, _, q, _, _, _, _, _, _, _, price = pcall(GetInfo, e.id)
+                if ok and n then e.n, e.q, e.v = e.n or n, e.q or q, e.v or price else missing = true end
+            end
+            local text = Next.FeedText.Item({ s = e.id, n = e.n, q = e.q, a = 1 }):gsub("^1 x ", "")
+            local row = Row(text, e.times, e.v and e.v * e.a, e.n or "", e.new)
+            row.link, row.linkTip = "item:" .. e.id, ("%d looted from %d corpses\nClick to see every NPC that dropped it"):format(e.a, e.times)
+            row.onClick = function() Go(nil, nil, { id = e.id, text = text }) end
+        end
+        table.sort(rows, function(a, b) if a.sort[2] ~= b.sort[2] then return a.sort[2] > b.sort[2] end return tostring(a.sort[1]) < tostring(b.sort[1]) end)
+        drops:Fill(rows, "No loot recorded from it yet.")
+        if missing and not again and not waiting then
+            waiting = true
+            C_Timer.After(1.5, function() waiting = false if drawer:IsShown() then Fill(true) end end)
+        end
+    end
+    -- list: the NPCs to choose from; id: what was clicked (again: closes it)
+    function v.Show(list, id)
+        if not drawer then
+            drawer = Drawer(p, left, opts.width)
+            killText = UI.Label(drawer, "")
+            killText:SetPoint("TOPLEFT", 14, -38)
+            killText:SetTextColor(0.75, 0.75, 0.75)
+            killText:SetWidth(drawer.width - 60)
+            killText:SetJustifyH("LEFT")
+            killText:SetWordWrap(false)
+            pick = UI.Dropdown(drawer, drawer.width, "Dropped by", function()
+                local l = {}
+                for i, n in ipairs(names or {}) do l[i] = { value = n, text = n } end
+                return l
+            end, function() return name end, function(n) name = n Fill() end)
+            pick:SetPoint("TOPLEFT", 14, -56)
+            local w = drawer.width
+            drops = Table(drawer, w, { { "Item", 0 }, { "Times", w - 200 }, { "% drop", w - 155 }, { "Vendor worth", w - 100 }, noAction = true }, opts.rows or 17, true, true)
+            note = UI.Label(drawer, "")
+            note:SetPoint("BOTTOMLEFT", 14, 12)
+            note:SetWidth(w)
+            note:SetJustifyH("LEFT")
+            note:SetTextColor(AMBER[1], AMBER[2], AMBER[3])
+            if L.choice then
+                choice = UI.Dropdown(drawer, w, "Loot of", L.choice.list, L.choice.get, function(x) L.choice.set(x) drops.offset = 0 Fill() end)
+                choice:SetPoint("TOPLEFT", 14, -58)
+            end
+            by = Table(drawer, w, { { "NPC", 0 }, { "Times", w - 220 }, { "% drop", w - 175 }, { "Zone", w - 123 }, noAction = true }, opts.rows or 18, true, true)
+            by:SetPoint("TOPLEFT", 14, -58)
+            back = UI.TextButton(drawer, "<  Back", function()
+                local t = table.remove(trail)
+                if t then names, name, item = t[1], t[2], t[3] Fill() end
+            end, 60)
+            back:SetPoint("TOPRIGHT", -8, -32)
+        end
+        -- the same line again closes it (after following links: back to that line first)
+        if drawer:IsShown() and key == id and #trail == 0 then drawer:Close() return end
+        names, name, key, item = list, list[1], id, nil
+        trail = {}
+        drops.offset = 0
+        Fill()
+        drawer:Open()
+    end
+    function v.Refresh() if drawer and drawer:IsShown() then Fill() end end
+    return v
 end
 
 ---------------------------------------------------------------------------
@@ -1136,14 +1270,12 @@ Def({ key = "gold", label = "Total gold",
         local S = Stats()
         local p = Panel(parent, "Gold, loot and goblins", GoldQuickSettings)
         local aggregate = "PROFILE"
-        local agg = UI.Dropdown(p, 210, "Aggregate by", {
-            { value = "PROFILE", text = "Profile" },
-            { value = "ACCOUNT", text = "Account" },
-            { value = "CHAR", text = "Characters" },
-        }, function() return aggregate end, function(v) aggregate = v p:Refresh() end)
+        local agg = Next.Views(p, { { "PROFILE", "Profile" }, { "ACCOUNT", "Account" }, { "CHAR", "Characters" } },
+            function() return aggregate end, function(v) aggregate = v p:Refresh() end,
+            "Profile / Account: one row each with its gold, Reals, earned and spent added up; click it (+) to see its characters. The chart shows a column per day; for a single day or the session one per profile or account. Characters: one row each.")
+        agg:ClearAllPoints()
         agg:SetPoint("RIGHT", p.quickBtn, "LEFT", -8, 0)
         agg:SetShown(S ~= nil)
-        UI.Tooltip(agg, "Aggregate by", "Profile / Account: one row each with its gold, Reals, earned and spent added up; click it (+) to see its characters. The chart shows a column per day; for a single day or the session one per profile or account. Characters: one row each.")
 
         local top = p.top
         -- one table per view (Characters / by account / by profile), the one in use is shown;
@@ -1647,119 +1779,7 @@ Def({ key = "instances", label = "Instances this hour",
             return t
         end
         local npcXP, npcNoXP = Npcs("XP"), Npcs("Items")
-        -- the loot table of an NPC, over the half where nothing was clicked: an NPC's opens on
-        -- the left, an item's (of the NPC it dropped from; several: a dropdown) on the right.
-        -- In it a click on an item shows every NPC that dropped it, a click on one of those its
-        -- loot table; "Back" goes the same way back.
-        local function LootTable(left)
-            local v = {}
-            local drawer, drops, killText, pick
-            local names, name, key
-            local item          -- { id, text }: the NPCs of this item are shown instead
-            local by, back      -- their table, the Back button
-            local trail = {}    -- what was shown before: { names, name, item }, ...
-            local Fill
-            local function Go(newNames, newName, newItem)
-                trail[#trail + 1] = { names, name, item }
-                names, name, item = newNames, newName, newItem
-                drops.offset, by.offset = 0, 0
-                Fill()
-            end
-            local function FillNpcs()
-                local kills, list = L.ItemDrops(item.id)
-                drawer.title:SetText(item.text)
-                killText:SetText(("Total kills: |cffffffff%d|r   |cff888888(%s)|r"):format(kills,
-                    #list == 1 and "of the NPC that dropped it" or ("of the %d NPCs that dropped it"):format(#list)))
-                local rows = {}
-                for i, e in ipairs(list) do
-                    local pct = e.kills > 0 and math.min(100, e.times / e.kills * 100) or nil
-                    rows[i] = { e.n, tostring(e.times), pct and (pct < 10 and pct % 1 ~= 0 and ("%.1f%%"):format(pct) or ("%.0f%%"):format(pct)) or "|cff888888-|r",
-                        e.zones[1] .. (#e.zones > 1 and ("|cff888888 +%d|r"):format(#e.zones - 1) or ""),
-                        first = { 1, 1, 1 }, sort = { e.n, e.times, pct or 0, e.zones[1] },
-                        onClick = function() Go({ e.n }, e.n) end,
-                        clickTip = ("%d looted from %d of %d kills"):format(e.a, e.times, e.kills)
-                            .. (#e.zones > 1 and "\nIn: " .. table.concat(e.zones, ", ") or "") .. "\nClick for its loot table" }
-                end
-                by:Fill(rows, "No NPC recorded with it.")
-            end
-            local waiting   -- item names / prices asked for: filled again a moment later
-            function Fill(again)
-                back:SetShown(#trail > 0)
-                drops:SetShown(item == nil)
-                by:SetShown(item ~= nil)
-                if item then pick:Hide() FillNpcs() return end
-                local kills, seen, list = L.NpcLoot(name)
-                drawer.title:SetText(name)
-                killText:SetText(("Total kills: |cffffffff%d|r   |cff888888(in the last %d instance%s with it)|r"):format(kills, seen, seen == 1 and "" or "s"))
-                pick:SetShown(#names > 1)
-                pick.Refresh()
-                drops:ClearAllPoints()
-                drops:SetPoint("TOPLEFT", 14, #names > 1 and -86 or -58)
-                local rows, missing = {}, false
-                local function Row(text, times, worth, sortName)
-                    local pct = kills > 0 and math.min(100, times / kills * 100) or nil
-                    local row = { text, tostring(times), pct and (pct < 10 and pct % 1 ~= 0 and ("%.1f%%"):format(pct) or ("%.0f%%"):format(pct)) or "|cff888888-|r",
-                        worth and worth > 0 and Money(worth) or "|cff888888-|r", sort = { sortName, times, pct or 0, worth or 0 } }
-                    rows[#rows + 1] = row
-                    return row
-                end
-                if list.money.times > 0 then Row("|cffffd100Money|r", list.money.times, list.money.a, "money") end
-                local GetInfo = C_Item and C_Item.GetItemInfo
-                for _, e in ipairs(list) do
-                    if GetInfo and (not e.n or not e.v) then
-                        -- (the game's own item data: name, quality, vendor price)
-                        local ok, n, _, q, _, _, _, _, _, _, _, price = pcall(GetInfo, e.id)
-                        if ok and n then e.n, e.q, e.v = e.n or n, e.q or q, e.v or price else missing = true end
-                    end
-                    local text = Next.FeedText.Item({ s = e.id, n = e.n, q = e.q, a = 1 }):gsub("^1 x ", "")
-                    local row = Row(text, e.times, e.v and e.v * e.a, e.n or "")
-                    row.link, row.linkTip = "item:" .. e.id, ("%d looted from %d corpses\nClick to see every NPC that dropped it"):format(e.a, e.times)
-                    row.onClick = function() Go(nil, nil, { id = e.id, text = text }) end
-                end
-                table.sort(rows, function(a, b) if a.sort[2] ~= b.sort[2] then return a.sort[2] > b.sort[2] end return tostring(a.sort[1]) < tostring(b.sort[1]) end)
-                drops:Fill(rows, "No loot recorded from it yet.")
-                if missing and not again and not waiting then
-                    waiting = true
-                    C_Timer.After(1.5, function() waiting = false if drawer:IsShown() then Fill(true) end end)
-                end
-            end
-            -- list: the NPCs to choose from; id: what was clicked (again: closes it)
-            function v.Show(list, id)
-                if not drawer then
-                    drawer = Drawer(p, left)
-                    killText = UI.Label(drawer, "")
-                    killText:SetPoint("TOPLEFT", 14, -38)
-                    killText:SetTextColor(0.75, 0.75, 0.75)
-                    killText:SetWidth(drawer.width - 60)
-                    killText:SetJustifyH("LEFT")
-                    killText:SetWordWrap(false)
-                    pick = UI.Dropdown(drawer, drawer.width, "Dropped by", function()
-                        local l = {}
-                        for i, n in ipairs(names or {}) do l[i] = { value = n, text = n } end
-                        return l
-                    end, function() return name end, function(n) name = n Fill() end)
-                    pick:SetPoint("TOPLEFT", 14, -56)
-                    drops = Table(drawer, drawer.width, { { "Item", 0 }, { "Times", 172 }, { "% drop", 217 }, { "Vendor worth", 272 }, noAction = true }, 17, true, true)
-                    by = Table(drawer, drawer.width, { { "NPC", 0 }, { "Times", 152 }, { "% drop", 197 }, { "Zone", 249 }, noAction = true }, 18, true, true)
-                    by:SetPoint("TOPLEFT", 14, -58)
-                    back = UI.TextButton(drawer, "<  Back", function()
-                        local t = table.remove(trail)
-                        if t then names, name, item = t[1], t[2], t[3] Fill() end
-                    end, 60)
-                    back:SetPoint("TOPRIGHT", -8, -32)
-                end
-                -- the same line again closes it (after following links: back to that line first)
-                if drawer:IsShown() and key == id and #trail == 0 then drawer:Close() return end
-                names, name, key, item = list, list[1], id, nil
-                trail = {}
-                drops.offset = 0
-                Fill()
-                drawer:Open()
-            end
-            function v.Refresh() if drawer and drawer:IsShown() then Fill() end end
-            return v
-        end
-        local npcLoot, itemLoot = LootTable(true), LootTable(false)
+        local npcLoot, itemLoot = Next.LootTable(p, true), Next.LootTable(p, false)
         -- the instances compared, over every recorded run: for gold or for XP
         local mode   -- "GOLD" | "XP" once chosen; until then by the character's level
         local function Mode()
@@ -1767,8 +1787,7 @@ Def({ key = "instances", label = "Instances this hour",
             local level = ns.Safe(UnitLevel, "player")
             return (not ns.IsSecret(level) and (tonumber(level) or 0) >= 60) and "GOLD" or "XP"
         end
-        local compare = UI.Dropdown(p, 220, "Compare", { { value = "GOLD", text = "Gold Making" }, { value = "XP", text = "Leveling" } },
-            Mode, function(v) mode = v p:Refresh() end)
+        local compare = Next.Views(p, { { "GOLD", "Gold Making" }, { "XP", "Leveling" } }, Mode, function(v) mode = v p:Refresh() end)
         local compareNote = UI.Label(p, "")
         compareNote:SetPoint("LEFT", compare, "RIGHT", 10, 0)
         compareNote:SetTextColor(0.55, 0.55, 0.55)

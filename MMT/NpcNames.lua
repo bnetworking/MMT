@@ -6,6 +6,8 @@
 -- terms the Questie team allows (see its LICENSE.md); the levels and the kind
 -- ("name|min-max" and e = elite, q = rare elite, r = rare, b = world boss) from its commit 3bd0486. Thanks to the Questie team and
 -- its contributors.
+-- The IDs from 200000 on that it doesn't have: NPCs met in game, and Wowhead's WoW: Forever
+-- database (kind u: not known). So does INSTANCE below: the kinds by name per dungeon.
 --
 -- Lookup order (ns.NpcName): names MMT learned in game (Statistics' NPC memory, which
 -- keeps filling up as new NPCs are seen) -> this baseline -> Questie's database when
@@ -10132,7 +10134,213 @@ local DATA = [[
 18078=The Evil Rabbit|5
 18153=Spirit Healer (DND)|60
 18199=Silithus Dust Turnin Quest Doodad Horde|1
+20735=Archmage Lan'dalock|e
+31439=Archmage Timear|e
+34365=Orphan Matron Aria|
+203138=Anvilrage Overseer|e
+211033=Garion Wendell|
+221827=Magister Falath|
+222478=Sentinel Keldara Sunblade|
+222580=Child of Apa'ro|
+230319=Deliana|
+235903=Ekkal|
+236770=Korsa|
+236874=Legashi Hellraiser|
+236876=Legashi Blackguard|
+237735=Blackmaw Pathfinder|
+237736=Blackmaw Shaman|
+237738=Blackmaw Ursa|
+239822=Commander Truesong|
+240482=Berdun Cliffbrew|
+246016=Arcanic Enigma|e
+246848=Kirin Tor Guard|
+248242=Hamish Bergwort|
+248248=Blixie Fitzwink|
+248265=Ormin Pelford|
+248277=Merell Ross|
+248278=Croaky|e
+248299=Elmpaw|e
+248463=Rumbler|
+248464=Nimsy|e
+248474=Geosculptor Yip|e
+249363=Yala Windwatcher|
+250868=Vuldren|
+250873=Juvenile Vuldren|
+250874=Vuldren Alpha|
+250926=Scrawny Ursera|
+250929=Malfunctioning Cyclone Construct|
+250937=Ursera Scavenger|
+251115=Urs'anah|
+251143=Roiling Winds|
+251145=Al'Aketh Brute|
+251160=Al'Aketh Convert|
+251169=Pesky Cirrusfly|
+251245=Prideclaw|
+251261=Hippogryph Matriarch|
+251284=Hippogryph Protector|
+251291=Hippogryph Youth|
+251314=Skyhopper|
+251361=Rorian the Dayseeker|
+251362=Ailee Farheart|
+251363=Dalia the Collector|
+251364=Destin Thriceforged|
+251365=Jolee Brightmeadows|
+251366=Aetheen of the Gales|
+251368=Elatrell Featherlight|
+251371=Falorne Fallwind|
+251373=Xyton Silverwind|
+251374=Windshaper Boro|
+251376=Tai'ree Farsight|
+251379=Dorii Brightwhisper|
+251402=Cirrusfly Soldier|
+251404=Cirrusfly Queen|
+251437=Fireflies|
+251448=Al'Aketh Neophyte|
+251451=Al'Aketh Ambusher|
+251487=Ventaari Brightwish|
+251523=Constable Aonda|
+251537=Uualia Suncrest|
+251559=Hoarder|
+251622=Flutterfly|
+251661=Galestrider|
+251662=Living Lightning|
+251707=Ornery Galestrider|
+251727=Skyhopper|
+251903=Rathiril Sunlance|
+251904=Sania Silverstream|
+251905=Zerril Softbreeze|
+251906=Teeri Wellwind|
+251918=Highlands Bandit|
+251966=Commander Cyclas|
+251991=Taleen Shimmerthread|
+251993=Indari Sunseam|
+252068=Al'Aketh Stormcaller|
+252076=High Priestess Lorthuna|
+252095=Hanaa Nightwind|
+252155=Peacekeeper Vaaniel|
+252172=Danarii Bellowveil|
+252373=Anathamaas Aetherwind|
+252383=Valennia Stormfist|
+252448=Alvarion Windfield|
+252475=Elaadrin Evengale|e
+252476=Talaanis Shadowsong|
+252477=Peacekeeper Elite|
+252481=Wind Sprite|
+252800=Aamelia Windfield|
+252802=Hungry Bandit|
+252820=Bandit Highwayman|
+253002=Fillion Flamebreeze|
+253004=Iaadaria Bitterwind|
+253204=Dondallion Whisperwind|
+253281=Fillion Flamebreeze|
+253282=Shriekling Fledgling|
+253283=Shriekling Matriarch|
+253284=Fillion Flamebreeze|
+253285=Fillion Flamebreeze|
+253474=Peacekeeper|
+254086=Shenaan Spellwind|
+254087=Miriaan Mistblade|
+254089=Coriella Calmbreeze|
+254100=Zephras Citizen|
+254128=Wardrobe|
+254149=Sirocca "Swimmers" Starfeather|
+254358=Veena Vericloud|
+254360=Belandiel Farflight|
+254588=Windsong Crawler|
+254589=Vulgara the Insatiable|e
+255002=Ryff|
+255534="Badwind" Bennic|
+255940=Donaal Downbreeze|
+256317=Animated Broom|
+256389=Tamelyn Aldridge|
+256390=Marcy Baker|
+256393=Pack Mule|
+256730=Stondry Darkhammer|
+256735=Mivin Shadowweave|
+256741=Basket of Textile Supplies|
+256935=Malduko Cloudcrush|
+256966=Skypriest Aanders|
+257020=Nasalanna Windsinger|
+257065=Missionary Jasaan|
+257421=Tephri Thriceforged|
+257521=High Order Apprentice|
+257532=Windshaper Novice Seer|
+257551=Valreaa Valewind|
+257554=Halaan Hawk-Eye|
+257885=Krol'dok Centurion|e
+257888=Krol'dok Shaman|e
+258040=Shadowhide Curseweaver|e
+258548=Ellie Stonebrow|
+258568=Antonio Bolero|
+258687=Krol'dok Brute|e
+258930=Isaac Chan|
+258934=Reason|
+259011=Ban'aethal Refugee|
+259060=High Order Mage|
+259084=Denaaris Stargale|
+259256=Tunk|e
+260157=Elder Snow Leopard|
+260213=Deathless Guardian|e
+262716=Kroog|q
+263113=Myriaal Mistwake|
+263229=Drowned Spirit|e
+263664=Raan Wildwind|
+264936=Earthseer Farsen|
+264937=Farsen's Totem|
+264943=Afadra Dunwall|
+265003=Thom Filch|
+265675=High Order Mage|
+266508=Sergeant Danneth|
+266524=Lieutenant Connar|
+266593=Sergeant Danneth|
+267001=Cody|
+267006=Dark Neophyte|
+267007=Stormwind Harbor Guard|
+268047=Theramore Emissary|
+268238=Nordun Steadysight|
+269863=Stormwind Crier|
+270581=Fyrenz Vishonar|
+271707=Juvenile Cloudrunner|
+271710=Cloudrunner Matriarch|
+271712=Cloudrunner|
+272389=Marsh Owl|
+273264=Talisara Valewind|
+274781=Iron Kingsguard|e
+274902=Stormwind City Defender|
+274935=Ironforge Protector|
+275164=Arcane Sentry|e
+275437=Dark Enforcer|
+276415=Windshaper Guardian|
+276416=Windshaper Elementalist|
+276740=Cedrik Stonequest|
+277024=Jelinek Sharpshear|
+277285=Jamis Nulink|
 ]]
+
+-- Kinds by name in one instance: the dungeons new in WoW: Forever, whose NPC IDs aren't all
+-- known, and where a name has another kind than elsewhere (a Spider is elite there).
+-- [instance map] = { e = elite, n = normal }
+local INSTANCE = {
+    [2959] = { -- City of Dalaran
+        e = "Seeking Remnant|Kirin Tor Necromancer|Suffused Treant|Mana Stalker|Arcane Echo|Fallen Mage|Fallen Warrior|Saturated Remnant|Mana Echo|Fragmented Sentry|Mindless Horror|Dark Caster|Skeletal Warder|Phantasm|Arcanic Enigma",
+        n = "Arcane Manaling|Sewer Fiend|Mana Phantom" },
+    [2970] = { -- The Drowned City
+        e = "Makrura Snapper|Champion of the Deep|Risen Sentry|Bladetooth Frenzy|Undying Offering|Brinescale Explorer|Brinescale Sorceress|Profane Necromancer|Bound Elemental|Saltseer Murderer|Saltseer Cultist|Saltseer Coroner|Saltseer Manhunter|Mana-Rich Frenzy|Chasm Crawler|Deathless Guardian|Deathless Marrow|Drowned Spirit" },
+    [2994] = { -- Alcaz Prison
+        e = "Alcaz Jailer|Alcaz Chaplain|Strashaz Enchantress|Strashaz Soldier|Slavering Hound|Defias Mercenary|Defias Bounty Hunter|Defias Truthfinder|Renegade Conjurer" },
+    [2998] = { -- Excavation Site: Wetlands
+        e = "Thicket Hunter|Thicket Lurker|Thicket Matriarch|Thicket Stalker|Dragonmaw Saboteur|Dragonmaw Warder|Elder Crocolisk|Highland Horror|Highland Snapper|Highland Lurker|Marsh Skulker|Oil Slime",
+        n = "Young Riptooth|Young Crocolisk|Marsh Crocolisk|Highland Spider" },
+    [2999] = { -- Ruins of Lordaeron
+        e = "Spider|Deep Widow|Tarantula|Broodwidow|Venom Lurker|Fallen Necromancer|Fallen Berserker|Stone Watcher|Shrieking Banshee|Wailing Banshee|Living Monstrosity|Mangled Cadaver|Flesh Golem|Skeletal Soldier|Skeletal Mage|Ragged Ghoul|Ghoul|Plague Ghoul",
+        n = "Broodling|Vengeful Citizen|Ghostly Citizen|Spiteful Phantom|Skeleton" },
+    [3039] = { -- Krol'dok Stronghold
+        e = "Krol'dok Brute|Krol'dok Centurion|Krol'dok Shaman|Shadowhide Bully|Shadowhide Curseweaver|Riding Wolf|Zalfan Moonshadow|Twilight Grunt|Twilight Lieutenant|Twilight Outrider|Twilight Warlock|Tunk",
+        n = "Redridge Prisoner" },
+    [3065] = { -- The Hall of Thanes
+        e = "Dark Iron Looter|Dark Iron Engineer|Dark Iron Summoner|Enraged Apparition|Tormented Soul|Lesser Stone Golem",
+        n = "Bloodhound Runt" },
+}
 
 local names       -- [NPC ID] = name (parsed from DATA on first use)
 local levels = {} -- [name] = { sum, count } of its levels
@@ -10188,10 +10396,26 @@ function ns.NpcLevel(name)
     return l and l[1] / l[2] or nil
 end
 
--- the kind of an NPC by its ID, else by its name: "elite" | "rareelite" | "rare" | "worldboss" |
+local inInstance   -- ["<map>|<name>"] = "elite" | "normal"
+local function InstanceRank(map, name)
+    if not inInstance then
+        inInstance = {}
+        for m, kinds_ in pairs(INSTANCE) do
+            for k, list in pairs(kinds_) do
+                for n in list:gmatch("[^|]+") do inInstance[m .. "|" .. n] = k == "e" and "elite" or "normal" end
+            end
+        end
+        INSTANCE = nil
+    end
+    return inInstance[map .. "|" .. name]
+end
+-- the kind of an NPC in a zone (its key, "i:<instance map>"; optional), by its ID, else by its name: "elite" | "rareelite" | "rare" | "worldboss" |
 -- "normal"; nil: not known (or NPCs of different kinds have that name)
 local KIND = { e = "elite", q = "rareelite", r = "rare", b = "worldboss", [""] = "normal" }
-function ns.NpcRank(id, name)
+function ns.NpcRank(id, name, zone)
+    local map = name and type(zone) == "string" and zone:match("^i:(%d+)$")
+    local there = map and InstanceRank(map, name)
+    if there then return there end
     Baseline(0)
     return KIND[kinds[tonumber(id) or 0] or (name and kindOf[name])]
 end
