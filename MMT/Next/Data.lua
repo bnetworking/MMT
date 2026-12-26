@@ -685,6 +685,11 @@ local function Read(share)
     local cd, key, now = ReadNow(), Me(), time()
     if not (cd and key) then return end
     local old, made = R().cd[key], {}
+    -- (the time left varies by a second or two: the same cooldown, nothing new to send)
+    for kind, at in pairs(cd) do
+        local before = old and old.cd and old.cd[kind]
+        if at > 0 and before and math.abs(at - before) <= 5 then cd[kind] = before end
+    end
     for kind, at in pairs(cd) do
         local before, cast = old and old.cd and old.cd[kind], lastCast[kind]
         if cast and now - cast.t > 300 then cast = nil end

@@ -583,10 +583,9 @@ local function NameKillFrom(from)
     local now = time()
     for _, e in ipairs(recentKills) do
         if now - e.t <= 300 and (e.n == nil or e.n == "(unknown NPC)") and not e.named then
-            Ledger.CountNpc("npc", "kd", e, -1)
-            e.n, e.s, e.named = from.n, e.s or from.s, true
-            Ledger.CountNpc("npc", "kd", e, 1)
-            Save(e)
+            e.named = true
+            Ledger.NameKill(e, from.n, from.s)
+            if Ledger.CorpseNamed then Ledger.CorpseNamed(from.n) end
             for _, fn in ipairs(listeners) do pcall(fn, e) end
             return
         end
@@ -1965,6 +1964,29 @@ function Ledger.CountNpc(field, detail, e, n)
     x[key] = v > 0 and v or nil
     l[detail][e.n] = next(x) and x or nil
 end
+-- another kind (elite, dungeon boss, ...) for a kill: its totals move along
+local function SetKind(e, kind)
+    if not kind or kind == e.st then return end
+    Shift(e, -(e.a or 0))
+    e.st = kind
+    Shift(e, e.a or 0)
+end
+-- a kill counted unknown gets its name; what kind of NPC it was is known by the name too
+function Ledger.NameKill(e, name, id)
+    Ledger.CountNpc("npc", "kd", e, -1)
+    e.n, e.s = name, e.s or id
+    Ledger.CountNpc("npc", "kd", e, 1)
+    SetKind(e, Ledger.KindOf and Ledger.KindOf(name, e.st))
+    Save(e)
+end
+-- the kind of the kill just counted unknown (the game hides the name, not the kind)
+ns.Listen("LEDGER_KILL_KIND", function(kind)
+    local e = recentKills[#recentKills]
+    if not e or time() - e.t > 3 or e.st ~= "normal" or (e.n and e.n ~= "(unknown NPC)") then return end
+    SetKind(e, kind)
+    Save(e)
+    for _, fn in ipairs(listeners) do pcall(fn, e) end
+end)
 ns.Listen("LEDGER_KILL", function(name, guid, kind)
     local e = Ledger.Add({ k = "kill", st = kind or "normal", n = name, s = NpcID(guid), a = 1 })
     Ledger.CountNpc("npc", "kd", e, 1)
@@ -1983,10 +2005,7 @@ ns.Listen("LEDGER_KILL_NAMED", function(name, guid)
         local e = recentKills[i]
         if now - e.t > 15 then break end
         if e.n == nil or e.n == "(unknown NPC)" then
-            Ledger.CountNpc("npc", "kd", e, -1)
-            e.n, e.s = name, e.s or NpcID(guid)
-            Ledger.CountNpc("npc", "kd", e, 1)
-            Save(e)
+            Ledger.NameKill(e, name, NpcID(guid))
             guid = Plain(guid)
             if guid then guidNames[guid] = name end
             return

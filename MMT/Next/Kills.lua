@@ -404,6 +404,26 @@ local function NameFor(guid)
 end
 
 -- the unknown kill was this NPC: its event in the ledger gets the name
+-- the ledger's kind of kill for an NPC; one never seen up close: `else_`
+-- (what was read from the unit while its name was hidden)
+function Ledger.KindOf(name, else_)
+    local n = Npcs()[name]
+    if not (n and (n.c or n.d or n.b or n.cr)) then return else_ end
+    return (n.d and "dungeon boss") or (n.b and "boss") or ((n.c == "rare" or n.c == "rareelite") and "rare") or (n.cr and "critter")
+        or (n.c == "elite" and "elite") or "normal"
+end
+-- the target just died with its name hidden: its classification is still readable
+local function TellHiddenKind()
+    local c = Plain(Safe(UnitClassification, "target"))
+    local kind = (c == "elite" and "elite") or ((c == "rare" or c == "rareelite") and "rare") or (c == "worldboss" and "boss") or nil
+    if kind then ns.Fire("LEDGER_KILL_KIND", kind) end
+end
+-- the ledger named an unknown kill by its looted corpse: nothing left to rename here
+function Ledger.CorpseNamed(name)
+    if unknown > 0 then unknown = unknown - 1 end
+    diag.renamedCorpse = diag.renamedCorpse + 1
+    for _, e in ipairs(kills) do if not e.name then e.name = name break end end
+end
 local function RenameUnknown(name, guid)
     if unknown <= 0 then return false end
     unknown = unknown - 1
@@ -479,9 +499,7 @@ local function Count(name, guid, source, at)
     end
     if not name then unknown = unknown + 1 end
     if mod.OnEncounterKill then mod.OnEncounterKill(counted) end   -- an encounter's boss
-    local k, cl = mod.NpcKinds(counted), mod.NpcClassification(counted)
-    ns.Fire("LEDGER_KILL", counted, guid, (k.dboss and "dungeon boss") or (k.big and "boss") or (k.rare and "rare") or (k.critter and "critter")
-        or ((cl == "elite" or cl == "rareelite") and "elite") or "normal")
+    ns.Fire("LEDGER_KILL", counted, guid, Ledger.KindOf(counted, "normal"))
     sources[source] = sources[source] + 1
     M:Debug("kill %s (%s): %s", counted, source, mod.NpcKindText and mod.NpcKindText(counted) or "?")
     return true
@@ -589,6 +607,7 @@ M:On("PLAYER_TARGET_DIED", function()
     local diedAt = GetTime()
     if mod.TargetDiedAt then mod.TargetDiedAt(diedAt) end
     M:Debug("target died: name hidden, trying again")
+    C_Timer.After(0.1, TellHiddenKind)   -- (the kill event of the same death may come just after)
     local tries = 0
     local function Again()
         tries = tries + 1
@@ -612,7 +631,7 @@ M:On("PLAYER_TARGET_DIED", function()
             end
             D.unknown = D.unknown + 1
             M:Debug("target died: name stayed hidden, counted as an unknown NPC")
-            Count(mod.UNKNOWN_NPC, deadGuid, "target", diedAt)
+            if Count(mod.UNKNOWN_NPC, deadGuid, "target", diedAt) then TellHiddenKind() end
         end
     end
     C_Timer.After(0.5, Again)
