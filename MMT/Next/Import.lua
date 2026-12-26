@@ -19,6 +19,8 @@
 --     gold per day and kind -> what those events don't explain: one money event per day and
 --       kind ("day total")
 --     profession skill-ups -> events and prof; levels -> levels; totals -> life.before
+--   last: the totals kept for good, from what the ledger itself had recorded before it kept
+--     them (Core 1.4.105)
 -- Imported events carry im = 1.
 
 local _, ns = ...
@@ -143,6 +145,19 @@ local LIVE = { C = "corpse", G = "gathered", Q = "quest", V = "vendor", T = "tra
 -- battlegrounds and arenas aren't instance runs
 local PVP = { [30] = true, [489] = true, [529] = true, [566] = true, [607] = true, [559] = true, [562] = true, [572] = true }
 
+-- visits per instance and the levels they began on, from before `cut`
+function Ledger.OldVisits(c, cut)
+    local by, levels = {}, {}
+    for _, r in ipairs(T(c.runs)) do
+        local at = type(r) == "table" and tonumber(r.enter)
+        if at and at < cut and r.map and not PVP[r.map] then
+            by[r.map] = by[r.map] or { n = 0 }
+            by[r.map].n, by[r.map].last = by[r.map].n + 1, math.max(by[r.map].last or 0, at)
+            if tonumber(r.lvIn) then levels[r.lvIn] = (levels[r.lvIn] or 0) + 1 end
+        end
+    end
+    return by, levels
+end
 local function Runs(key, c, cut)
     local d, out = Ledger.DB(), {}
     local first = time() - RUN_DAYS * 86400
@@ -155,7 +170,8 @@ local function Runs(key, c, cut)
             if sec <= 0 then sec = math.max(0, leave - enter) end
             out[#out + 1] = { c = key, map = r.map, n = r.n, prof = profile, s = enter, e = math.max(leave, enter + sec), seg = { { enter, enter + sec } },
                 lvS = r.lvIn, lvE = r.lvOut, reset = r.reset, im = 1,
-                sum = { xp = N(r.xp), money = N(r.cp), kills = N(r.k), deaths = N(r.d), quests = N(r.q), loot = N(r.junk), sec = sec } }
+                sum = { xp = N(r.xp), money = N(r.cp), kills = N(r.k), deaths = N(r.d), quests = N(r.q), loot = N(r.junk), sec = sec,
+                    kx = tonumber(r.kx), junk = N(r.junk), pr = Copy(r.pr) } }
         end
     end
     table.sort(out, function(a, b) return a.s < b.s end)
@@ -287,7 +303,10 @@ end
 local function Before(key, c, cut)
     local d = Ledger.DB()
     local l = d.life[key] or { n = {} }
-    local b = { at = time(), since = tonumber(c.flowSince), kills = 0, deaths = 0, fall = tonumber(c.gravity), quests = 0, sec = 0, earned = {}, spent = {}, zones = {} }
+    local b = { at = time(), since = tonumber(c.flowSince), kills = 0, deaths = 0, quests = 0, sec = 0, earned = {}, spent = {}, zones = {} }
+    b.v = 2   -- (1: falls and quests per zone counted some twice: corrected by Totals)
+    b.fall = math.max(0, N(c.gravity) - N(T(l.death).fall))
+    b.visits = Ledger.OldVisits(c, cut)
     b.kills = math.max(0, N(c.killTotal) - N(l.n.kill))
     b.deaths = math.max(0, math.max(N(c.deathAll), N(c.deathTotal)) - N(l.n.death))
     for _, q in pairs(T(c.quests)) do if type(q) == "table" and q.st == "C" and N(q.tc) < cut then b.quests = b.quests + 1 end end
@@ -307,7 +326,7 @@ local function Before(key, c, cut)
                 for st, a in pairs(T(r.money)) do local t = a > 0 and e or s t[Kind(st)] = N(t[Kind(st)]) + math.abs(a) end
             end
             for z, v in pairs(T(r.z)) do
-                zones[z] = zones[z] or { sec = 0, kill = 0, death = 0, xp = 0 }
+                zones[z] = zones[z] or { sec = 0, kill = 0, death = 0, quest = 0, xp = 0 }
                 for k in pairs(zones[z]) do zones[z][k] = zones[z][k] + N(v[k]) end
             end
         end
@@ -322,7 +341,7 @@ local function Before(key, c, cut)
             local o = zones[z] or {}
             if v.n and not d.zones[z] then d.zones[z] = v.n end
             local t = { sec = math.max(0, math.floor(N(v.t) - N(o.sec))), kill = math.max(0, N(v.k) - N(o.kill)),
-                death = math.max(0, N(v.d) - N(o.death)), quest = N(v.q), xp = math.max(0, N(v.xp) - N(o.xp)) }
+                death = math.max(0, N(v.d) - N(o.death)), quest = math.max(0, N(v.q) - N(o.quest)), xp = math.max(0, N(v.xp) - N(o.xp)) }
             b.sec = b.sec + t.sec
             if t.sec > 0 or t.kill > 0 or t.xp > 0 then b.zones[z] = t end
         end
@@ -383,10 +402,16 @@ local function ImportChar(key, c)
             d.levels[key] = mine
             for L, r in pairs(c.levels) do
                 if type(r) == "table" then
-                    if mine[L] then mine[L].stats = Copy(r)   -- (begun here already: Statistics' record beside it)
+                    if mine[L] then
+                        -- begun here already: Statistics' record beside it, and what this one had
+                        -- by then (both counted that)
+                        local m = mine[L]
+                        m.stats, m.base = Copy(r), { t = N(m.t), q = N(m.q), k = N(m.k), d = N(m.d) }
                     else mine[L] = Copy(r) mine[L].imported = true end
                 end
             end
+            local _, at = Ledger.OldVisits(c, cut)
+            for L, n in pairs(at) do if mine[L] then mine[L].i = N(mine[L].i) + n end end
             d.levelsImported[key] = time()
         end
         local p = d.prof[key] or {}
@@ -449,6 +474,129 @@ local function FixKinds()
     ns.Debug("ledger: the kind of %d kills corrected", n)
     return 0
 end
+-- The totals kept for good since Core 1.4.105 (life.earned / spent / zn / visits, level.i):
+-- counted from the first login with it (d.totals); what the ledger had recorded before is
+-- added here, once.
+local ZK = { "kill", "death", "quest", "xp" }
+local function Totals()
+    local d, st = Ledger.DB(), State()
+    local from = d.totals and d.totals.from
+    if not from then return 0 end
+    local add = {}   -- [char] = { earned, spent, zn }
+    local function Of(key)
+        add[key] = add[key] or { earned = {}, spent = {}, zn = {}, falls = 0, quests = {}, base = {} }
+        return add[key]
+    end
+    local function Zone(a, z) a.zn[z] = a.zn[z] or { sec = 0 } return a.zn[z] end
+    for day in Each(d.ev) do
+        for _, e in ipairs(Ledger.DayEvents(day, { "\tmoney\t", "\tkill\t", "\tdeath\t", "\tquest\t", "\txp\t" })) do
+            if e.c and e.t and not e.im and e.t < from then
+                local a = Of(e.c)
+                Ledger.LifeAdd(a, e, e.a or 0)
+                -- counted twice by an import before 1.4.105, or in a level's two records
+                local l = d.life[e.c]
+                local b = l and l.before
+                if b and not b.v and e.t < N(b.at) then
+                    if e.k == "death" and e.st == "fall" then a.falls = a.falls + 1
+                    elseif e.k == "quest" and e.st == "turnin" and e.z then a.quests[e.z] = N(a.quests[e.z]) + 1 end
+                end
+                local lv = e.lv and T(T(d.levels)[e.c])[e.lv]
+                if lv and lv.stats and not lv.base and e.t < N(T(d.levelsImported)[e.c]) then
+                    local x = a.base[e.lv] or { q = 0, k = 0, d = 0 }
+                    a.base[e.lv] = x
+                    if e.k == "kill" then x.k = x.k + 1 elseif e.k == "death" then x.d = x.d + 1
+                    elseif e.k == "quest" and e.st == "turnin" then x.q = x.q + 1 end
+                end
+            end
+            Breathe()
+        end
+    end
+    -- days whose events are gone already: from the day records
+    for day, chars in Each(d.daily) do
+        for key, r in pairs(chars) do
+            if not d.ev[day] and day < Today(from) and day > Today(N(st.cut[key])) then
+                local a = Of(key)
+                for z, v in pairs(T(r.z)) do local o = Zone(a, z) for _, k in ipairs(ZK) do if v[k] then o[k] = N(o[k]) + v[k] end end end
+                for k, n in pairs(T(r.money)) do local side = n < 0 and "spent" or "earned" a[side][k] = N(a[side][k]) + math.abs(n) end
+            end
+        end
+        Breathe()
+    end
+    local chars, old = OwnChars(), {}
+    for key, c in pairs(chars) do
+        for _, r in ipairs(T(c.runs)) do if type(r) == "table" and r.enter then old[key .. "|" .. tostring(r.map) .. "|" .. r.enter] = r end end
+    end
+    -- from here on in one go
+    return function()
+        for key, a in pairs(add) do
+            local l = d.life[key]
+            if l then
+                for _, side in ipairs({ "earned", "spent" }) do
+                    l[side] = l[side] or {}
+                    for k, n in pairs(a[side]) do l[side][k] = N(l[side][k]) + n end
+                end
+                l.zn = l.zn or {}
+                for z, v in pairs(a.zn) do
+                    l.zn[z] = l.zn[z] or { sec = 0 }
+                    for _, k in ipairs(ZK) do if v[k] then l.zn[z][k] = N(l.zn[z][k]) + v[k] end end
+                end
+                local b = l.before
+                if b and not b.v then
+                    b.fall = math.max(0, N(b.fall) - a.falls)
+                    for z, n in pairs(a.quests) do if T(b.zones)[z] then b.zones[z].quest = math.max(0, N(b.zones[z].quest) - n) end end
+                end
+                for L, x in pairs(a.base) do
+                    local lv = d.levels[key][L]
+                    -- (the time isn't known per level: what both can have seen at most)
+                    x.t = math.min(N(lv.t), N(lv.stats.t), math.max(0, N(d.levelsImported[key]) - N(lv.start)))
+                    lv.base = x
+                end
+            end
+        end
+        for key, c in pairs(chars) do
+            local b = d.life[key] and d.life[key].before
+            if b and not b.v then
+                local by, levels = Ledger.OldVisits(c, st.cut[key] or b.at)
+                b.visits, b.v = by, 2
+                for L, n in pairs(levels) do local lv = T(T(d.levels)[key])[L] if lv then lv.i = N(lv.i) + n end end
+            end
+        end
+        for _, r in ipairs(d.runs) do
+            local sum = r.sum
+            if sum and sum.kx == nil and r.e then
+                if r.im then
+                    local o = old[tostring(r.c) .. "|" .. tostring(r.map) .. "|" .. tostring(r.s)]
+                    if o then sum.kx, sum.junk, sum.pr = tonumber(o.kx), N(o.junk), Copy(o.pr) end
+                elseif d.ev[Today(r.s)] then
+                    local new = Ledger.RunSum(r)
+                    for _, k in ipairs({ "kx", "junk", "tm", "pr" }) do sum[k] = new[k] end
+                end
+            end
+        end
+        d.totals.done = time()
+        return 0
+    end
+end
+-- the first login with these totals: from now on they are counted; the time per zone and the
+-- visits so far are added at once
+ns.On("PLAYER_LOGIN", function()
+    local d = Ledger.DB()
+    if d.totals then return end
+    d.totals = { from = time() }
+    d.life = d.life or {}
+    for _, chars in pairs(d.daily) do
+        for key, r in pairs(chars) do
+            local l = d.life[key]
+            if l then
+                l.zn = l.zn or {}
+                for z, v in pairs(T(r.z)) do
+                    if N(v.sec) > 0 then l.zn[z] = l.zn[z] or { sec = 0 } l.zn[z].sec = l.zn[z].sec + v.sec end
+                end
+            end
+        end
+    end
+    for _, r in ipairs(d.runs) do if r.c and r.map and not r.im and not r.same and d.life[r.c] then Ledger.CountVisit(r, 1) end end
+end)
 function Tick()
     local fight = UnitAffectingCombat("player")
     if ns.IsSecret(fight) or fight then C_Timer.After(3, Tick) return end
@@ -456,7 +604,8 @@ function Tick()
     if not job then
         local key = table.remove(queue, 1)
         if not key then Finish() return end
-        if key == "kinds" then job = { name = key, co = coroutine.create(FixKinds) }
+        if key == "totals" then job = { name = key, co = coroutine.create(function() local apply = Totals() return type(apply) == "function" and apply() or 0 end) }
+        elseif key == "kinds" then job = { name = key, co = coroutine.create(FixKinds) }
         else job = { name = "char:" .. key, co = coroutine.create(function() return N(ImportChar(key, OwnChars()[key])()) end) } end
     end
     startedAt = debugprofilestop and debugprofilestop() or 0
@@ -467,6 +616,7 @@ function Tick()
     elseif coroutine.status(job.co) == "dead" then
         st.done[job.name] = time()
         inserted = inserted + n
+        if job.name == "totals" then ns.Fire("LEDGER_TOTALS") end
         if n > 0 then st.untold = true end   -- (kept: a logout before Finish)
         job = nil
     end
@@ -484,6 +634,7 @@ ns.On("PLAYER_LOGIN", function()
             for name in pairs(st.done) do if name:find("^char:") then st.untold = true end end
         end
         if Open(st, "kinds") then queue[#queue + 1] = "kinds" end
+        if Open(st, "totals") then queue[#queue + 1] = "totals" end
         Tick()
     end)
 end)

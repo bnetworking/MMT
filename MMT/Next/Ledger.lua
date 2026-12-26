@@ -16,6 +16,8 @@
 --   life  = { [char key] = { since, sec = seconds online, rested = rested experience used,
 --             n = { [kind] = events }, [kind] = { [source type] = amount } } }
 --           totals since the ledger began, never pruned
+--             earned / spent = { [money source; "team" = between own characters] = copper },
+--             zn = { [zone key] = { sec, kill, death, quest, xp } }, visits = { [instance map] = { n, last } },
 --             npc / npcd = { [NPC] = kills / deaths by it }, kd / dd = { [NPC] = { ["<level>|<zone>"] = count } },
 --             before = the totals of Statistics from before the ledger began (Import.lua)
 --   acc   = this account's id (the same as Statistics', when it has one)
@@ -256,6 +258,20 @@ local function Life(c)
     l.since = l.since or time()
     return l
 end
+-- an amount in the lifetime totals per zone and per money source; the sign of the event says
+-- whether it was earned or spent (delta: how much its amount changes these)
+function Ledger.LifeAdd(l, e, delta)
+    if (e.k == "kill" or e.k == "death" or e.k == "quest" or e.k == "xp") and e.z then
+        l.zn = l.zn or {}
+        local z = l.zn[e.z] or { sec = 0 }
+        l.zn[e.z] = z
+        z[e.k] = (z[e.k] or 0) + delta
+    elseif e.k == "money" then
+        local side, st = (e.a or 0) < 0 and "spent" or "earned", e.tm and "team" or e.st or "other"
+        l[side] = l[side] or {}
+        l[side][st] = (l[side][st] or 0) + (side == "spent" and -delta or delta)
+    end
+end
 -- a kill's rested bonus (known with the event or a moment later): day and lifetime
 local function AddRested(e, amount)
     if not (amount and amount > 0 and e.c) then return end
@@ -280,6 +296,7 @@ local function Shift(e, delta)
     local l = Life(e.c)
     l[e.k] = l[e.k] or {}
     l[e.k][st] = (l[e.k][st] or 0) + delta
+    Ledger.LifeAdd(l, e, delta)
 end
 
 -- details told around a change of money (a mail taken, a trade done), put on the
@@ -336,6 +353,7 @@ local function AddDaily(e)
     l[e.k] = l[e.k] or {}
     l[e.k][e.st or "other"] = (l[e.k][e.st or "other"] or 0) + (e.a or 0)
     l.n[e.k] = (l.n[e.k] or 0) + 1
+    Ledger.LifeAdd(l, e, e.a or 0)
     AddDay(e)
     if e.rb then AddRested(e, e.rb) end
 end
@@ -915,7 +933,13 @@ local lastXP, lastMax, lastLevel
 local observed, explained = 0, 0
 local reconcile
 local function ReadXP()
-    return tonumber(Plain(Safe(UnitXP, "player"))), tonumber(Plain(Safe(UnitXPMax, "player"))), Level()
+    local xp, max, lv = tonumber(Plain(Safe(UnitXP, "player"))), tonumber(Plain(Safe(UnitXPMax, "player"))), Level()
+    if lv and max and max > 0 then   -- (what each level needs, as seen on this account)
+        local d = DB()
+        d.xpNeed = d.xpNeed or {}
+        d.xpNeed[lv] = max
+    end
+    return xp, max, lv
 end
 local Reconcile
 local recentOther = {}  -- { { e, t } } experience booked as "other" a moment ago
@@ -1092,7 +1116,7 @@ ns.On("PLAYER_LEVEL_UP", function(level)
     if level and Me() then
         local old = LevelRec(Me(), level - 1)
         if old and not old.done then old.done = time() end
-        LevelRec(Me(), level)
+        LevelRec(Me(), level).from = 1   -- (recorded from its first second)
     end
     if level then Ledger.Add({ k = "level", st = "level", n = "Level " .. level, s = level, a = 1, lv = level }) end
 end)
@@ -2440,6 +2464,105 @@ function Ledger.Levels(c) local d = DB() d.levels = d.levels or {} if c then ret
 ---------------------------------------------------------------------------
 -- Instance runs
 ---------------------------------------------------------------------------
+-- what happened in a run, from its events: { xp, kx = of it from kills, money, tm = of it
+-- moved between own characters, kills, deaths, quests, loot = the items' vendor value, junk =
+-- of it grey ones, pr = { [profession] = { s, e } }, sec = time inside }
+function Ledger.RunSum(r)
+    local now = time()
+    local sum = { xp = 0, kx = 0, money = 0, tm = 0, kills = 0, deaths = 0, quests = 0, loot = 0, junk = 0, sec = 0 }
+    for _, s in ipairs(r.seg or {}) do sum.sec = sum.sec + math.max(0, (s[2] or r.e or now) - s[1]) end
+    for _, e in ipairs(Ledger.RunEvents(r.id, r.s - 5, (r.e or now) + 120)) do
+        local a = e.a or 0
+        if e.k == "xp" then
+            sum.xp = sum.xp + a
+            if e.st == "kill" then sum.kx = sum.kx + a end
+        elseif e.k == "money" then
+            sum.money = sum.money + a
+            if e.tm then sum.tm = sum.tm + a end
+        elseif e.k == "kill" then sum.kills = sum.kills + 1
+        elseif e.k == "death" then sum.deaths = sum.deaths + 1
+        elseif e.k == "quest" and e.st == "turnin" then sum.quests = sum.quests + 1
+        elseif e.k == "loot" then
+            sum.loot = sum.loot + (e.v or 0) * (e.a or 1)
+            if e.q == 0 and LOOTED_FROM[e.st or ""] and a > 0 then sum.junk = sum.junk + (e.v or 0) * a end
+        elseif e.k == "prof" and tonumber(e.s) and e.n then
+            sum.pr = sum.pr or {}
+            local p = sum.pr[e.n] or { s = e.s - a, e = e.s }
+            sum.pr[e.n] = p
+            p.s, p.e = math.min(p.s, e.s - a), math.max(p.e, e.s)
+        end
+    end
+    return sum
+end
+-- visits of an instance (never pruned) and per level: a new one, or one taken back
+function Ledger.CountVisit(r, n)
+    local l = Life(r.c)
+    l.visits = l.visits or {}
+    local v = l.visits[r.map] or { n = 0 }
+    l.visits[r.map] = v
+    v.n = math.max(0, v.n + n)
+    if n > 0 then v.last = r.s end
+    local lr = LevelRec(r.c, r.lvS)
+    if lr then lr.i = math.max(0, (lr.i or 0) + n) end
+end
+-- this account's visits, newest first: { { c, map, n, s, e (nil: inside), lvS, lvE, prof,
+-- im, xp, kx, money, tm, kills, deaths, quests, loot, junk, pr, sec, runs }, ... }; runs that
+-- are the same instance (r.same) are one visit
+function Ledger.Visits(match)
+    local out, byId = {}, {}
+    local function Take(v, r)
+        local sum = r.e and r.sum or Ledger.RunSum(r)
+        for _, k in ipairs({ "xp", "kx", "money", "tm", "kills", "deaths", "quests", "loot", "junk", "sec" }) do
+            if sum[k] then v[k] = (v[k] or 0) + sum[k] end
+        end
+        for name, p in pairs(sum.pr or {}) do
+            v.pr = v.pr or {}
+            local x = v.pr[name]
+            v.pr[name] = { s = x and math.min(x.s, p.s) or p.s, e = x and math.max(x.e, p.e) or p.e }
+        end
+        v.runs[#v.runs + 1] = r
+        if r.s >= v.last then v.last, v.e, v.lvE = r.s, r.e, r.lvE end
+    end
+    local later = {}
+    for _, r in ipairs(DB().runs) do
+        if match(r.c) then
+            if r.same then later[#later + 1] = r
+            else
+                local v = { c = r.c, map = r.map, n = r.n, s = r.s, last = r.s, lvS = r.lvS, prof = r.prof, im = r.im, runs = {} }
+                byId[r.id] = v
+                Take(v, r)
+                out[#out + 1] = v
+            end
+        end
+    end
+    for _, r in ipairs(later) do
+        local v = byId[r.same]
+        if v then Take(v, r)
+        else   -- (the first one is gone)
+            v = { c = r.c, map = r.map, n = r.n, s = r.s, last = r.s, lvS = r.lvS, prof = r.prof, runs = {} }
+            byId[r.same] = v
+            Take(v, r)
+            out[#out + 1] = v
+        end
+    end
+    table.sort(out, function(a, b) if a.s ~= b.s then return a.s > b.s end return tostring(a.c) < tostring(b.c) end)
+    return out
+end
+-- a visit removed from the list by the player (its events stay)
+function Ledger.RemoveVisit(v)
+    if not v.e then return false end
+    local gone = {}
+    for _, r in ipairs(v.runs) do gone[r] = true end
+    local d = DB()
+    for i = #d.runs, 1, -1 do if gone[d.runs[i]] then table.remove(d.runs, i) end end
+    local l = Life(v.c)
+    local t = l.visits and l.visits[v.map]
+    if v.im then t = l.before and l.before.visits and l.before.visits[v.map] or nil end
+    if t then t.n = math.max(0, t.n - 1) end
+    ns.Fire("LEDGER_RUNS")
+    ns.Fire("DASHBOARD_CHANGED")
+    return true
+end
 local function CloseRun()
     if not run or run.e then return end
     local now = time()
@@ -2448,19 +2571,7 @@ local function CloseRun()
     run.e = now
     local xp, max, lv = ReadXP()
     run.lvE, run.xpE = lv, xp
-    -- what happened in it, from its events
-    local sum = { xp = 0, money = 0, kills = 0, deaths = 0, quests = 0, loot = 0, sec = 0 }
-    for _, s in ipairs(run.seg) do sum.sec = sum.sec + math.max(0, (s[2] or now) - s[1]) end
-    for _, e in ipairs(Ledger.Events(function(e) return e.i == run.id end, run.s - 5)) do
-        do
-            if e.k == "xp" then sum.xp = sum.xp + (e.a or 0)
-            elseif e.k == "money" then sum.money = sum.money + (e.a or 0)
-            elseif e.k == "kill" then sum.kills = sum.kills + 1
-            elseif e.k == "death" then sum.deaths = sum.deaths + 1
-            elseif e.k == "quest" and e.st == "turnin" then sum.quests = sum.quests + 1
-            elseif e.k == "loot" then sum.loot = sum.loot + (e.v or 0) * (e.a or 1) end
-        end
-    end
+    local sum = Ledger.RunSum(run)
     run.sum = sum
     run = nil
 end
@@ -2551,6 +2662,7 @@ local function CheckRun()
     local xp, _, lv = ReadXP()
     run = { id = d.runSeq, c = me, map = mapID, n = name, ty = kind, prof = ns.profileName, s = now, seg = { { now } }, lvS = lv, xpS = xp }
     runs[#runs + 1] = run
+    Ledger.CountVisit(run, 1)
     Entered(name, before)
     freshUI = false
 end
@@ -2596,10 +2708,15 @@ ns.Listen("INSTANCE_ANSWER", function(answer)
     if answer == "same" and #run.seg == 1 and not run.same then
         for i = #d.runs, 1, -1 do
             local r = d.runs[i]
-            if r ~= run and r.c == run.c and r.map == run.map then run.same = r.same or r.id break end
+            if r ~= run and r.c == run.c and r.map == run.map then
+                run.same = r.same or r.id
+                Ledger.CountVisit(run, -1)
+                break
+            end
         end
     elseif answer == "new" and run.same then
         run.same = nil
+        Ledger.CountVisit(run, 1)
     elseif answer == "new" and #run.seg > 1 then
         -- it was continued: the visit going on becomes a run of its own, with its events
         local old, seg = run, table.remove(run.seg)
@@ -2608,6 +2725,7 @@ ns.Listen("INSTANCE_ANSWER", function(answer)
         local xp, _, lv = ReadXP()
         run = { id = d.runSeq, c = old.c, map = old.map, n = old.n, ty = old.ty, prof = ns.profileName, s = seg[1], seg = { seg }, lvS = lv, xpS = xp }
         d.runs[#d.runs + 1] = run
+        Ledger.CountVisit(run, 1)
         for _, e in ipairs(Ledger.Events(function(e) return e.i == old.id end, seg[1])) do
             e.i = run.id
             Save(e)
@@ -2647,6 +2765,9 @@ C_Timer.NewTicker(TICK, function()
     if z then
         r.z[z] = r.z[z] or { sec = 0 }
         r.z[z].sec = (r.z[z].sec or 0) + step
+        life.zn = life.zn or {}
+        life.zn[z] = life.zn[z] or { sec = 0 }
+        life.zn[z].sec = (life.zn[z].sec or 0) + step
     end
 end)
 
@@ -2735,7 +2856,8 @@ Ledger.sessionStart = time()
 function Ledger.Runs() return DB().runs end
 -- a character's totals since the ledger began (nil: nothing yet); all characters with no key
 -- (before = Statistics' totals from before that: { since, kills, deaths, fall, quests, sec,
--- earned = { [source] = copper }, spent, zones = { [zone key] = { sec, kill, death, quest, xp } } })
+-- earned = { [source] = copper }, spent, zones = { [zone key] = { sec, kill, death, quest, xp } },
+-- visits = { [instance map] = { n, last } } })
 function Ledger.Lifetime(c) local d = DB() d.life = d.life or {} if c then return d.life[c] end return d.life end
 function Ledger.ZoneName(key) return key and DB().zones[key] or nil end
 function Ledger.Account() return DB().acc end

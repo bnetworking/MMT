@@ -155,7 +155,7 @@ local function Tile(parent, label)
 end
 
 -- columns: { { title, x }, ... }; Fill(rows): row = { "cell", ..., color = {r,g,b}, first = {r,g,b},
--- sort = { value per column } }. sortable: clicking a heading sorts by it, ascending,
+-- sort = { value per column }, tt = function(GameTooltip): the row's tooltip }. sortable: clicking a heading sorts by it, ascending,
 -- then descending, then back to the order the rows came in.
 -- Nested rows: a row with children = { row, ... } and an id gets a + in front; a click on
 -- it shows its children below (indented; sorted by the same column), another hides them.
@@ -209,6 +209,12 @@ local function Table(parent, width, columns, maxRows, sortable, scroll)
         end)
         row.hit:SetScript("OnDoubleClick", function() if row.onDouble then row.onDouble() end end)
         row.hit:SetScript("OnEnter", function(self)
+            if row.tt then
+                GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+                row.tt(GameTooltip)
+                GameTooltip:Show()
+                return
+            end
             if row.onClick then
                 if row.link then
                     GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
@@ -343,7 +349,7 @@ local function Table(parent, width, columns, maxRows, sortable, scroll)
             local e = list[off + r]
             if r > maxRows then e = nil end
             row:SetShown(e ~= nil)
-            row.key = e and e.reveal
+            row.key, row.tt = e and e.reveal, e and e.tt
             row.link, row.linkTip = e and e.link, e and e.linkTip   -- hover: the item's tooltip
             row.onClick, row.onDouble, row.clickTip = e and (e.onClick or e.link and function() end), e and e.onDouble, e and e.clickTip
             local nested = e and (e.children and 16 or e.isChild and (columns.childIndent or 34)) or 0
@@ -362,7 +368,7 @@ local function Table(parent, width, columns, maxRows, sortable, scroll)
                 row.onDouble = row.onClick   -- (a quick second click comes as a double-click)
                 row.clickTip = ("Click to %s its %s"):format(self.open[e.id] and "hide" or "show", e.what or "characters") .. (e.tip and "\n" .. e.tip or "")
             end
-            row.hit:SetShown((row.key ~= nil or row.onClick ~= nil) and r <= maxRows)
+            row.hit:SetShown((row.key ~= nil or row.onClick ~= nil or row.tt ~= nil) and r <= maxRows)
             row.action, row.actionTip = e and e.action, e and e.actionTip
             row.act:SetShown(row.action ~= nil)
             if e then
@@ -377,7 +383,7 @@ local function Table(parent, width, columns, maxRows, sortable, scroll)
                     cell:SetText(text)
                     cell:SetTextColor(col[1], col[2], col[3])
                 end
-                if row.onClick then   -- the whole row
+                if row.onClick or row.tt then   -- the whole row
                     row.hit:ClearAllPoints()
                     row.hit:SetPoint("TOPLEFT")
                     row.hit:SetPoint("BOTTOMRIGHT", -26, 0)

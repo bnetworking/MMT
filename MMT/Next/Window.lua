@@ -33,7 +33,7 @@ local SLIDE_FROM, SLIDE_TIME = 40, 0.22
 -- build(body) or legacy = page of /mmt, sync = see SyncOf }, ... }
 local CORE = {
     { key = "dashboard",   title = "Dashboard", desc = "Everything you need to know about all your current teams." },
-    { key = "livefeed",    title = "Live Feed", desc = "Everything this character gains or loses, as it happens (the new MMT next tracking)." },
+    { key = "stats",       title = "Statistics & Data", tabs = {} },   -- StatsPages.lua, LiveFeed.lua, ...
     { key = "team",        title = "My Team", tabs = { { key = "team", title = "Team", legacy = "team" }, { key = "roles", title = "Roles", legacy = "roles" } } },
     { key = "automations", title = "Automations" },
     { key = "trade",       title = "Vendor/Trade/Mail" },
@@ -66,7 +66,8 @@ end
 -- the settings window's frame, for side windows that belong to it (nil until it was opened)
 function Next.Window() return window end
 -- a tab in a section, e.g. a module's. Call it while loading (the window isn't built yet).
--- t = { key =, title =, desc =, build = function(body), sync = M or page key, before = tab key }
+-- t = { key =, title =, desc =, build = function(body), sync = M or page key, before = tab key,
+-- figures = true: a tab without settings, the search leaves it out }
 function Next.AddTab(section, t)
     local def = Section(section)
     if not def or window or not (t and t.key and t.build) then
@@ -488,13 +489,13 @@ local function Build()
     local function Settings()   -- the sections with settings (no figures)
         local list = {}
         for _, def in ipairs(order) do
-            if not (def.hidden or def.key == "dashboard" or def.key == "livefeed") then list[#list + 1] = pages[def.key] end
+            if not (def.hidden or def.key == "dashboard") then list[#list + 1] = pages[def.key] end
         end
         return list
     end
     local box = ns.NewSearch({ pages = Settings, select = function(page) Next.Select(page.key) end, build = function(page)
         if not page.frame then BuildPage(page) end
-        for _, t in ipairs(page.def.tabs or {}) do BuildTab(page, t) end
+        for _, t in ipairs(page.def.tabs or {}) do if not t.figures then BuildTab(page, t) end end
     end }).Box(w, 220, -40, -13)
     local sync = UI.SyncButton(w, "Sync to Team", function()
         local s = CurrentSync()
@@ -526,6 +527,14 @@ function Next.Toggle()
         local page = pages[current]
         if page and page.refresh then pcall(page.refresh) end
     end
+end
+
+-- opens the window on a section (and tab)
+function Next.Open(section, tab)
+    if not window then Build() end
+    if not window:IsShown() then window:Show() end
+    Next.Select(section, true)
+    if tab and pages[current] and pages[current].tabFrames then Next.SelectTab(pages[current], tab, true) end
 end
 
 SLASH_MMTNEXT1 = "/mmtnext"

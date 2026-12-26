@@ -1,11 +1,11 @@
--- MMT next: Live Feed - the ledger's events (Next/Ledger.lua) as they happen, laid
--- out like Session Details of MMT Live Statistics, so both can be compared:
+-- MMT next: the tab "Live Feed" of "Statistics & Data" - the ledger's events (Ledger.lua) as
+-- they happen:
 --   Items/Gold:     Time | Source | Source Name | Item or coins | Worth | Character
 --   XP/Reputation:  Time | Type | Source | Source Name | Gained | Bonus | Faction | Character
 --   All events:     Time | Type | Source | Name | Amount | Zone | Level | Character
 -- Newest first. Filters: period (this session, today, an earlier day), source, type,
--- character, rarity. The ledger records this client's character only (Session
--- Details: the whole team).
+-- character, rarity. This account's characters, and the team's of today and yesterday once
+-- their data was requested.
 
 local _, ns = ...
 local Next = ns.Next
@@ -426,9 +426,11 @@ end
 -- The page
 ---------------------------------------------------------------------------
 local DrawRows
+-- opened from MMT Live Statistics: the running session
+function Next.ShowSession() state.period, state.char, state.src, state.offset = "session", "ALL", "ALL", 0 Next.Open("stats", "livefeed") end
 local function Redraw()
     if not (page and page:IsVisible()) then return end
-    for _, b in ipairs(page.tabs) do b.Update() end
+    for _, b in ipairs(page.tabs) do b.Refresh() end
     do
         local T, members, events, waiting = ns.Ledger.team, 0, 0, false
         for _, m in pairs(T.members) do
@@ -552,40 +554,14 @@ local function Tooltip(row)
     GameTooltip:Show()
 end
 
-Next.RegisterPage("livefeed", function(body)
+Next.AddTab("stats", { key = "livefeed", title = "Live Feed", figures = true, build = function(body)
     page = body
-    -- tabs
-    body.tabs = {}
-    local x = 0
-    for _, t in ipairs({ { "ITEMS", "Items/Gold" }, { "XP", "XP/Reputation" }, { "ALL", "All events" } }) do
-        local b = CreateFrame("Button", nil, body)
-        local label = UI.Label(b, t[2], "GameFontNormal")
-        label:SetPoint("CENTER", 0, 1)
-        b:SetSize(label:GetStringWidth() + 28, 24)
-        b:SetPoint("TOPLEFT", x, 0)
-        x = x + b:GetWidth() + 4
-        local under = b:CreateTexture(nil, "OVERLAY")
-        under:SetColorTexture(A[1], A[2], A[3], 1)
-        under:SetPoint("BOTTOMLEFT") under:SetPoint("BOTTOMRIGHT")
-        under:SetHeight(2)
-        local hl = b:CreateTexture(nil, "HIGHLIGHT")
-        hl:SetAllPoints() hl:SetColorTexture(1, 1, 1, 0.04)
-        b.Update = function()
-            local on = state.tab == t[1]
-            under:SetShown(on)
-            if on then label:SetTextColor(1, 1, 1) else label:SetTextColor(0.6, 0.6, 0.6) end
-        end
-        b:SetScript("OnClick", function()
-            if state.tab == t[1] then return end
-            state.tab, state.src, state.kind, state.rarity, state.offset = t[1], "ALL", "ALL", "ALL", 0
+    body.mmtNoSearch = true
+    body.tabs = { Next.Views(body, { { "ITEMS", "Items/Gold" }, { "XP", "XP/Reputation" }, { "ALL", "All events" } },
+        function() return state.tab end, function(v)
+            state.tab, state.src, state.kind, state.rarity, state.offset = v, "ALL", "ALL", "ALL", 0
             Redraw()
-        end)
-        body.tabs[#body.tabs + 1] = b
-    end
-    local line = body:CreateTexture(nil, "ARTWORK")
-    line:SetColorTexture(1, 1, 1, 0.08)
-    line:SetPoint("TOPLEFT", 0, -24) line:SetPoint("TOPRIGHT", 0, -24)
-    line:SetHeight(1)
+        end) }
     body.period = UI.Dropdown(body, 260, "Period", PeriodChoices, function() return state.period end,
         function(v) state.period, state.char, state.src, state.offset = v, "ALL", "ALL", 0 Redraw() end)
     body.period:SetPoint("TOPRIGHT", 0, -1)
@@ -616,7 +592,7 @@ Next.RegisterPage("livefeed", function(body)
         GameTooltip:Show()
     end)
     body.teamBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
-    UI.Tooltip(body.period, "Period", "This session (since the last login or /reload, like MMT Live Statistics), today, or an earlier day. Kept for 60 days.")
+    UI.Tooltip(body.period, "Period", "This session (since the last login or /reload), today, or an earlier day. Kept for 60 days.")
 
     -- filters
     body.fSrc = UI.Dropdown(body, 190, "Source", SourceChoices, function() return state.src end,
@@ -632,7 +608,7 @@ Next.RegisterPage("livefeed", function(body)
         function(v) state.rarity, state.offset = v, 0 Redraw() end)
     body.fRarity:SetPoint("LEFT", body.fChar, "RIGHT", 8, 0)
     UI.Tooltip(body.fSrc, "Source", "Where it came from, as the new tracking sees it (only the sources in this period are listed).")
-    UI.Tooltip(body.fChar, "Character", "The new tracking records the character of this client only (Session Details shows the whole team).")
+    UI.Tooltip(body.fChar, "Character", "This account's characters, and the team's once their data was requested.")
 
     -- table
     local tbl = CreateFrame("Frame", nil, body)
@@ -691,9 +667,8 @@ Next.RegisterPage("livefeed", function(body)
     body.count = UI.Label(body, "", "GameFontHighlightSmall")
     body.count:SetPoint("TOPRIGHT", sep, "BOTTOMRIGHT", -4, -6)
 
-    body.Refresh = function() Invalidate() Redraw() end
     body:SetScript("OnShow", function() Invalidate() Redraw() end)
-end)
+end })
 
 -- new events: redrawn twice a second at most, while the page is shown
 ns.Ledger.Listen(function() Invalidate() if page and page:IsVisible() then redrawSoon() end end)

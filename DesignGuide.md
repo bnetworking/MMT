@@ -158,7 +158,7 @@ if Kit then
 end
 ```
 
-Sections: `team`, `automations`, `trade`, `alerts`, `ftl`, `profiles`, `help`.
+Sections: `stats` ("Statistics & Data"), `team`, `automations`, `trade`, `alerts`, `ftl`, `profiles`, `help`.
 
 A section of the module's own, under MODULES:
 
@@ -181,6 +181,10 @@ Inside `build(body)`:
 - `body.OnRefresh = function() ... end` runs on every redraw, e.g. to tidy up lists.
 - `body.Redraw()` redraws the tab if it is seen. For game events:
   `M:On("PARTY_LOOT_METHOD_CHANGED", body.Redraw)`.
+- `figures = true` in the tab's definition: it has no settings, the search leaves it out.
+- `MMT.Next.Open(section, tab)` opens the window on a tab, e.g. from a button elsewhere.
+- `MMT.Next.Views(body, { { key, text }, ... }, get, set)`: small buttons at the top left that
+  switch between two or three views of the same tab.
 - `MMT.Next.Window()` is the window, for side windows that open next to it.
 
 ## Adding a Dashboard tile
@@ -364,7 +368,6 @@ Not decided or not built yet. Ask before you build your own version of one of th
 - **Live preview** for looks: fonts, sizes, positions.
 - **Settings per character or client**, and settings that need a `/reload`: how to mark them.
 - **Defaults**: a way to reset a tab or a single option.
-- **Opening a tab from elsewhere** (slash command, a link in another tab).
 - **Many entries**: the navigation has room for about 12 modules and doesn't scroll yet, nor
   does the tab row.
 - **Modules not loaded** at login have no section. There is no page to manage modules yet.

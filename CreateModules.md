@@ -438,6 +438,18 @@ Characters are always full names. Don't change the returned tables.
 | `Lifetime(key)`, `Levels(key)`, `Runs()`, `ZoneName(key)` | Totals per character (`before` = from before the ledger), per level, instance runs, zone names |
 | `NpcKind(name)` | `{ rare, dboss, big, critter }`, classification |
 
+`MMT.Stats` - figures worked out of it, as "Statistics & Data" shows them (this account's
+characters). `scope` = `"CHAR"` (the one logged in), `"ACCOUNT"` or `"char:<full name>"`:
+
+| Function | Returns |
+| --- | --- |
+| `KillTotals(scope)`, `Npcs(scope, kind, zone)`, `KillZones(scope)` | Kills and deaths: sums, per NPC, per zone |
+| `Zones(scope)`, `Visits(scope)`, `Journal(scope, "i:<map>")` | Per zone; instance visits (180 days); an instance's visits and bosses |
+| `Quests(scope)`, `LevelRows(key)`, `SkillUps(scope, prof)` | Quests completed, what each level took, profession skill-ups |
+| `GoldSources(account id or "ALL")`, `GoldSeries(...)` | Gold per source; per day |
+
+The fields are described at each function in `MMT/Next/Stats.lua`.
+
 Callbacks (`M:Listen`): `DASHBOARD_CHANGED` (gold, accounts, mails), `CRAFT_CD_CHANGED`,
 `LEDGER_QUESTS`, `LEDGER_IMPORTED` (older data was added).
 

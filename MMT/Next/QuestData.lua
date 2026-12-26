@@ -695,6 +695,8 @@ function Data.QuestDone(key, id)
     if mod.CompletedBy(key, id) then return true end
     if mod.CompletedKnown(key) then return false end
 end
+-- every completed quest of a character as the game lists them: { [quest ID] = true }, nil: not known
+function Data.CompletedQuests(key) return FullSet(key) end
 -- per team member: { { key, ready, total, readyTitles = { ... }, known = synced? }, ... }
 function Data.QuestMembers()
     local out = {}

@@ -59,7 +59,7 @@ local function Prune(t, first) for day in pairs(t) do if day < first then t[day]
 -- (MMTDB.next.track, account-wide). What shows on the screen (question, chat line, alert) is
 -- off there until switched on in the Dashboard's Quick Settings.
 ---------------------------------------------------------------------------
-local DEFAULTS = { askSameInstance = false, instanceNotes = false, craftCDAlert = false, hideGreyMissing = true }
+local DEFAULTS = { money = "SHORT", askSameInstance = false, instanceNotes = false, craftCDAlert = false, hideGreyMissing = true }
 local MODULE = { hideGreyMissing = "QuestTracker" }
 local function Setting(key)
     local name = MODULE[key] or "Statistics"
@@ -73,7 +73,10 @@ function Data.Get(key)
     if v == nil then return DEFAULTS[key] end
     return v
 end
-function Data.Set(key, v) Setting(key)[key] = v and true or false end
+function Data.Set(key, v)
+    if type(v) ~= "string" then v = v and true or false end
+    Setting(key)[key] = v
+end
 
 ---------------------------------------------------------------------------
 -- Accounts and their names: "WoW1", "WoW2", ... Every client works them out the same way
@@ -283,6 +286,7 @@ local function GoldDays()
     return out
 end
 
+Data.GoldDays = GoldDays
 -- gold of all known characters (copper), and how many they are
 function Data.Gold()
     local total, n = 0, 0
@@ -365,12 +369,19 @@ function Data.OtherMail()
     end
     return out
 end
--- copper as text ("5g 32s 1c"; Statistics' money style while it runs)
+-- copper as text (setting "money": SHORT 5g 32s 1c | GOLD 5g | COINS icons)
 function Data.Money(copper)
-    if Ledger.ModuleOn("Statistics") and ns.StatsDashboard then return ns.StatsDashboard.Money(copper) end
     if not copper then return "-" end
     copper = math.floor(copper)
-    return ("%dg %ds %dc"):format(math.floor(copper / 10000), math.floor(copper / 100) % 100, copper % 100)
+    local style = Data.Get("money")
+    if style == "COINS" then
+        local coins = (C_CurrencyInfo and C_CurrencyInfo.GetCoinTextureString) or GetCoinTextureString
+        local text = coins and Plain(Safe(coins, copper))
+        if type(text) == "string" then return text end
+    end
+    local g = math.floor(copper / 10000)
+    if style == "GOLD" then return ("%dg"):format(g) end
+    return ("%dg %ds %dc"):format(g, math.floor(copper / 100) % 100, copper % 100)
 end
 -- how many instances may be entered per hour, and those entered in the last hour: { { enter, name, key }, ... }
 function Data.Instances()
@@ -819,7 +830,9 @@ end
 
 ---------------------------------------------------------------------------
 -- Profession skill-ups, kept for good (MMTLedgerDB.prof[key].hist, as Statistics kept them):
--- { { h = the hour, lv, p = profession, s = rank before, e = rank after, n = skill-ups }, ... }
+-- { { h = the hour, lv, p = profession, s = rank before, e = rank after, n = skill-ups,
+-- g1 / g2 = gold at the first / last one }, ... }; prof[key].cur[profession] = { r = rank, m =
+-- highest possible, k = "P" primary | "S" secondary }: the professions now
 ---------------------------------------------------------------------------
 Ledger.Listen(function(e)
     local rank = tonumber(e.s)
@@ -829,17 +842,64 @@ Ledger.Listen(function(e)
     d.prof[e.c] = d.prof[e.c] or {}
     local h = d.prof[e.c].hist or {}
     d.prof[e.c].hist = h
+    local gold = tonumber(Plain(Safe(GetMoney)))
     local hour, gain = math.floor(e.t / 3600) * 3600, math.max(1, e.a or 1)
     for i = #h, math.max(1, #h - 20), -1 do
         local x = h[i]
         if x.h == hour and x.p == e.n and x.lv == e.lv then
-            if rank > (x.e or 0) then x.e, x.n = rank, (x.n or 0) + gain end
+            if rank > (x.e or 0) then x.e, x.n, x.g2 = rank, (x.n or 0) + gain, gold end
             return
         end
     end
-    h[#h + 1] = { h = hour, lv = e.lv, p = e.n, s = rank - gain, e = rank, n = gain }
+    h[#h + 1] = { h = hour, lv = e.lv, p = e.n, s = rank - gain, e = rank, n = gain, g1 = gold, g2 = gold }
     while #h > 3000 do table.remove(h, 1) end
 end)
+-- skill line IDs -> English names (the names the records use)
+local LINES = { [171] = "Alchemy", [164] = "Blacksmithing", [333] = "Enchanting", [202] = "Engineering", [182] = "Herbalism",
+    [165] = "Leatherworking", [186] = "Mining", [393] = "Skinning", [197] = "Tailoring", [755] = "Jewelcrafting", [773] = "Inscription",
+    [185] = "Cooking", [356] = "Fishing", [129] = "First Aid" }
+Data.SECONDARY = { "Cooking", "Fishing", "First Aid" }
+local PROF_KIND = { Cooking = "S", Fishing = "S", ["First Aid"] = "S" }
+for _, name in pairs(LINES) do PROF_KIND[name] = PROF_KIND[name] or "P" end
+local function ReadProfessions()
+    local me, now = Me(), {}
+    if not me then return end
+    local function Add(name, rank, max)
+        name, rank = Plain(name), tonumber(Plain(rank))
+        local kind = type(name) == "string" and PROF_KIND[name]
+        if kind and rank and not now[name] then now[name] = { r = rank, m = tonumber(Plain(max)), k = kind } end
+    end
+    if type(GetProfessions) == "function" and GetProfessionInfo then
+        local list = { Safe(GetProfessions) }
+        for i = 1, 6 do
+            local index = Plain(list[i])
+            if index then
+                local ok, name, _, rank, max, _, _, line = pcall(GetProfessionInfo, index)
+                if ok then Add(LINES[Plain(line) or 0] or name, rank, max) end
+            end
+        end
+    end
+    -- the skill list: First Aid and anything GetProfessions leaves out
+    if type(GetNumSkillLines) == "function" and GetSkillLineInfo then
+        for i = 1, tonumber(Plain(Safe(GetNumSkillLines))) or 0 do
+            local ok, name, header, _, rank, _, _, max = pcall(GetSkillLineInfo, i)
+            if ok and not Plain(header) then Add(name, rank, max) end
+        end
+    end
+    if next(now) == nil then return end   -- (right after login the lists can be empty)
+    local d = Ledger.DB()
+    d.prof = d.prof or {}
+    d.prof[me] = d.prof[me] or {}
+    d.prof[me].cur = now
+end
+local readSoon = ns.Coalesce(ReadProfessions, 1)
+for _, event in ipairs({ "SKILL_LINES_CHANGED", "CHAT_MSG_SKILL" }) do ns.On(event, function() readSoon() end) end
+ns.On("PLAYER_ENTERING_WORLD", function() C_Timer.After(4, ReadProfessions) end)
+function Data.Professions(key)
+    local p = Ledger.DB().prof
+    p = p and p[key or Me() or ""]
+    return p and p.cur or {}
+end
 function Data.ProfessionHistory(key)
     local p = Ledger.DB().prof
     p = p and p[key or Me() or ""]
