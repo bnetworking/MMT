@@ -651,7 +651,7 @@ local function Overview()
     end
     if #lines == 0 then return end
     ns.Print("Vendor Team-Buy Overview, the team bought:")
-    for _, l in ipairs(lines) do DEFAULT_CHAT_FRAME:AddMessage(l) end
+    for _, l in ipairs(lines) do ns.PrintLine(l) end
 end
 
 local function ReceivedLines()

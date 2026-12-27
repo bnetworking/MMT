@@ -1474,7 +1474,7 @@ local function AddItem(link, count, fields)
     if name == "" then name = nil end
     local key = Ledger.ItemKey(link)
     local ref = key == id and id or link   -- (the ID alone gives a name without its suffix)
-    local e = { k = "loot", s = id, _key = key, n = name or Nth(1, GetInfo, ref), a = count,
+    local e = { k = "loot", s = id, _key = key, _link = link, n = name or Nth(1, GetInfo, ref), a = count,
         q = tonumber(Nth(3, GetInfo, link)), v = tonumber(Nth(11, GetInfo, link)) }
     for k, v in pairs(fields) do e[k] = v end
     e = Ledger.Add(e)

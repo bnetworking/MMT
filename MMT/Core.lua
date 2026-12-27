@@ -4,7 +4,7 @@
 local ADDON, ns = ...
 _G.MMT = ns
 ns.title = "MMT"
-ns.version = "1.4.112"
+ns.version = "1.4.113"
 ns.prefix = "MMT"
 ns.LOGO = "Interface\\AddOns\\MMT\\Media\\Logo"   -- the MMT mark (Media/Logo.tga)
 ns.ICON = "Interface\\AddOns\\MMT\\Media\\Icon"   -- the mark on a dark tile (Media/Icon.tga)
@@ -62,6 +62,12 @@ local PREFIX = "|cff4fb3ffMMT|r: "
 function ns.Print(fmt, ...)
     local msg = select("#", ...) > 0 and fmt:format(...) or tostring(fmt)
     DEFAULT_CHAT_FRAME:AddMessage(PREFIX .. msg)
+    ns.Fire("MMT_PRINT", PREFIX .. msg)
+end
+-- a further line of a message, without the "MMT:" in front
+function ns.PrintLine(msg)
+    DEFAULT_CHAT_FRAME:AddMessage(msg)
+    ns.Fire("MMT_PRINT", msg)
 end
 
 -- "a", "a and b", "a, b and c"

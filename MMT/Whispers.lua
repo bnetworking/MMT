@@ -312,6 +312,7 @@ function W.Show(altKey, altName, kind, flags, name, text, noReply)
     if kind == "W" or kind == "B" then line = ("%s%s to %s: %s"):format(gm, other, alt, text)
     elseif kind == "I" or kind == "b" then line = ("%s to %s: %s"):format(alt, other, text)
     else line = ("%s: %s"):format(alt, text) end
+    ns.Fire("MMT_RELAY", line)
     if c.stamp then line = Stamp() .. line end
     W.ChatFrame():AddMessage(line, info.r, info.g, info.b)
     if kind == "W" or kind == "B" then

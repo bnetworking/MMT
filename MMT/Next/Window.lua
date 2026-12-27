@@ -34,6 +34,7 @@ local SLIDE_FROM, SLIDE_TIME = 40, 0.22
 local CORE = {
     { key = "dashboard",   title = "Dashboard", desc = "Everything you need to know about all your current teams." },
     { key = "stats",       title = "Statistics & Data", tabs = {} },   -- StatsPages.lua, LiveFeed.lua, ...
+    { key = "chat",        title = "Chat", tabs = {} },   -- ChatWindow.lua
     { key = "team",        title = "My Team", tabs = { { key = "team", title = "Team", legacy = "team" }, { key = "roles", title = "Roles", legacy = "roles" } } },
     { key = "automations", title = "Automations" },
     { key = "trade",       title = "Vendor/Trade/Mail" },
