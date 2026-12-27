@@ -426,7 +426,7 @@ function Ledger.Add(e)
     if e.c == me and GroupKind then e.g = e.g or GroupKind() end
     if run and not run.e and e.c == me then e.i = run.id end
     -- items that left the bags for a known reason: not "used" (Consumables below)
-    if e.k == "loot" and (e.a or 0) < 0 and e.s and not e._used and Explained then Explained(e.s, -e.a) end
+    if e.k == "loot" and (e.a or 0) < 0 and e.s and not e._used and Explained then Explained(e._key or e.s, -e.a, e.s) end
     local d = DB()
     local day = Today(e.t)
     d.ev[day] = d.ev[day] or {}
@@ -601,12 +601,51 @@ local function CastKind()
     return "chest", cast.target
 end
 
+-- an item's ID and what sets it apart from others of that ID: "15238::12725" is a "Warlord's
+-- Axe of the Boar" (the suffix is a bonus ID in the link); the plain ID (a number) without any
+function Ledger.ItemKey(link, id)
+    local item = type(link) == "string" and link:match("item:([%-%d:]+)")
+    if not item then return id end
+    local f = {}
+    for v in (item .. ":"):gmatch("([^:]*):") do f[#f + 1] = v end
+    id = tonumber(f[1]) or id
+    local suffix, bonus = f[7] ~= "0" and f[7] or "", tonumber(f[13]) or 0
+    if suffix == "" and bonus == 0 then return id end
+    return id .. ":" .. suffix .. ":" .. table.concat(f, ":", 14, math.min(#f, 13 + bonus))
+end
+-- the same item, as far as known (one of the two may only have its ID)
+function Ledger.SameItem(keyA, idA, keyB, idB)
+    return idA == idB and (keyA == keyB or keyA == idA or keyB == idB)
+end
+-- what is gone between two looks at the bags (Bags): { { key, id, link, n }, ... }
+function Ledger.Gone(before, now)
+    local out = {}
+    local function Total(t, id)
+        local n, other = 0, false
+        for key, b in pairs(t) do if b.id == id then n = n + b.n other = other or key ~= id end end
+        return n, other
+    end
+    for key, b in pairs(before) do
+        local gone = b.n - (now[key] and now[key].n or 0)
+        if gone > 0 then
+            -- its link was missing in one of the two looks: only the number tells
+            local total, others = Total(now, b.id)
+            if (key ~= b.id and now[b.id]) or (key == b.id and others) then gone = math.min(gone, Total(before, b.id) - total) end
+        end
+        if gone > 0 then out[#out + 1] = { key = key, id = b.id, link = b.link or ("item:" .. b.id), n = gone } end
+    end
+    return out
+end
 -- did this item leave the bags by disenchanting? (the item the loot window came from; not
 -- known: a weapon or armor gone right after the cast)
-function Ledger.Disenchanted(id)
-    if not (cast and cast.de) then return false end
-    if cast.deID then return id == cast.deID and (Recent("loot") or GetTime() - (cast.done or cast.t) < 6) end
-    return GetTime() - (cast.done or cast.t) < 3 and Ledger.IsGear(id) ~= false
+-- (who asks: one item per cast for each)
+function Ledger.Disenchanted(id, key, who)
+    if not (cast and cast.de) or cast[who] then return false end
+    local since, yes = GetTime() - (cast.done or cast.t)
+    if cast.deID then yes = Ledger.SameItem(key or id, id, cast.deKey, cast.deID) and (Recent("loot") or since < 6)
+    else yes = since < 3 and Ledger.IsGear(id) ~= false end
+    if yes then cast[who] = true end
+    return yes
 end
 
 -- a slot's source: { kind = "corpse" | "gathered" | "chest" | "container", n, s }
@@ -628,7 +667,7 @@ local function SlotFrom(slot)
     if kind == "Item" then
         local link = C_Item and C_Item.GetItemLinkByGUID and Plain(Safe(C_Item.GetItemLinkByGUID, guid))
         if de and Ledger.IsGear(link) == false then de = nil end
-        if de and type(link) == "string" then cast.deID = tonumber(link:match("item:(%d+)")) end
+        if de and type(link) == "string" then cast.deID, cast.deKey = tonumber(link:match("item:(%d+)")), Ledger.ItemKey(link) end
         return { kind = de and "disenchant" or "container", n = type(link) == "string" and link:match("%[(.-)%]") or nil }
     end
     if de then return { kind = "disenchant", n = castTarget } end
@@ -1350,7 +1389,9 @@ local function AddItem(link, count, fields)
     -- (a link of an item not loaded yet may come without its name: "[]")
     local name = link:match("%[(.-)%]")
     if name == "" then name = nil end
-    local e = { k = "loot", s = id, n = name or Nth(1, GetInfo, id or link), a = count,
+    local key = Ledger.ItemKey(link)
+    local ref = key == id and id or link   -- (the ID alone gives a name without its suffix)
+    local e = { k = "loot", s = id, _key = key, n = name or Nth(1, GetInfo, ref), a = count,
         q = tonumber(Nth(3, GetInfo, link)), v = tonumber(Nth(11, GetInfo, link)) }
     for k, v in pairs(fields) do e[k] = v end
     e = Ledger.Add(e)
@@ -1358,7 +1399,7 @@ local function AddItem(link, count, fields)
         local tries = 0
         local function Fill()
             tries = tries + 1
-            local v, q, n = Nth(11, GetInfo, id or link), Nth(3, GetInfo, id or link), Nth(1, GetInfo, id or link)
+            local v, q, n = Nth(11, GetInfo, ref), Nth(3, GetInfo, ref), Nth(1, GetInfo, ref)
             if v ~= nil or q ~= nil or n ~= nil then
                 e.v, e.q = e.v or tonumber(v), e.q or tonumber(q)
                 if not e.n and type(n) == "string" and n ~= "" then e.n = n end
@@ -1492,7 +1533,7 @@ local function Partner(name)
     return name, false
 end
 
--- bag contents: [item ID] = { n = count, link }
+-- bag contents: [Ledger.ItemKey] = { id, n = count, link }
 local function Bags()
     local out = {}
     local GetSlots = (C_Container and C_Container.GetContainerNumSlots) or GetContainerNumSlots
@@ -1503,28 +1544,16 @@ local function Bags()
             local info = GetInfo and Safe(GetInfo, bag, slot)
             local id = type(info) == "table" and Plain(info.itemID)
             if id then
-                local b = out[id] or { n = 0, link = Plain(info.hyperlink) }
+                local link = Plain(info.hyperlink)
+                local key = Ledger.ItemKey(link, id)
+                local b = out[key] or { id = id, n = 0, link = link }
                 b.n = b.n + (tonumber(Plain(info.stackCount)) or 1)
-                out[id] = b
+                out[key] = b
             end
         end
     end
     return out
 end
--- what left the bags since `before`, as item events (sold to a vendor, posted at the auction house)
-local function BagsLeft(before, fields)
-    if not before then return end
-    local now = Bags()
-    for id, b in pairs(before) do
-        local gone = b.n - (now[id] and now[id].n or 0)
-        if gone > 0 then
-            local f = { a = -gone }
-            for k, v in pairs(fields) do f[k] = v end
-            AddItem(b.link or ("item:" .. id), -gone, f)
-        end
-    end
-end
-
 -- vendor: each sale / purchase as it happens. A sale: the money (PLAYER_MONEY) and
 -- what left the bags (BAG_UPDATE_DELAYED) are paired, in order, within a few
 -- seconds; the item event gets the money (m), the money event is marked (lk) - one
@@ -1585,12 +1614,12 @@ local function FlushSoon() C_Timer.After(PAIR_WAIT + 0.5, function() Flush(false
 local function BagCheck()
     if not shop.bags then return end
     local now, t = Bags(), GetTime()
-    for id, b in pairs(shop.bags) do
-        local gone = b.n - (now[id] and now[id].n or 0)
-        if gone > 0 and not Ledger.Disenchanted(id) then sale.items[#sale.items + 1] = { link = b.link or ("item:" .. id), n = gone, t = t, vendor = shop.name } end
+    for _, g in ipairs(Ledger.Gone(shop.bags, now)) do
+        if not Ledger.Disenchanted(g.id, g.key, "sale") then sale.items[#sale.items + 1] = { link = g.link, n = g.n, t = t, vendor = shop.name } end
     end
-    for id, b in pairs(now) do
-        local came = b.n - (shop.bags[id] and shop.bags[id].n or 0)
+    for key, b in pairs(now) do
+        local id = b.id
+        local came = b.n - (shop.bags[key] and shop.bags[key].n or 0)
         local told = buy.told and buy.told[id]
         if came > 0 and told and t - told.t < 5 and told.n > 0 then
             told.n = told.n - 1   -- (a purchase told by its chat line already)
@@ -1733,9 +1762,8 @@ end
 local function PostCheck()
     if not ahBags then return end
     local now, t = Bags(), GetTime()
-    for id, b in pairs(ahBags) do
-        local gone = b.n - (now[id] and now[id].n or 0)
-        if gone > 0 and not Ledger.Disenchanted(id) then post.items[#post.items + 1] = { link = b.link or ("item:" .. id), n = gone, t = t } end
+    for _, g in ipairs(Ledger.Gone(ahBags, now)) do
+        if not Ledger.Disenchanted(g.id, g.key, "post") then post.items[#post.items + 1] = { link = g.link, n = g.n, t = t } end
     end
     ahBags = now
     PostPair()
@@ -2269,43 +2297,45 @@ do
 -- again within 2 minutes adds to its event (ammo: one row, not hundreds). Not looked
 -- at while the mailbox, the bank or the guild bank is open (items move there).
 ---------------------------------------------------------------------------
-local held            -- [item ID] = { n, link }: bags + equipped items + bags worn
-local pendingUsed = {}   -- { { id, link, n, t, ctx } }
-local explained = {}  -- [item ID] = { n, t }: left for a known reason (an event told it)
-local lastUsed = {}   -- [id .. source] = the used event to add to
+local held            -- [item key] = { id, n, link }: bags + equipped items + bags worn
+local pendingUsed = {}   -- { { key, id, link, n, t, ctx } }
+local explained = {}  -- [item key] = { n, t }: left for a known reason (an event told it)
+local lastUsed = {}   -- [key .. source] = the used event to add to
 local USED_WAIT, USED_MERGE = 3.5, 120
 local function Holdings()
     local out = Bags()
     for slot = 1, 23 do
         local id = tonumber(Plain(Safe(GetInventoryItemID, "player", slot)))
         if id then
-            local b = out[id] or { n = 0, link = Plain(Safe(GetInventoryItemLink, "player", slot)) }
+            local link = Plain(Safe(GetInventoryItemLink, "player", slot))
+            local key = Ledger.ItemKey(link, id)
+            local b = out[key] or { id = id, n = 0, link = link }
             b.n = b.n + 1
-            out[id] = b
+            out[key] = b
         end
     end
     return out
 end
 local function Suspended() return open.mail or open.bank or open.guildbank end
-function Explained(id, n)
+function Explained(key, n, id)
     -- a decrease waiting already: this is its reason
     for i = #pendingUsed, 1, -1 do
         local p = pendingUsed[i]
-        if p.id == id and n > 0 then
+        if n > 0 and p.ctx.st ~= "disenchant" and Ledger.SameItem(p.key, p.id, key, id) then
             local take = math.min(n, p.n)
             p.n, n = p.n - take, n - take
             if p.n <= 0 then table.remove(pendingUsed, i) end
         end
     end
     if n <= 0 then return end
-    local x = explained[id]
+    local x = explained[key]
     if x and GetTime() - x.t < 15 then x.n, x.t = x.n + n, GetTime()
-    else explained[id] = { n = n, t = GetTime() } end
+    else explained[key] = { n = n, t = GetTime() } end
 end
 -- why it left, as far as the moment tells
-local function UseContext(id)
+local function UseContext(id, key)
     local now = GetTime()
-    if Ledger.Disenchanted(id) then
+    if Ledger.Disenchanted(id, key, "used") then
         return { st = "disenchant", mk = cast.name }
     end
     if lastQuest and now - lastQuest.t < 3 then
@@ -2319,7 +2349,7 @@ local function UseContext(id)
     return { st = "used" }
 end
 local function UsedEvent(p)
-    local key = p.id .. "|" .. p.ctx.st .. "|" .. tostring(p.ctx.r) .. "|" .. tostring(p.ctx.mk)
+    local key = p.key .. "|" .. p.ctx.st .. "|" .. tostring(p.ctx.r) .. "|" .. tostring(p.ctx.mk)
     local last = lastUsed[key]
     if last and time() - last.t < USED_MERGE then
         last.a = (last.a or 0) - p.n
@@ -2338,11 +2368,12 @@ local function ResolveUsed()
         local p = pendingUsed[i]
         if now - p.t >= USED_WAIT then
             table.remove(pendingUsed, i)
-            local x = explained[p.id]
-            if x and now - x.t < 15 then
-                local take = math.min(x.n, p.n)
-                p.n, x.n = p.n - take, x.n - take
-                if x.n <= 0 then explained[p.id] = nil end
+            for key, x in pairs(explained) do
+                if p.n > 0 and p.ctx.st ~= "disenchant" and now - x.t < 15 and Ledger.SameItem(p.key, p.id, key, tonumber(tostring(key):match("^%d+"))) then
+                    local take = math.min(x.n, p.n)
+                    p.n, x.n = p.n - take, x.n - take
+                    if x.n <= 0 then explained[key] = nil end
+                end
             end
             if p.n > 0 then UsedEvent(p) end
         end
@@ -2351,11 +2382,9 @@ end
 local function HeldCheck()
     if not held or Suspended() then return end
     local now, t = Holdings(), GetTime()
-    for id, b in pairs(held) do
-        local gone = b.n - (now[id] and now[id].n or 0)
-        if gone > 0 then
-            pendingUsed[#pendingUsed + 1] = { id = id, link = b.link, n = gone, t = t, ctx = UseContext(id) }
-        end
+    for _, g in ipairs(Ledger.Gone(held, now)) do
+        g.t, g.ctx = t, UseContext(g.id, g.key)
+        pendingUsed[#pendingUsed + 1] = g
     end
     held = now
     C_Timer.After(USED_WAIT + 0.2, ResolveUsed)
