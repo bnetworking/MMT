@@ -489,6 +489,12 @@ local function FixDisenchants()
     ns.Debug("ledger: %d rows of disenchants corrected", n)
     return 0
 end
+local function FixFlights()
+    local n = 0
+    for day in Each(Ledger.DB().ev) do n = n + Ledger.FixFlights(day) coroutine.yield() end
+    ns.Debug("ledger: %d flights without their time now", n)
+    return 0
+end
 -- The totals kept for good since Core 1.4.105 (life.earned / spent / zn / visits, level.i):
 -- counted from the first login with it (d.totals); what the ledger had recorded before is
 -- added here, once.
@@ -657,6 +663,7 @@ function Tick()
         elseif key == "drops" then job = { name = key, co = coroutine.create(function() local apply = DropsBefore() return type(apply) == "function" and apply() or 0 end) }
         elseif key == "kinds2" then job = { name = key, co = coroutine.create(FixKinds) }
         elseif key == "disenchant" then job = { name = key, co = coroutine.create(FixDisenchants) }
+        elseif key == "flights" then job = { name = key, co = coroutine.create(FixFlights) }
         else job = { name = "char:" .. key, co = coroutine.create(function() return N(ImportChar(key, OwnChars()[key])()) end) } end
     end
     startedAt = debugprofilestop and debugprofilestop() or 0
@@ -685,6 +692,7 @@ ns.On("PLAYER_LOGIN", function()
             for name in pairs(st.done) do if name:find("^char:") then st.untold = true end end
         end
         if Open(st, "kinds2") then queue[#queue + 1] = "kinds2" end   -- (kinds: 1.4.104, fewer NPCs)
+        if Open(st, "flights") then queue[#queue + 1] = "flights" end
         if Open(st, "disenchant") then queue[#queue + 1] = "disenchant" end
         if Open(st, "totals") then queue[#queue + 1] = "totals" end
         if Open(st, "drops") then queue[#queue + 1] = "drops" end

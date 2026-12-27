@@ -579,7 +579,10 @@ ns.On("UNIT_SPELLCAST_SENT", function(unit, target, _, spellID)
     spellID = Plain(spellID)
     local name = spellID and C_Spell and C_Spell.GetSpellName and Plain(Safe(C_Spell.GetSpellName, spellID))
     target = Plain(target)
-    cast = { t = GetTime(), target = target ~= "" and target or nil, name = name,
+    if target == "" then target = nil end
+    -- an object opened: some casts tell the unit targeted at the time instead
+    local unit = target and target == Plain(Safe(UnitName, "target"))
+    cast = { t = GetTime(), target = target, name = name, id = spellID, unit = unit or nil, soft = Plain(Safe(UnitName, "softinteract")),
         prof = craft and craft.open and craft.name or nil,   -- a craft: its profession
         de = spellID == Ledger.DISENCHANT or (name ~= nil and name == Ledger.DisenchantName()) or nil }
 end)
@@ -648,6 +651,38 @@ function Ledger.Disenchanted(id, key, who)
     return yes
 end
 
+-- a node, a chest: its name and whether it is gathered, by its object ID - kept, as a later
+-- loot window of the same node may come without a cast that tells it
+function Ledger.ObjectFrom(guid, castKind, target)
+    local id = tonumber((select(6, strsplit("-", guid))))
+    local d = DB()
+    d.objs = d.objs or {}
+    if target and cast and cast.unit and castKind ~= "gathered" then target = cast.soft ~= target and cast.soft or nil end
+    if id and target and castKind then d.objs[id] = (castKind == "gathered" and "g" or "c") .. target end
+    local known = id and d.objs[id]
+    if not known then return castKind == "gathered" and "gathered" or "chest", target end
+    return known:sub(1, 1) == "g" and "gathered" or "chest", known:sub(2)
+end
+
+-- what left the bags at a vendor / the auction house, without what is known to be disenchanted
+-- or destroyed (who asks: each one counts it once)
+function Ledger.LeftBags(before, now, who)
+    local out, t = {}, GetTime()
+    for _, g in ipairs(Ledger.Gone(before, now)) do
+        if Ledger.Disenchanted(g.id, g.key, who) then g.n = 0 end
+        for i = #(Ledger.destroyed or {}), 1, -1 do
+            local x = Ledger.destroyed[i]
+            if t - x.t > 10 then table.remove(Ledger.destroyed, i)
+            elseif g.n > 0 and Ledger.SameItem(g.key, g.id, x.key, x.id) then
+                local take = math.min(g.n, x.n - (x.took[who] or 0))
+                g.n, x.took[who] = g.n - take, (x.took[who] or 0) + take
+            end
+        end
+        if g.n > 0 then out[#out + 1] = g end
+    end
+    return out
+end
+
 -- a slot's source: { kind = "corpse" | "gathered" | "chest" | "container", n, s }
 local function SlotFrom(slot)
     local guid
@@ -658,10 +693,13 @@ local function SlotFrom(slot)
         local n = GuidName(guid)
         if not n and lastKill and GetTime() - lastKill.t < 30 then n = lastKill.n end
         -- skinning (a gathering cast on it): gathered
-        return { kind = castKind == "gathered" and "gathered" or "corpse", n = n or castTarget, s = NpcIDOf(guid), guid = guid }
+        -- (not when it was a node mined a moment ago, or the corpse skinned before)
+        local skinned = castKind == "gathered" and not cast.looted and (not n or not castTarget or castTarget == n or castTarget == cast.name)
+        return { kind = skinned and "gathered" or "corpse", n = n or castTarget, s = NpcIDOf(guid), guid = guid }
     end
     if kind == "GameObject" then
-        return { kind = castKind == "gathered" and "gathered" or "chest", n = castTarget }
+        local what, n = Ledger.ObjectFrom(guid, castKind, castTarget)
+        return { kind = what, n = n }
     end
     local de = cast and cast.de and not cast.looted and GetTime() - (cast.done or cast.t) < 6
     if kind == "Item" then
@@ -701,8 +739,9 @@ local function NameKillFrom(from)
 end
 
 local function ScanLoot(fresh)
-    if fresh then lootFrom = nil wipe(lootItems) end
+    if fresh then lootFrom = nil wipe(lootItems) Ledger.unread = nil end
     local now = GetTime()
+    local coins = Enum and Enum.LootSlotType and Enum.LootSlotType.Money or 2
     for slot = 1, tonumber(Plain(Safe(GetNumLootItems))) or 0 do
         local from = SlotFrom(slot)
         NameKillFrom(from)
@@ -710,6 +749,7 @@ local function ScanLoot(fresh)
         from = from or {}
         local link = Plain(Safe(GetLootSlotLink, slot))
         local id = type(link) == "string" and tonumber(link:match("item:(%d+)"))
+        if not id and Plain(Safe(GetLootSlotType, slot)) ~= coins then Ledger.unread = true end   -- (an item the game doesn't name)
         -- a quest item (GetLootSlotInfo: ..., isQuestItem, questID)
         local isQuest, questID = Nth(7, GetLootSlotInfo, slot), tonumber(Nth(8, GetLootSlotInfo, slot))
         local qi = (questID and questID > 0 and questID) or (isQuest and 0) or nil
@@ -1007,6 +1047,7 @@ ns.On("PLAYER_MONEY", function()
             end
         else
             local e = Ledger.Add(fields)
+            if e and st == "quest" and not n then Ledger.QuestLater(e) end
             if e and share then ShareTold(e) end
             if e and not share and (st == "other" or st == "loot") and not d and delta > 0 and OtherMoney then OtherMoney(e) end
             if e and not share and (st == "corpse" or st == "loot") and not d and delta > 0 and LooterMoney then LooterMoney(e) end
@@ -1264,12 +1305,47 @@ local function QuestTitle(id)
     local t = C_QuestLog and C_QuestLog.GetTitleForQuestID and Plain(Safe(C_QuestLog.GetTitleForQuestID, id))
     return t
 end
+-- rewards told before their quest (the order varies): they wait here for it
+Ledger.early = {}   -- { { e, link, t } }
+function Ledger.QuestLater(e, link)
+    local early = Ledger.early
+    early[#early + 1] = { e = e, link = link, t = GetTime() }
+    if #early > 10 then table.remove(early, 1) end
+end
+-- quest: its event; given: items handed out with an accepted quest, not rewards
+function Ledger.TakeEarly(quest, given)
+    local now, early = GetTime(), Ledger.early
+    for i = #early, 1, -1 do
+        local x, e = early[i], early[i].e
+        if now - x.t > 1.5 then table.remove(early, i)
+        elseif e.k == "loot" or not given then
+            table.remove(early, i)
+            Ledger.SetKind(e, "quest")
+            if e.k == "money" then e.n, e.s = quest.n, quest.s
+            else e.r = quest.n if e.k == "rep" then e.s = quest.s end end
+            if given then e.d = "given with"
+            elseif x.link then quest.r = quest.r and (quest.r .. "|" .. x.link) or x.link Save(quest) end
+            Save(e)
+            for _, fn in ipairs(listeners) do pcall(fn, e) end
+        end
+    end
+end
+-- Ledger.lastAbandon = { n, t }
+-- an item that left just before its quest was told as turned in / with an abandoned quest
+function Ledger.LeftWithQuest(p)
+    if lastQuest and lastQuest.e and lastQuest.t >= p.t and lastQuest.t - p.t < 1.5 then return { st = "quest", d = "handed in", r = lastQuest.e.n } end
+    local class = C_Item and C_Item.GetItemInfoInstant and select(6, Safe(C_Item.GetItemInfoInstant, p.id))
+    if Ledger.lastAbandon and math.abs(Ledger.lastAbandon.t - p.t) < 2 and Plain(class) == (Enum and Enum.ItemClass and Enum.ItemClass.Questitem or 12) then
+        return { st = "quest", d = "abandoned", r = Ledger.lastAbandon.n }
+    end
+end
 ns.On("QUEST_TURNED_IN", function(questID, xp, money)
     questID, xp, money = tonumber(Plain(questID)), tonumber(Plain(xp)), tonumber(Plain(money))
     if not questID then return end
     Hint("quest")
     local e = Ledger.Add({ k = "quest", st = "turnin", s = questID, n = QuestTitle(questID), a = 1 })
     lastQuest = { e = e, t = GetTime() }
+    if e then Ledger.TakeEarly(e) end
     if xp and xp > 0 then
         local fields = { k = "xp", st = "quest", s = questID, n = e and e.n, a = xp }
         if not Claim(xp, fields) then
@@ -1281,7 +1357,11 @@ ns.On("QUEST_TURNED_IN", function(questID, xp, money)
 end)
 ns.On("QUEST_ACCEPTED", function(a, b)
     local questID = tonumber(Plain(b)) or tonumber(Plain(a))   -- (logIndex, questID) on older clients
-    if questID then Ledger.Add({ k = "quest", st = "accept", s = questID, n = QuestTitle(questID), a = 0 }) end
+    local e = questID and Ledger.Add({ k = "quest", st = "accept", s = questID, n = QuestTitle(questID), a = 0 })
+    if e then
+        Ledger.TakeEarly(e, true)
+        C_Timer.After(1, function() Ledger.TakeEarly(e, true) end)   -- (an item that comes just after it)
+    end
 end)
 -- abandoned: removed from the log without being turned in
 local turnedIn = {}
@@ -1289,9 +1369,11 @@ ns.On("QUEST_TURNED_IN", function(questID) questID = tonumber(Plain(questID)) if
 ns.On("QUEST_REMOVED", function(questID)
     questID = tonumber(Plain(questID))
     if not questID then return end
+    local t = GetTime()
     C_Timer.After(1, function()
         if turnedIn[questID] and GetTime() - turnedIn[questID] < 5 then return end
         local done = C_QuestLog and C_QuestLog.IsQuestFlaggedCompleted and Plain(Safe(C_QuestLog.IsQuestFlaggedCompleted, questID))
+        if not done then Ledger.lastAbandon = { n = QuestTitle(questID), t = t } end
         if not done then Ledger.Add({ k = "quest", st = "abandon", s = questID, n = QuestTitle(questID), a = 0 }) end
     end)
 end)
@@ -1322,7 +1404,8 @@ ns.On("CHAT_MSG_COMBAT_FACTION_CHANGE", function(text)
             local st, src, from = "other", nil, nil
             if lastQuest and now - lastQuest.t < 3 then st, src, from = "quest", lastQuest.e and lastQuest.e.s, lastQuest.e and lastQuest.e.n
             elseif lastKill and now - lastKill.t < 3 then st, src, from = "kill", lastKill.s, lastKill.n end
-            Ledger.Add({ k = "rep", st = st, s = src, n = faction, a = amount, r = from })
+            local e = Ledger.Add({ k = "rep", st = st, s = src, n = faction, a = amount, r = from })
+            if e and st == "other" then Ledger.QuestLater(e) end
             return
         end
     end
@@ -1462,7 +1545,7 @@ ns.On("CHAT_MSG_LOOT", function(text)
                     return
                 end
             end
-            local fromQuest = lastQuest and now - lastQuest.t < 3
+            local fromQuest = lastQuest and now - lastQuest.t < (st == "pushed" and 5 or 3)
             if st == "pushed" or st == "loot" then
                 if fromQuest then st = "quest"
                 elseif st == "loot" or Recent("loot") then st = "loot"
@@ -1475,7 +1558,8 @@ ns.On("CHAT_MSG_LOOT", function(text)
             -- made with an item (Salt Shaker): the game says "You receive ...", not "You create ..."
             if (st == "loot" or st == "other") and id == Ledger.SALT then st = "create" end
             local slotInfo = ItemFrom(id)
-            local from = st == "loot" and (slotInfo and slotInfo.kind and slotInfo or lootFrom)
+            -- (not in the last window: given by the master looter, a roll won - not from that window's source)
+            local from = st == "loot" and (slotInfo and slotInfo.kind and slotInfo or (Ledger.unread and Recent("loot") and lootFrom))
             -- a quest item: told by the loot window, else the item's class "Quest"
             local qi = slotInfo and slotInfo.qi
             if qi == nil and id and C_Item and C_Item.GetItemInfoInstant then
@@ -1487,6 +1571,7 @@ ns.On("CHAT_MSG_LOOT", function(text)
             local teamSrc = st == "loot" and TeamItemSource and TeamItemSource(id)
             if teamSrc then st = "corpse" end
             local d, r, mk
+            if st == "other" and qi and cast and cast.done and now - cast.done < 1.5 then r = cast.name end   -- (a sample taken, ...)
             if st == "create" and CraftSpell then mk = CraftSpell() end
             if st == "vendor" then d, r = "bought", VendorName()
             elseif st == "create" then r = MadeBy()
@@ -1494,6 +1579,7 @@ ns.On("CHAT_MSG_LOOT", function(text)
             local e = Ledger.Add({ k = "loot", st = st, s = id, n = name, a = count, q = quality, v = tonumber(Plain(value)), qi = qi, d = d,
                 ah = (LOOTED_FROM[st] or st == "create" or st == "disenchant") and Ledger.AuctionPrice(link) or nil, mk = mk,
                 r = r or (teamSrc and teamSrc.n) or (from and from.n) or (st == "quest" and lastQuest.e and lastQuest.e.n) or nil })
+            if e and st == "other" then Ledger.QuestLater(e, link) end
             if e and st == "loot" and TeamItemLater then TeamItemLater(id, e) end
             if e and id and (st == "corpse" or st == "loot") and d == nil and LootLater then LootLater(id, e) end
             if e and d == "bought" and VendorItem then VendorItem(e) end
@@ -1614,8 +1700,8 @@ local function FlushSoon() C_Timer.After(PAIR_WAIT + 0.5, function() Flush(false
 local function BagCheck()
     if not shop.bags then return end
     local now, t = Bags(), GetTime()
-    for _, g in ipairs(Ledger.Gone(shop.bags, now)) do
-        if not Ledger.Disenchanted(g.id, g.key, "sale") then sale.items[#sale.items + 1] = { link = g.link, n = g.n, t = t, vendor = shop.name } end
+    for _, g in ipairs(Ledger.LeftBags(shop.bags, now, "sale")) do
+        sale.items[#sale.items + 1] = { link = g.link, n = g.n, t = t, vendor = shop.name }
     end
     for key, b in pairs(now) do
         local id = b.id
@@ -1733,6 +1819,8 @@ if type(DeleteCursorItem) == "function" then
         end
         cursor.id, cursor.link, cursor.n, cursor.clearedAt = nil, nil, nil, nil
         if not id then return end
+        Ledger.destroyed = Ledger.destroyed or {}
+        table.insert(Ledger.destroyed, { id = id, key = Ledger.ItemKey(link, id), n = n or 1, t = GetTime(), took = {} })
         AddItem(link or ("item:" .. id), -(n or 1), { st = "destroyed", r = DestroyedBy() })
     end)
 end
@@ -1762,9 +1850,7 @@ end
 local function PostCheck()
     if not ahBags then return end
     local now, t = Bags(), GetTime()
-    for _, g in ipairs(Ledger.Gone(ahBags, now)) do
-        if not Ledger.Disenchanted(g.id, g.key, "post") then post.items[#post.items + 1] = { link = g.link, n = g.n, t = t } end
-    end
+    for _, g in ipairs(Ledger.LeftBags(ahBags, now, "post")) do post.items[#post.items + 1] = { link = g.link, n = g.n, t = t } end
     ahBags = now
     PostPair()
     C_Timer.After(PAIR_WAIT + 0.5, function() PostFlush(false) end)
@@ -2081,6 +2167,7 @@ local function SetKind(e, kind)
     e.st = kind
     Shift(e, e.a or 0)
 end
+Ledger.SetKind = SetKind
 -- a kill counted unknown gets its name; what kind of NPC it was is known by the name too
 function Ledger.NameKill(e, name, id)
     Ledger.CountNpc("npc", "kd", e, -1)
@@ -2131,6 +2218,21 @@ function Ledger.DisenchantedNames(day, names)
         end
     end
 end
+-- flights before Core 1.4.111 could end long after the landing: their time isn't known
+function Ledger.FixFlights(day)
+    local fixed = 0
+    for i, line in ipairs(DB().ev[day] or {}) do
+        if line:find("\tflight\tflight\t", 1, true) then
+            local e = Unpack(line)
+            if (e.dur or 0) > 1500 then
+                e._day, e._idx, e._line, e.dur = day, i, line, nil
+                Save(e)
+                fixed = fixed + 1
+            end
+        end
+    end
+    return fixed
+end
 function Ledger.FixDisenchants(day, names)
     local fixed, spell, last = 0, Ledger.DisenchantName(), {}
     for i, line in ipairs(DB().ev[day] or {}) do
@@ -2156,8 +2258,9 @@ ns.Listen("LEDGER_KILL_KIND", function(kind)
     Save(e)
     for _, fn in ipairs(listeners) do pcall(fn, e) end
 end)
-ns.Listen("LEDGER_KILL", function(name, guid, kind)
-    local e = Ledger.Add({ k = "kill", st = kind or "normal", n = name, s = NpcID(guid), a = 1 })
+ns.Listen("LEDGER_KILL", function(name, guid, kind, source)
+    -- (mk: the signal that counted it, to check kills by)
+    local e = Ledger.Add({ k = "kill", st = kind or "normal", n = name, s = NpcID(guid), a = 1, mk = source ~= "xp" and source or nil })
     Ledger.CountNpc("npc", "kd", e, 1)
     lastKill = { n = name, s = e and e.s, t = GetTime(), e = e }
     guid = Plain(guid)
@@ -2332,6 +2435,14 @@ function Explained(key, n, id)
     if x and GetTime() - x.t < 15 then x.n, x.t = x.n + n, GetTime()
     else explained[key] = { n = n, t = GetTime() } end
 end
+-- did the last cast use this item? Not a mount called at the same time, nor another item's spell
+function Ledger.CastUses(id)
+    local MJ = C_MountJournal
+    if cast.id and MJ and MJ.GetMountFromSpell and Plain(Safe(MJ.GetMountFromSpell, cast.id)) then return false end
+    local fn = C_Item and C_Item.GetItemSpell or GetItemSpell
+    local spell = fn and Plain(Safe(fn, id))
+    return type(spell) ~= "string" or spell == cast.name
+end
 -- why it left, as far as the moment tells
 local function UseContext(id, key)
     local now = GetTime()
@@ -2345,7 +2456,7 @@ local function UseContext(id, key)
         return { st = "create", d = "used for", r = cast.prof, mk = cast.name }
     end
     if craft and craft.open and craft.name then return { st = "create", d = "used for", r = craft.name } end
-    if cast and not cast.de and now - (cast.done or cast.t) < 3 then return { st = "used", r = cast.name, mk = cast.name } end
+    if cast and not cast.de and now - (cast.done or cast.t) < 3 and Ledger.CastUses(id) then return { st = "used", r = cast.name, mk = cast.name } end
     return { st = "used" }
 end
 local function UsedEvent(p)
@@ -2368,6 +2479,7 @@ local function ResolveUsed()
         local p = pendingUsed[i]
         if now - p.t >= USED_WAIT then
             table.remove(pendingUsed, i)
+            if p.ctx.st == "used" then p.ctx = Ledger.LeftWithQuest(p) or p.ctx end
             for key, x in pairs(explained) do
                 if p.n > 0 and p.ctx.st ~= "disenchant" and now - x.t < 15 and Ledger.SameItem(p.key, p.id, key, tonumber(tostring(key):match("^%d+"))) then
                     local take = math.min(x.n, p.n)
@@ -2570,23 +2682,26 @@ if type(TakeTaxiNode) == "function" then
         for i = 1, tonumber(Plain(Safe(NumTaxiNodes))) or 0 do
             if Plain(Safe(TaxiNodeGetType, i)) == "CURRENT" then from = Plain(Safe(TaxiNodeName, i)) break end
         end
-        flight = { from = from, to = Plain(Safe(TaxiNodeName, index)), taken = GetTime() }
+        local f = { from = from, to = Plain(Safe(TaxiNodeName, index)), taken = GetTime() }
+        flight = f
+        -- looked at every second: no event tells the landing reliably
+        local function Look()
+            if flight ~= f then return end
+            local now = GetTime()
+            if Plain(Safe(UnitOnTaxi, "player")) then f.t0 = f.t0 or now
+            elseif f.t0 then
+                flight = nil
+                local function Short(n) return n and (n:match("^([^,]+)") or n) end
+                Ledger.Add({ k = "flight", st = "flight", n = (Short(f.from) or "?") .. " - " .. (Short(f.to) or "?"), a = 1,
+                    dur = math.floor(now - f.t0 + 0.5) })
+                return
+            elseif now - f.taken > 15 then flight = nil return end   -- (not taken: no money, in combat)
+            C_Timer.After(1, Look)
+        end
+        C_Timer.After(1, Look)
     end)
 end
 function FlightDest() return flight and GetTime() - flight.taken < 10 and flight.to or nil end
-ns.On("PLAYER_CONTROL_LOST", function()
-    C_Timer.After(0.5, function()
-        if flight and not flight.t0 and Plain(Safe(UnitOnTaxi, "player")) then flight.t0 = GetTime() end
-    end)
-end)
-ns.On("PLAYER_CONTROL_GAINED", function()
-    local f = flight
-    if not (f and f.t0) or Plain(Safe(UnitOnTaxi, "player")) then return end
-    flight = nil
-    local function Short(n) return n and (n:match("^([^,]+)") or n) end
-    Ledger.Add({ k = "flight", st = "flight", n = (Short(f.from) or "?") .. " - " .. (Short(f.to) or "?"), a = 1,
-        dur = math.floor(GetTime() - f.t0 + 0.5) })
-end)
 
 end
 

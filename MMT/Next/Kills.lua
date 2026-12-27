@@ -529,7 +529,7 @@ local function Count(name, guid, source, at)
     end
     if not name then unknown = unknown + 1 end
     if mod.OnEncounterKill then mod.OnEncounterKill(counted) end   -- an encounter's boss
-    ns.Fire("LEDGER_KILL", counted, guid, Ledger.KindOf(counted, "normal", nil, (CurrentZone())))
+    ns.Fire("LEDGER_KILL", counted, guid, Ledger.KindOf(counted, "normal", nil, (CurrentZone())), source)
     sources[source] = sources[source] + 1
     M:Debug("kill %s (%s): %s", counted, source, mod.NpcKindText and mod.NpcKindText(counted) or "?")
     return true
@@ -739,7 +739,7 @@ end)
 --    "You have slain" is always ours; "X dies." also comes for other
 --    players' kills nearby, so it counts only inside an instance during (or
 --    right after) a fight of this character or its group, or for an NPC this
---    character fought or had as a nameplate / target.
+--    character fought (inside an instance also: had as a nameplate / target).
 ---------------------------------------------------------------------------
 local function ChatPattern(fmt)
     if type(fmt) ~= "string" then return nil end
@@ -759,9 +759,11 @@ end
 M:On("PLAYER_REGEN_DISABLED", function() lastFight = GetTime() end)
 M:On("PLAYER_REGEN_ENABLED", function() lastFight = GetTime() end)
 
-local function Fought(name)
-    if name == targetName then return true end
+local function Fought(name, inst)
     for _, n in pairs(engaged) do if n == name then return true end end
+    -- in the open world a stranger's kill beside another one of the same name says the same
+    if not inst then return false end
+    if name == targetName then return true end
     return mod.PlateAlive and mod.PlateAlive(name) or false
 end
 
@@ -780,7 +782,7 @@ M:On("CHAT_MSG_COMBAT_HOSTILE_DEATH", function(msg)
     if not name then return end
     diag.diesLines = diag.diesLines + 1
     local _, inst = CurrentZone()
-    if not mine and not Fought(name) and not (inst and GroupInFight()) then
+    if not mine and not Fought(name, inst) and not (inst and GroupInFight()) then
         diag.diesSkipped = diag.diesSkipped + 1
         M:Debug("dies line: %s (not this group's fight, not counted)", name)
         return

@@ -87,7 +87,7 @@ end
 
 -- what happened (vendor, auction house, mail, trade) and with whom
 local DETAIL = { sold = "sold", bought = "bought", posted = "posted", deposit = "deposit", bid = "bid",
-    ["won roll"] = "won roll:", share = "share:", ["master loot"] = "master loot:", ["used for"] = "used for", ["handed in"] = "handed in for",
+    ["won roll"] = "won roll:", share = "share:", ["master loot"] = "master loot:", ["used for"] = "used for", ["handed in"] = "handed in for", ["given with"] = "given with", ["abandoned"] = "quest abandoned:",
     won = "won", outbid = "outbid", returned = "not sold", received = "from", sent = "to", given = "to", trade = "with" }
 local function PartnerText(e)
     if not e.p then return nil end
