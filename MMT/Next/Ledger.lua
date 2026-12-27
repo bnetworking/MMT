@@ -63,6 +63,7 @@
 --          corpse | gathered (herbs, ore, skinning, fishing) | chest (chests and other objects) |
 --          container (clams, sacks, lockboxes) | loot (looted, source unknown) | quest | create |
 --          destroyed (deleted on purpose: a negative amount) |
+--          disenchant (the item, negative; its materials, r = the item) |
 --          vendor | mail | trade | auction | other
 --
 -- Day record: { [kind] = { [source type] = amount }, n = { [kind] = events },
@@ -562,14 +563,29 @@ end
 -- the last spell cast: a gathering spell, "Opening" a chest - and on what
 local cast   -- { t, target, name, prof, done }
 local craft = {}   -- the crafting window: { name, open, closedAt }
+-- disenchanting: the item and its materials are "disenchant", not "used" and "container"
+Ledger.DISENCHANT = 13262
+function Ledger.DisenchantName()
+    return C_Spell and C_Spell.GetSpellName and Plain(Safe(C_Spell.GetSpellName, Ledger.DISENCHANT)) or "Disenchant"
+end
+-- a weapon or armor (nil: the game doesn't say)
+function Ledger.IsGear(item)
+    local class = item and C_Item and C_Item.GetItemInfoInstant and Plain(select(6, Safe(C_Item.GetItemInfoInstant, item)))
+    if class == nil then return nil end
+    return class == 2 or class == 4
+end
 ns.On("UNIT_SPELLCAST_SENT", function(unit, target, _, spellID)
     if unit ~= "player" then return end
     spellID = Plain(spellID)
     local name = spellID and C_Spell and C_Spell.GetSpellName and Plain(Safe(C_Spell.GetSpellName, spellID))
     target = Plain(target)
     cast = { t = GetTime(), target = target ~= "" and target or nil, name = name,
-        prof = craft and craft.open and craft.name or nil }   -- a craft: its profession
+        prof = craft and craft.open and craft.name or nil,   -- a craft: its profession
+        de = spellID == Ledger.DISENCHANT or (name ~= nil and name == Ledger.DisenchantName()) or nil }
 end)
+ns.On("UNIT_SPELLCAST_INTERRUPTED", function(unit) if unit == "player" and cast and cast.de then cast = nil end end)
+-- one loot window per disenchant (a clam opened right after it is a container again)
+ns.On("LOOT_CLOSED", function() if cast then cast.looted = true end end)
 -- the cast's end (a long craft: what it makes comes then)
 ns.On("UNIT_SPELLCAST_SUCCEEDED", function(unit)
     if unit == "player" and cast then cast.done = GetTime() end
@@ -583,6 +599,14 @@ local function CastKind()
         if low:find(w, 1, true) then return "gathered", cast.target or cast.name end
     end
     return "chest", cast.target
+end
+
+-- did this item leave the bags by disenchanting? (the item the loot window came from; not
+-- known: a weapon or armor gone right after the cast)
+function Ledger.Disenchanted(id)
+    if not (cast and cast.de) then return false end
+    if cast.deID then return id == cast.deID and (Recent("loot") or GetTime() - (cast.done or cast.t) < 6) end
+    return GetTime() - (cast.done or cast.t) < 3 and Ledger.IsGear(id) ~= false
 end
 
 -- a slot's source: { kind = "corpse" | "gathered" | "chest" | "container", n, s }
@@ -600,10 +624,14 @@ local function SlotFrom(slot)
     if kind == "GameObject" then
         return { kind = castKind == "gathered" and "gathered" or "chest", n = castTarget }
     end
+    local de = cast and cast.de and not cast.looted and GetTime() - (cast.done or cast.t) < 6
     if kind == "Item" then
         local link = C_Item and C_Item.GetItemLinkByGUID and Plain(Safe(C_Item.GetItemLinkByGUID, guid))
-        return { kind = "container", n = type(link) == "string" and link:match("%[(.-)%]") or nil }
+        if de and Ledger.IsGear(link) == false then de = nil end
+        if de and type(link) == "string" then cast.deID = tonumber(link:match("item:(%d+)")) end
+        return { kind = de and "disenchant" or "container", n = type(link) == "string" and link:match("%[(.-)%]") or nil }
     end
+    if de then return { kind = "disenchant", n = castTarget } end
     -- hidden: a gathering cast, a dead target / mouseover, the kill of a moment ago, "Opening" something
     if castKind == "gathered" then return { kind = "gathered", n = castTarget } end
     for _, unit in ipairs({ "target", "mouseover" }) do
@@ -1423,7 +1451,7 @@ ns.On("CHAT_MSG_LOOT", function(text)
             elseif st == "create" then r = MadeBy()
             elseif (st == "corpse" or st == "loot") and LootMark then d = LootMark(id, quality) end
             local e = Ledger.Add({ k = "loot", st = st, s = id, n = name, a = count, q = quality, v = tonumber(Plain(value)), qi = qi, d = d,
-                ah = (LOOTED_FROM[st] or st == "create") and Ledger.AuctionPrice(link) or nil, mk = mk,
+                ah = (LOOTED_FROM[st] or st == "create" or st == "disenchant") and Ledger.AuctionPrice(link) or nil, mk = mk,
                 r = r or (teamSrc and teamSrc.n) or (from and from.n) or (st == "quest" and lastQuest.e and lastQuest.e.n) or nil })
             if e and st == "loot" and TeamItemLater then TeamItemLater(id, e) end
             if e and id and (st == "corpse" or st == "loot") and d == nil and LootLater then LootLater(id, e) end
@@ -1559,7 +1587,7 @@ local function BagCheck()
     local now, t = Bags(), GetTime()
     for id, b in pairs(shop.bags) do
         local gone = b.n - (now[id] and now[id].n or 0)
-        if gone > 0 then sale.items[#sale.items + 1] = { link = b.link or ("item:" .. id), n = gone, t = t, vendor = shop.name } end
+        if gone > 0 and not Ledger.Disenchanted(id) then sale.items[#sale.items + 1] = { link = b.link or ("item:" .. id), n = gone, t = t, vendor = shop.name } end
     end
     for id, b in pairs(now) do
         local came = b.n - (shop.bags[id] and shop.bags[id].n or 0)
@@ -1707,7 +1735,7 @@ local function PostCheck()
     local now, t = Bags(), GetTime()
     for id, b in pairs(ahBags) do
         local gone = b.n - (now[id] and now[id].n or 0)
-        if gone > 0 then post.items[#post.items + 1] = { link = b.link or ("item:" .. id), n = gone, t = t } end
+        if gone > 0 and not Ledger.Disenchanted(id) then post.items[#post.items + 1] = { link = b.link or ("item:" .. id), n = gone, t = t } end
     end
     ahBags = now
     PostPair()
@@ -2050,6 +2078,48 @@ function Ledger.FixKinds(day)
     end
     return fixed
 end
+-- disenchants recorded before Core 1.4.109 as "used" and "container": first all disenchanted
+-- items (names: [character] = { [item] = true }), then these and their materials change
+function Ledger.IsDisenchant(e, spell)
+    return e.mk == spell and (e.a or 0) < 0 and (e.st == "used" or e.st == "create") and Ledger.IsGear(e.s) ~= false
+end
+-- disenchanted at the auction house or a vendor: told as posted / sold, without any money, right
+-- after its materials (last: [character|container] = time)
+function Ledger.NotPosted(e, last)
+    if e.st == "container" and e.r and e.c then last[e.c .. "|" .. e.r] = e.t return false end
+    if not ((e.st == "auction" and e.d == "posted" or e.st == "vendor" and e.d == "sold") and not e.m and e.a == -1 and e.n and e.c) then return false end
+    local t = last[e.c .. "|" .. e.n]
+    return t ~= nil and e.t - t <= 10 and Ledger.IsGear(e.s) ~= false
+end
+function Ledger.DisenchantedNames(day, names)
+    local spell, last = Ledger.DisenchantName(), {}
+    for _, line in ipairs(DB().ev[day] or {}) do
+        if line:find("\tloot\t", 1, true) then
+            local e = Unpack(line)
+            if e.c and e.n and (Ledger.IsDisenchant(e, spell) or Ledger.NotPosted(e, last)) then
+                names[e.c] = names[e.c] or {}
+                names[e.c][e.n] = true
+            end
+        end
+    end
+end
+function Ledger.FixDisenchants(day, names)
+    local fixed, spell, last = 0, Ledger.DisenchantName(), {}
+    for i, line in ipairs(DB().ev[day] or {}) do
+        if line:find("\tloot\t", 1, true) then
+            local e = Unpack(line)
+            local item = Ledger.IsDisenchant(e, spell) or Ledger.NotPosted(e, last)
+            if item or (e.st == "container" and e.r and names[e.c] and names[e.c][e.r]) then
+                e._day, e._idx, e._line = day, i, line
+                SetKind(e, "disenchant")
+                if item then e.r, e.d, e.mk = nil, nil, spell end
+                Save(e)
+                fixed = fixed + 1
+            end
+        end
+    end
+    return fixed
+end
 -- the kind of the kill just counted unknown (the game hides the name, not the kind)
 ns.Listen("LEDGER_KILL_KIND", function(kind)
     local e = recentKills[#recentKills]
@@ -2233,8 +2303,11 @@ function Explained(id, n)
     else explained[id] = { n = n, t = GetTime() } end
 end
 -- why it left, as far as the moment tells
-local function UseContext()
+local function UseContext(id)
     local now = GetTime()
+    if Ledger.Disenchanted(id) then
+        return { st = "disenchant", mk = cast.name }
+    end
     if lastQuest and now - lastQuest.t < 3 then
         return { st = "quest", d = "handed in", r = lastQuest.e and lastQuest.e.n }
     end
@@ -2242,7 +2315,7 @@ local function UseContext()
         return { st = "create", d = "used for", r = cast.prof, mk = cast.name }
     end
     if craft and craft.open and craft.name then return { st = "create", d = "used for", r = craft.name } end
-    if cast and now - (cast.done or cast.t) < 3 then return { st = "used", r = cast.name, mk = cast.name } end
+    if cast and not cast.de and now - (cast.done or cast.t) < 3 then return { st = "used", r = cast.name, mk = cast.name } end
     return { st = "used" }
 end
 local function UsedEvent(p)
@@ -2281,7 +2354,7 @@ local function HeldCheck()
     for id, b in pairs(held) do
         local gone = b.n - (now[id] and now[id].n or 0)
         if gone > 0 then
-            pendingUsed[#pendingUsed + 1] = { id = id, link = b.link, n = gone, t = t, ctx = UseContext() }
+            pendingUsed[#pendingUsed + 1] = { id = id, link = b.link, n = gone, t = t, ctx = UseContext(id) }
         end
     end
     held = now

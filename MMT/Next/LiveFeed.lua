@@ -43,6 +43,8 @@ local SOURCE = { kill = "Kill", quest = "Quest", explore = "Exploring", other = 
     guildbank = "Guild bank", create = "Created", turnin = "Turned in", accept = "Accepted", abandon = "Abandoned",
     npc = "NPC", fall = "Fall", level = "Level up", normal = "Normal", elite = "Elite", rare = "Rare", boss = "Boss",
     ["dungeon boss"] = "Dungeon boss", critter = "Critter" }
+-- the kind a row is shown (and filtered) as: disenchanting is "Profession - Disenchant"
+local function KindOf(e) return e.k == "loot" and e.st == "disenchant" and "prof" or e.k end
 local function SourceText(e)
     local st = e.st
     if e.k == "cur" then return st == "other" and "Other" or ("Game (" .. tostring(st) .. ")") end
@@ -178,7 +180,7 @@ local function Matches(e)
     end
     if state.kind == "questitem" then return e.k == "loot" and e.qi ~= nil end
     if state.kind == "noquestitem" then return e.qi == nil end
-    if state.kind ~= "ALL" then return e.k == state.kind end
+    if state.kind ~= "ALL" then return KindOf(e) == state.kind end
     return true
 end
 
@@ -311,7 +313,8 @@ local function Cells(e)
             t[4] = "|cffffd100Money|r"
             t[5] = (e.a or 0) < 0 and ("|cffff7070%s|r"):format(Money(e.a)) or Money(e.a)
         else
-            t[3] = DealText(e) or (e.r and not (e.r):find("|H") and e.r) or (looted and unknown or "")
+            t[3] = DealText(e) or (e.r and not (e.r):find("|H") and e.r) or (looted and unknown)
+                or (e.st == "disenchant" and Grey((e.a or 0) < 0 and "disenchanted" or "unknown")) or ""
             t[4] = ItemCount(e) .. ItemName(e)
             if e.m then
                 -- the money paid / received for it
@@ -337,7 +340,7 @@ local function Cells(e)
         t[7] = e.k == "rep" and (e.n or "?") or ""
         t[8] = char
     else
-        t[2] = KIND[e.k] or tostring(e.k)
+        t[2] = KIND[KindOf(e)] or tostring(e.k)
         t[3] = SourceText(e)
         if e.k == "roll" or e.k == "ml" then
             -- the item, and how it went: "won", "lost to <name>", "to <name>"
@@ -355,6 +358,7 @@ local function Cells(e)
             local deal = e.d and DETAIL[e.d]
             local who = PartnerText(e)
             t[4] = (deal and DETAILED[tostring(e.st)]) and (Grey(deal .. " ") .. (who and (who .. Grey(": ")) or "") .. ItemName(e)) or ItemName(e)
+            if e.st == "disenchant" and e.r then t[4] = t[4] .. Grey(" from ") .. e.r end
         else
             t[4] = (e.k == "money" and DealText(e)) or (e.n or "")
         end
@@ -414,7 +418,7 @@ local function Totals(rows)
         return text
     end
     local count = {}
-    for _, e in ipairs(rows) do count[e.k] = (count[e.k] or 0) + 1 end
+    for _, e in ipairs(rows) do local k = KindOf(e) count[k] = (count[k] or 0) + 1 end
     local parts = {}
     for _, k in ipairs({ "kill", "xp", "money", "loot", "quest", "rep", "cur", "death", "level", "prof", "wskill", "roll", "ml", "flight" }) do
         if count[k] then parts[#parts + 1] = "|cffaaaaaa" .. KIND[k] .. "|r " .. count[k] end
