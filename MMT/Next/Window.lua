@@ -85,35 +85,49 @@ function Next.AddTab(section, t)
 end
 
 ---------------------------------------------------------------------------
--- The page sliding in: a moment out of sight to the left, then moving right
--- into place while fading in (one animation group, played on every select)
+-- The page sliding in: from a little to the left into place while fading in. The frame
+-- itself is moved and faded, no animation group: that one leaves icons inside a text
+-- (|T...|t, the coins of an amount) standing where they are.
 ---------------------------------------------------------------------------
-local function SlideIn(frame, from)   -- from: how far left it starts (negative: from the right)
-    from = from or SLIDE_FROM
-    if not frame.slide then
-        local g = frame:CreateAnimationGroup()
-        local jump = g:CreateAnimation("Translation")   -- out of place at once
-        jump:SetOffset(-from, 0)
-        jump:SetDuration(0)
-        jump:SetOrder(1)
-        local hide = g:CreateAnimation("Alpha")
-        hide:SetFromAlpha(0); hide:SetToAlpha(0)
-        hide:SetDuration(0)
-        hide:SetOrder(1)
-        local move = g:CreateAnimation("Translation")   -- back into place
-        move:SetOffset(from, 0)
-        move:SetDuration(SLIDE_TIME)
-        move:SetSmoothing("OUT")
-        move:SetOrder(2)
-        local fade = g:CreateAnimation("Alpha")
-        fade:SetFromAlpha(0); fade:SetToAlpha(1)
-        fade:SetDuration(SLIDE_TIME)
-        fade:SetSmoothing("OUT")
-        fade:SetOrder(2)
-        frame.slide = g
+local slides = {}   -- [frame] = { from, t, points = { { point, relativeTo, relativePoint, x, y }, ... } }
+local slider = CreateFrame("Frame")
+slider:Hide()
+local function PlaceSlide(frame, s, dx)
+    local p, _, _, x = frame:GetPoint(1)
+    -- anchored anew by its page in the meantime: that stays
+    if s.points[1] and (p ~= s.points[1][1] or math.abs((x or 0) - (s.points[1][4] + (s.dx or 0))) > 0.5) then return false end
+    for _, q in ipairs(s.points) do frame:SetPoint(q[1], q[2], q[3], q[4] + dx, q[5]) end
+    s.dx = dx
+    return true
+end
+local function EndSlide(frame)
+    local s = slides[frame]
+    if not s then return end
+    slides[frame] = nil
+    PlaceSlide(frame, s, 0)
+    frame:SetAlpha(1)
+end
+slider:SetScript("OnUpdate", function(self, elapsed)
+    for frame, s in pairs(slides) do
+        s.t = s.t + math.min(elapsed, 0.05)   -- (a slow first frame, the page being filled, doesn't skip it)
+        local rest = 1 - s.t / SLIDE_TIME
+        rest = rest > 0 and rest * rest or 0   -- fast first, then slowing down
+        if rest == 0 or not frame:IsVisible() or not PlaceSlide(frame, s, -s.from * rest) then EndSlide(frame)
+        else frame:SetAlpha(1 - rest) end
     end
-    frame.slide:Stop()
-    frame.slide:Play()
+    if not next(slides) then self:Hide() end
+end)
+local function SlideIn(frame, from)   -- from: how far left it starts (negative: from the right)
+    EndSlide(frame)
+    local s = { from = from or SLIDE_FROM, t = 0, points = {} }
+    for i = 1, frame:GetNumPoints() do
+        local p, rel, rp, x, y = frame:GetPoint(i)
+        s.points[i] = { p, rel, rp, x or 0, y or 0 }
+    end
+    slides[frame] = s
+    PlaceSlide(frame, s, -s.from)
+    frame:SetAlpha(0)
+    slider:Show()
 end
 Next.SlideIn = SlideIn
 

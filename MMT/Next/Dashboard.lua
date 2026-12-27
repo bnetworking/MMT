@@ -136,8 +136,7 @@ local function Tile(parent, label)
         GameTooltip:Show()
     end)
     t:SetScript("OnLeave", function() GameTooltip:Hide() end)
-    -- an icon next to the number is a texture of its own: an icon inside the text
-    -- (|T...|t) doesn't fade in with the page's slide-in animation
+    -- an icon next to the number is a texture of its own: number and icon are centered together
     t.icon = t:CreateTexture(nil, "ARTWORK")
     t.icon:SetSize(20, 20)
     t.icon:SetPoint("LEFT", t.number, "RIGHT", 5, 0)
