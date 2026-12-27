@@ -16,6 +16,7 @@
 --   npcs[name]  = { c = classification, b = big baddie, rb = raid boss, d = dungeon boss,
 --                   cr = critter, z = zone key of its instance }
 --   npcIds[id]  = name
+--   npcLv[id]   = lowest * 1000 + highest level seen (no database online has all of them)
 
 local _, ns = ...
 local MMT, Ledger = ns, ns.Ledger
@@ -83,6 +84,27 @@ function mod.NpcNameForGuid(guid)
     guid = Plain(guid)
     return mod.NpcNameForId(NpcIdOf(guid))
 end
+-- the levels an NPC was seen with
+local levelOf   -- [name] = the middle of its range (made when asked for)
+local function LearnLevel(id, level)
+    if not (id and level and level > 0) then return end   -- (-1: a skull)
+    local d = Ledger.DB()
+    d.npcLv = d.npcLv or {}
+    local v = d.npcLv[id]
+    local lo, hi = v and math.floor(v / 1000) or level, v and v % 1000 or level
+    local now = math.min(lo, level) * 1000 + math.max(hi, level)
+    if now ~= v then d.npcLv[id], levelOf = now, nil end
+end
+function ns.npcLevelLearned(name)
+    if not levelOf then
+        levelOf = {}
+        for id, v in pairs(Ledger.DB().npcLv or {}) do
+            local n = mod.NpcNameForId(id)
+            if n then levelOf[n] = (math.floor(v / 1000) + v % 1000) / 2 end
+        end
+    end
+    return name and levelOf[name] or nil
+end
 function mod.NpcIdCount()
     local n = 0
     for _ in pairs(NpcIds()) do n = n + 1 end
@@ -115,11 +137,14 @@ end
 local function Learn(unit)
     if not Safe(UnitExists, unit) or Safe(UnitIsPlayer, unit) then return end
     local name = Plain(Safe(UnitName, unit))
-    if type(name) ~= "string" or name == "" then return end
     local guid = Plain(Safe(UnitGUID, unit))
     local id = NpcIdOf(guid)
-    if id and not Safe(UnitPlayerControlled, unit) then
-        NpcIds()[id] = name
+    local level = tonumber(Plain(Safe(UnitLevel, unit)))
+    local own = Plain(Safe(UnitPlayerControlled, unit))
+    if not own then LearnLevel(id, level) end   -- (also when the game hides the name)
+    if type(name) ~= "string" or name == "" then return end
+    if id and not own then
+        if NpcIds()[id] ~= name then NpcIds()[id], levelOf = name, nil end
         -- a corpse counted as an unknown NPC: its name now
         if Safe(UnitIsDead, unit) and mod.CorpseName then mod.CorpseName(guid, name) end
     end
@@ -127,7 +152,6 @@ local function Learn(unit)
     local before = Npcs()[name] and KindText(n) or nil
     local cls = Plain(Safe(UnitClassification, unit))
     if type(cls) == "string" then n.c = cls end
-    local level = tonumber(Plain(Safe(UnitLevel, unit)))
     local bossFlag = Safe(UnitIsBossMob, unit) or cls == "worldboss" or level == -1
     local ctype = Plain(Safe(UnitCreatureType, unit))
     if type(ctype) == "string" and CRITTER[ctype] then n.cr = true end

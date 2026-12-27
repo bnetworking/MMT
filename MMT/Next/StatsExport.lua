@@ -208,7 +208,7 @@ local TAG = "MMTLEDGER1:"
 local BY_CHAR = { "life", "levels", "prof", "qhist" }
 function Stats.Backup()
     local d, chars, n = Ledger.DB(), Data.Roster().chars, 0
-    local t = { v = 1, at = time(), acc = d.acc, chars = chars, zones = d.zones, npcs = d.npcs, npcIds = d.npcIds, xpNeed = d.xpNeed, items = d.items, runs = {} }
+    local t = { v = 1, at = time(), acc = d.acc, chars = chars, zones = d.zones, npcs = d.npcs, npcIds = d.npcIds, npcLv = d.npcLv, xpNeed = d.xpNeed, items = d.items, runs = {} }
     for _, k in ipairs(BY_CHAR) do t[k] = {} end
     for key in pairs(chars) do
         n = n + 1
@@ -237,7 +237,7 @@ function Stats.Restore(text)
     local t = plain and ns.Deserialize(plain)
     if type(t) ~= "table" or type(t.chars) ~= "table" or not tonumber(t.at) then return nil, "The backup could not be read (incomplete copy?)." end
     local d, chars = Ledger.DB(), Data.Roster().chars
-    for _, k in ipairs({ "zones", "npcs", "npcIds", "xpNeed", "items" }) do d[k] = d[k] or {} Fill(d[k], t[k]) end
+    for _, k in ipairs({ "zones", "npcs", "npcIds", "npcLv", "xpNeed", "items" }) do d[k] = d[k] or {} Fill(d[k], t[k]) end
     for _, k in ipairs(BY_CHAR) do d[k] = d[k] or {} end
     local n, kept = 0, 0
     local take = {}
