@@ -254,7 +254,7 @@ end)
 -- Kills
 ---------------------------------------------------------------------------
 local LEFT_W, RIGHT_X = 428, 438
-Tab({ key = "kills", title = "Kills", desc = "Everything killed since tracking began. This account's characters only, not shared with the team.", build = function(b)
+Tab({ key = "kills", title = "Kills", desc = "Everything killed since tracking began, by this account's characters. The loot tables can count the whole team.", build = function(b)
     b.scope = ScopeBox(b)
     b.scope:SetPoint("TOPLEFT")
     b.boxes = Boxes(b, -32, {
@@ -296,29 +296,36 @@ Tab({ key = "kills", title = "Kills", desc = "Everything killed since tracking b
     b.top:SetPoint("TOPLEFT", RIGHT_X, -450)
     -- the loot table of an NPC clicked, over the right half
     local OLD = "Includes loot from the old MMT statistics (%s). Its kills aren't known, so it doesn't count for the drop rate."
-    local function Old(old) return old and OLD:format("up to 30 days before the import") or nil end
+    local function Old(old)
+        local text = old and OLD:format("up to 30 days before the import") or nil
+        if S().lootOf == "ALL" then
+            text = "|cff999999Other accounts: " .. Ledger.TeamDrops.State():lower() .. " (Settings > Data).|r" .. (text and "\n" .. text or "")
+        end
+        return text
+    end
     local function Team() return S().lootOf == "TEAM" end
+    local function LootScope() return S().lootOf == "ALL" and "TEAM" or S().scope end
     local host = CreateFrame("Frame", nil, b)   -- (what the drawer lies over)
     host:SetPoint("TOPLEFT")
     host:SetSize(W, Kit.HEIGHT)
     host:SetFrameLevel(b:GetFrameLevel())
     host.top, host.panelH = -96, Kit.HEIGHT - 8   -- (the page clips at Kit.HEIGHT: a border there would be cut off)
     b.loot = Next.LootTable(host, false, { width = W - RIGHT_X, rows = 14, source = {
-        choice = { list = { { value = "OWN", text = "The characters picked" }, { value = "TEAM", text = "Whole team, last 30 instances" } },
+        choice = { list = { { value = "OWN", text = "The characters picked" }, { value = "ALL", text = "Whole team, everything recorded" }, { value = "TEAM", text = "Whole team, last 30 instances" } },
             get = function() return S().lootOf end, set = function(v) S().lootOf = v end },
         NpcLoot = function(name)
             if Team() then return Ledger.NpcLoot(name) end
-            local kills, old, list = Stats.NpcLoot(S().scope, name)
-            return kills, 0, list, ("Kills: |cffffffff%s|r   |cff888888(%s)|r"):format(Num((Stats.NpcZones(S().scope, name))),
+            local kills, old, list = Stats.NpcLoot(LootScope(), name)
+            return kills, 0, list, ("Kills: |cffffffff%s|r   |cff888888(%s)|r"):format(Num((Stats.NpcZones(LootScope(), name))),
                 kills > 0 and Num(kills) .. " with their loot recorded" or "none since loot is recorded"), Old(old)
         end,
         NpcZones = function(name)
             if Team() then return Ledger.NpcZones(name) end
-            return select(2, Stats.NpcZones(S().scope, name))
+            return select(2, Stats.NpcZones(LootScope(), name))
         end,
         ItemDrops = function(id)
             if Team() then return Ledger.ItemDrops(id) end
-            local kills, list, old = Stats.ItemDrops(S().scope, id)
+            local kills, list, old = Stats.ItemDrops(LootScope(), id)
             return kills, list, Old(old)
         end } })
 end }, function(b)
@@ -572,7 +579,7 @@ end)
 
 ---------------------------------------------------------------------------
 -- The tooltip of an NPC: how often it was killed, its coins and the items it dropped most often
--- (option "Update tooltip with loot data", this account's characters)
+-- (option "Update tooltip with loot data", the whole team)
 ---------------------------------------------------------------------------
 local TIP_KILLS = 15   -- fewer kills say little about a drop chance
 local function Plain(v) if v == nil or ns.IsSecret(v) then return nil end return v end

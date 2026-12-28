@@ -1242,11 +1242,14 @@ Next.AddTab("stats", { key = "settings", title = "Settings", desc = "The live wi
     d:Option({ label = "Show money as", choice = { get = function() return Data.Get("money") end, set = function(v) Data.Set("money", v) end,
         list = { { value = "SHORT", text = "5g 32s 1c" }, { value = "GOLD", text = "5g" }, { value = "COINS", text = "Coin icons" } } } })
     get, set = Kit.Bind(Next.StatsPick, "tipLoot")
-    d:Check("Update tooltip with loot data", get, set, "Hovering over an NPC shows how often this account killed it. From 15 kills on also its average money and the items it dropped most often, with their drop chance. Drop chances only count kills whose loot is recorded.")
+    d:Check("Update tooltip with loot data", get, set, "Hovering over an NPC shows how often your team killed it (a kill made together counts once). From 15 kills on also its average money and the items it dropped most often, with their drop chance. Drop chances only count kills whose loot is recorded.")
     d:Depends(function() return Next.StatsPick().tipLoot, "Only with the loot data in the tooltip." end, true)
     get, set = Kit.Bind(Next.StatsPick, "tipItems")
     d:Option({ label = "Items shown", tip = "Money is always shown and doesn't count.", number = { get = get, set = set, min = 3, max = 10 } })
     d:Depends()
+    d:Option({ label = "Loot data of the team", tip = "Gets the kills and loot the other accounts recorded, for the drop chances in the tooltip and the loot tables. One click syncs every team member online. The data is saved and stays as it is until the next sync. A kill made together counts once.",
+        button = { text = "Sync now", width = 90, onClick = function() Ledger.TeamDrops.Sync() end } })
+    d:Status(function() return "|cff999999" .. Ledger.TeamDrops.State() .. "|r" end)
     d:Note("What is recorded doesn't need any module. Single events are kept for 60 days, days and instance visits for 180 days, totals for good.")
     d:Status(function()
         local first

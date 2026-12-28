@@ -439,6 +439,7 @@ function Ledger.Add(e)
     for _, fn in ipairs(listeners) do pcall(fn, e) end
     return e
 end
+Ledger.EVENT_DAYS = EVENT_DAYS
 function Ledger.Listen(fn) listeners[#listeners + 1] = fn end
 
 -- details for a money event: put on the matching one of the last 3 seconds, else on
@@ -466,6 +467,7 @@ end
 local function Prune()
     local d = DB()
     local firstEventDay = Today(time() - EVENT_DAYS * 86400)
+    if Ledger.FoldTeam then ns.Safe(Ledger.FoldTeam, firstEventDay) end   -- (TeamDrops.lua: compares with these events)
     for day in pairs(d.ev) do if day < firstEventDay then d.ev[day] = nil end end
     local firstDay = Today(time() - DAILY_DAYS * 86400)
     for day in pairs(d.daily) do if day < firstDay then d.daily[day] = nil end end

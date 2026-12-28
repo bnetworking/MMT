@@ -54,7 +54,7 @@ function Stats.Chars()
     return out
 end
 function Stats.InScope(scope, key)
-    if scope == "ACCOUNT" then return true end
+    if scope == "ACCOUNT" or scope == "TEAM" then return true end   -- (TEAM: only what NPCs dropped, EachDrop)
     if type(scope) == "string" and scope:sub(1, 5) == "char:" then return scope:sub(6) == key end
     return key == ns.PlayerFull()
 end
@@ -344,6 +344,7 @@ local function EachDrop(scope, fn)
         for name, x in pairs(T(l.nl)) do fn(name, x, false) end
         for name, x in pairs(T(T(l.before).nl)) do fn(name, x, true) end
     end
+    if scope == "TEAM" then for name, x in pairs(Ledger.TeamDrops.Extra()) do fn(name, x, false) end end
 end
 local function Price(id) return N(T(T(Ledger.DB().items)[id]).v) end
 -- { [name] = copper }: coins and the items' vendor value
@@ -378,14 +379,12 @@ function Stats.NpcLoot(scope, name)
     return kills, old, list
 end
 -- for the tooltip (looked up directly, it is asked for again and again): all kills of this
--- account's characters, those with their loot recorded, the average coins of a corpse that had
--- some (nil: none), { { id, times, n, q }, ... } the items most often dropped first
+-- account's characters and what the team's other accounts add (TeamDrops.lua), those with their
+-- loot recorded, the average coins of a corpse that had some (nil: none), and
+-- { { id, times, n, q }, ... }, the items most often dropped first
 function Stats.NpcTip(name)
     local total, kills, m, mt, by, list = 0, 0, 0, 0, {}, {}
-    for _, key in ipairs(Scoped("ACCOUNT")) do
-        local l = Life(key)
-        total = total + N(T(l.npc)[name])
-        local x = T(T(l.nl)[name])   -- (not the old Statistics' loot: the kills it came from aren't known)
+    local function Take(x)
         kills, m, mt = kills + N(x.k), m + N(x.m), mt + N(x.mt)
         for id, n in pairs(T(x.i)) do
             local e = by[id]
@@ -398,6 +397,14 @@ function Stats.NpcTip(name)
             e.times = e.times + math.floor(n / 1e6)
         end
     end
+    for _, key in ipairs(Scoped("ACCOUNT")) do
+        local l = Life(key)
+        total = total + N(T(l.npc)[name])
+        Take(T(T(l.nl)[name]))   -- (not the old Statistics' loot: the kills it came from aren't known)
+    end
+    local x = T(Ledger.TeamDrops.Extra()[name])
+    total = total + N(x.k)
+    Take(x)
     table.sort(list, function(a, b)
         if a.times ~= b.times then return a.times > b.times end
         if N(a.q) ~= N(b.q) then return N(a.q) > N(b.q) end
@@ -420,6 +427,7 @@ function Stats.NpcZones(scope, name)
             end
         end
     end
+    if scope == "TEAM" then total = total + N(T(Ledger.TeamDrops.Extra()[name]).k) end   -- (their zones aren't sent)
     table.sort(out, function(a, b) if a.a ~= b.a then return a.a > b.a end return a.n < b.n end)
     local z = #out == 0 and T(T(Ledger.DB().npcs)[name]).z   -- (known as an NPC of this instance)
     if z then out[1] = { n = (select(2, ZoneValue(z))), inst = z:sub(1, 2) == "i:" } end
