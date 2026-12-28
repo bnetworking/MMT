@@ -789,7 +789,7 @@ local pend = {}           -- { { e, t } } money here waiting for its corpse: unn
 local teamCoins = {}      -- { { n, a, t } } corpses told by the looter (with its share), no money matched yet
 local byTeam = {}         -- GetTime() of shares found by the looter's message alone (their chat line may still come)
 local teamItems = {}      -- [item ID] = { n, t }
-local waitingItems = {}   -- [item ID] = { e, t }: items here before the looter's message
+local waitingItems = {}   -- [item ID] = { { e, t }, ... }: items here before the looter's message, oldest first
 local SHARE_PATS
 local function SharePats()
     if SHARE_PATS then return SHARE_PATS end
@@ -890,9 +890,14 @@ ns.On("CHAT_MSG_MONEY", function(text)
 end)
 function TeamItemSource(id)
     local x = id and teamItems[id]
-    if x and GetTime() - x.t < WAIT then teamItems[id] = nil return x end
+    -- (one line tells all of this item from this NPC: several of it can come, one after the other)
+    if x and GetTime() - x.t < (x.used and 3 or WAIT) then x.used = true return x end
 end
-function TeamItemLater(id, e) if id then waitingItems[id] = { e = e, t = GetTime() } end end
+function TeamItemLater(id, e)
+    if not id then return end
+    waitingItems[id] = waitingItems[id] or {}
+    table.insert(waitingItems[id], { e = e, t = GetTime() })
+end
 
 -- The looter: the corpses of a looting burst (and its own share of each one's coins)
 -- go out as one message, 2 s after the last loot (team messages go out at about one a
@@ -970,19 +975,22 @@ local function TeamCorpse(n, a)
         teamCoins[#teamCoins + 1] = { n = n, a = a, t = GetTime() }
     end
 end
-local function TeamItem(id, n)
+-- only: no other NPC of the message had this item, so all of it waiting here is from this one
+local function TeamItem(id, n, only)
     local now = GetTime()
-    local w = waitingItems[id]
-    if w and now - w.t < WAIT and w.e.st == "loot" then
-        waitingItems[id] = nil
-        local amount = w.e.a or 0
-        Shift(w.e, -amount)
-        w.e.st, w.e.r = "corpse", n
-        Shift(w.e, amount)
-        Notify(w.e)
-    else
-        teamItems[id] = { n = n, t = now }
+    local list, named = waitingItems[id] or {}, false
+    while list[1] and (only or not named) do
+        local w = table.remove(list, 1)
+        if now - w.t < WAIT and w.e.st == "loot" then
+            local amount = w.e.a or 0
+            Shift(w.e, -amount)
+            w.e.st, w.e.r, named = "corpse", n, true
+            Shift(w.e, amount)
+            Notify(w.e)
+        end
     end
+    if not list[1] then waitingItems[id] = nil end
+    if only or not named then teamItems[id] = { n = n, t = now, used = named or nil } end
 end
 ns.Listen("TEAM_MESSAGE", function(key, _, text)
     if type(text) ~= "string" or key == Me() then return end
@@ -995,10 +1003,15 @@ ns.Listen("TEAM_MESSAGE", function(key, _, text)
         local n = type(c) == "table" and t.n[tonumber(c[1]) or 0]
         if type(n) == "string" then TeamCorpse(n, tonumber(c[2])) end
     end
+    local from = {}   -- [item ID] = from how many NPCs
+    for _, it in ipairs(type(t.i) == "table" and t.i or {}) do
+        local id = type(it) == "table" and tonumber(it[1])
+        if id then from[id] = (from[id] or 0) + 1 end
+    end
     for _, it in ipairs(type(t.i) == "table" and t.i or {}) do
         local id = type(it) == "table" and tonumber(it[1])
         local n = id and t.n[tonumber(it[2]) or 0]
-        if id and type(n) == "string" then TeamItem(id, n) end
+        if id and type(n) == "string" then TeamItem(id, n, from[id] == 1) end
     end
 end)
 ns.On("LOOT_CLOSED", function()
@@ -1029,7 +1042,9 @@ ns.On("PLAYER_MONEY", function()
         local st = MoneySource(delta)
         local n, src
         if st == "loot" and lootFrom then n, src, st = lootFrom.n, lootFrom.s, lootFrom.kind or "loot"
-        elseif st == "quest" and lastQuest and GetTime() - lastQuest.t < 5 and lastQuest.e then n, src = lastQuest.e.n, lastQuest.e.s end
+        elseif st == "quest" and lastQuest and GetTime() - lastQuest.t < 5 and lastQuest.e then n, src = lastQuest.e.n, lastQuest.e.s
+        -- a quest that costs money: paid with the turn-in (told before it: QuestLater)
+        elseif st == "other" and delta < 0 and lastQuest and GetTime() - lastQuest.t < 2 and lastQuest.e then st, n, src = "quest", lastQuest.e.n, lastQuest.e.s end
         local d
         if st == "vendor" then n, d = VendorName(), delta > 0 and "sold" or "bought"
         elseif st == "repair" then n = VendorName()
@@ -1064,7 +1079,7 @@ ns.On("PLAYER_MONEY", function()
             end
         else
             local e = Ledger.Add(fields)
-            if e and st == "quest" and not n then Ledger.QuestLater(e) end
+            if e and ((st == "quest" and not n) or (st == "other" and delta < 0)) then Ledger.QuestLater(e) end
             if e and share then ShareTold(e) end
             if e and not share and (st == "other" or st == "loot") and not d and delta > 0 and OtherMoney then OtherMoney(e) end
             if e and not share and (st == "corpse" or st == "loot") and not d and delta > 0 and LooterMoney then LooterMoney(e) end
@@ -2406,6 +2421,32 @@ function Ledger.FixDisenchants(day, names)
                 if item then e.r, e.d, e.mk = nil, nil, spell end
                 Save(e)
                 fixed = fixed + 1
+            end
+        end
+    end
+    return fixed
+end
+-- quests that cost money: paid within 2 seconds of the turn-in, "other" before Core 1.4.129
+function Ledger.FixQuestCosts(day)
+    local fixed, turned, paid = 0, {}, {}
+    for i, line in ipairs(DB().ev[day] or {}) do
+        if line:find("\tturnin\t", 1, true) then turned[#turned + 1] = Unpack(line)
+        elseif line:find("\tmoney\tother\t", 1, true) then
+            local e = Unpack(line)
+            if (e.a or 0) < 0 and not e.im and e.t and e.t < (Ledger.sessionStart or 0) then
+                e._day, e._idx, e._line = day, i, line
+                paid[#paid + 1] = e
+            end
+        end
+    end
+    for _, e in ipairs(paid) do
+        for _, q in ipairs(turned) do
+            if q.c == e.c and q.t and math.abs(q.t - e.t) <= 2 then
+                SetKind(e, "quest")
+                e.n, e.s = q.n, q.s
+                Save(e)
+                fixed = fixed + 1
+                break
             end
         end
     end

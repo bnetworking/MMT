@@ -423,6 +423,7 @@ local function KindOf(e)
     if e.k == "quest" then return e.st == "turnin" and "QUEST" or nil end
     if e.k == "xp" then return e.st == "quest" and "QUEST" or "XP" end
     if e.k == "rep" then return e.st == "quest" and "QUEST" or "REP" end
+    if e.k == "money" and a < 0 then return e.st == "quest" and "QUEST" or nil end   -- (a quest that costs money)
     if e.k == "money" and a > 0 then return e.st == "quest" and "QUEST" or LOOTED[e.st or ""] and "GOLD" or nil end
     if e.k == "loot" and a > 0 then
         if e.st == "quest" then return not e.d and "QUEST" or nil end
@@ -488,6 +489,7 @@ local function Rewards(list)   -- "5,450 XP, 65s, +150 Argent Dawn, [Item]"
     if xp > 0 then parts[1] = Num(xp) .. " XP" end
     if copper > 0 then parts[#parts + 1] = ("{m:%d}"):format(copper) end
     for _, p in ipairs(last) do parts[#parts + 1] = p end
+    if copper < 0 then parts[#parts + 1] = ("paid {m:%d}"):format(-copper) end
     return table.concat(parts, ", ")
 end
 
