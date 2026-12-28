@@ -16,6 +16,8 @@
 -- The chat log (MMTChatLog, own saved variable): every line shown, and the game's own lines for the
 -- same things (R), to compare both. Written to the disk by the game at logout or /reload:
 --   MMTChatLog.days[day] = { "<time>\t<S, T, ST: the tabs it was shown in | R>\t<kind>\t<who>\t<text>", ... }
+-- who: a team member's key, empty = this character's line. The lines after a START line (who = the
+-- character) are that character's; the last ones are shown again in its next session (History).
 
 local _, ns = ...
 local Next, Ledger, Data, UI = ns.Next, ns.Ledger, ns.Data, ns.UI
@@ -24,7 +26,8 @@ local A = UI.ACCENT
 local Chat = {}
 Next.Chat = Chat
 
-local WAIT, KEEP = 4, 500               -- seconds collected; lines kept per tab
+local WAIT, KEEP = 4, 1000              -- seconds collected; lines kept per tab
+local RESTORE_MAX = 500                 -- lines of earlier sessions per tab, at most
 local LOG_DAYS, LOG_LINES = 14, 20000   -- the log's limits
 local TABS = { { "self", "Self" }, { "team", "Team" } }
 
@@ -50,7 +53,7 @@ local COLOR = { QUEST = "SYSTEM", XP = "COMBAT_XP_GAIN", REP = "COMBAT_FACTION_C
     SKILL = "SKILL", ITEMS = "LOOT" }
 
 local DEFAULTS = { on = false, tab = "self", locked = false, font = "Friz Quadrata", size = 12, align = "LEFT", stamp = true, alpha = 0.6,
-    w = 430, h = 200, log = true, raw = true }
+    w = 430, h = 200, log = true, raw = true, restore = 150 }
 local function DB()
     MMTDB.next = MMTDB.next or {}
     local d = MMTDB.next.chat
@@ -69,6 +72,7 @@ local function DB()
         d.v = 2
         d.self.ITEMS, d.team.ITEMS = true, true
     end
+    if d.v == 2 then d.v = 3 d.restore = d.restore or DEFAULTS.restore end
     return d
 end
 local function Wants(tab, kind) return DB()[tab][kind] == true end
@@ -99,9 +103,57 @@ local function Bare(text)
         :gsub("[\t\n\r]", " "))
 end
 
-local function Log(tabs, kind, who, text)
+-- with its colours and links, to show it again (a Battle.net name is a placeholder that means nothing later)
+local function Saved(text)
+    return (text:gsub("|K.-|k", "Battle.net friend"):gsub("[\t\n\r]", " "))
+end
+
+local history               -- lines of earlier sessions of this character, oldest first (nil: not read yet)
+local Log
+local function LoadHistory()
+    history = {}
+    local days, order = type(MMTChatLog) == "table" and MMTChatLog.days, {}
+    if type(days) ~= "table" then return end
+    for day in pairs(days) do order[#order + 1] = day end
+    table.sort(order)
+    local me = ns.PlayerFull()
+    local shown, mine, list = ns.ShownName(me), false, {}
+    for _, day in ipairs(order) do
+        for _, l in ipairs(days[day]) do
+            local owner = l:match("^[^\t]*\t[^\t]*\tSTART\t([^\t]*)")
+            if owner then mine = owner == me or owner == shown   -- (Core 1.4.114 and older: the shown name)
+            elseif mine and not l:find("^[^\t]*\tR\t") then list[#list + 1] = { day, l } end
+        end
+    end
+    -- from the newest back, until both tabs have enough
+    local nS, nT, back = 0, 0, {}
+    for i = #list, 1, -1 do
+        local day, l = list[i][1], list[i][2]
+        local clock, tabs, kind, who, text = l:match("^([^\t]*)\t([^\t]*)\t([^\t]*)\t([^\t]*)\t(.*)$")
+        local y, mo, dd = day:match("^(%d+)%-(%d+)%-(%d+)$")
+        local h, mi, sec = (clock or ""):match("^(%d+):(%d+):(%d+)$")
+        if y and h then
+            if tabs:find("S", 1, true) then nS = nS + 1 end
+            if tabs:find("T", 1, true) then nT = nT + 1 end
+            back[#back + 1] = { kind = kind, text = text, day = day, chat = COLOR[kind] == nil and kind ~= "MMT",
+                t = time({ year = tonumber(y), month = tonumber(mo), day = tonumber(dd), hour = tonumber(h), min = tonumber(mi), sec = tonumber(sec) }),
+                who = who ~= "" and (ns.Resolve(who) or who) or nil, twice = kind == "MMT" and tabs == "S" }
+        end
+        if nS >= RESTORE_MAX and nT >= RESTORE_MAX then break end
+    end
+    for i = #back, 1, -1 do history[#history + 1] = back[i] end
+end
+-- once per session, before its first line is saved
+local function Begin()
+    if history then return end
+    LoadHistory()
+    Log("S", "START", ns.PlayerFull(), "MMT " .. tostring(ns.version))
+end
+
+Log = function(tabs, kind, who, text)
     local d = DB()
     if not d.log or (tabs == "R" and not d.raw) then return end
+    Begin()
     MMTChatLog = type(MMTChatLog) == "table" and MMTChatLog or {}
     local L = MMTChatLog
     L.days = L.days or {}
@@ -115,7 +167,10 @@ local function Log(tabs, kind, who, text)
         while #days > LOG_DAYS do L.days[table.remove(days, 1)] = nil end
     end
     local list = L.days[day]
-    list[#list + 1] = table.concat({ date("%H:%M:%S"), tabs, kind, who or "", ns.IsSecret(text) and "(hidden by the game)" or Bare(text) }, "\t")
+    local function Start() return table.concat({ date("%H:%M:%S"), "S", "START", ns.PlayerFull(), "MMT " .. tostring(ns.version) }, "\t") end
+    if #list == 0 and kind ~= "START" then list[1] = Start() end   -- (whose lines: also after midnight)
+    list[#list + 1] = table.concat({ date("%H:%M:%S"), tabs, kind, who or "",
+        ns.IsSecret(text) and "(hidden by the game)" or (tabs == "R" and Bare or Saved)(text) }, "\t")
     Chat.logged = (Chat.logged or 0) + 1
     if Chat.logged % 500 == 1 then
         local n, first = 0, nil
@@ -123,7 +178,7 @@ local function Log(tabs, kind, who, text)
         if n > LOG_LINES then
             if first ~= day then L.days[first] = nil
             else
-                local rest = {}
+                local rest = { Start() }
                 for i = math.floor(#list / 2), #list do rest[#rest + 1] = list[i] end
                 L.days[day] = rest
             end
@@ -189,17 +244,31 @@ local function Add(kind, text, who, chat, event)
     if line.twice then tabs = tabs:gsub("T", "") end
     if tabs:find("S", 1, true) then Draw("self", line) end
     if tabs:find("T", 1, true) then Draw("team", line) end
-    if tabs ~= "" then Log(tabs, kind, who and ns.ShownName(who) or "", text) end
+    if tabs ~= "" then Log(tabs, kind, who or "", text) end
 end
 
 local function Redraw()
     if not f then return end
     for _, t in ipairs(TABS) do
         local m = f.msg[t[1]]
+        local function Shown(line) return InTab(t[1], line) and not (line.twice and t[1] == "team") end
         m:Clear()
-        for _, line in ipairs(lines) do
-            if InTab(t[1], line) and not (line.twice and t[1] == "team") then Draw(t[1], line) end
+        -- earlier sessions: the last ones, a small line in front of each day and at the end
+        local old, max = {}, math.min(DB().restore or 0, RESTORE_MAX)
+        for i = #(history or {}), 1, -1 do
+            if #old >= max then break end
+            if Shown(history[i]) then old[#old + 1] = history[i] end
         end
+        local day
+        for i = #old, 1, -1 do
+            if old[i].day ~= day then
+                day = old[i].day
+                m:AddMessage("- " .. date("%A, %Y-%m-%d", old[i].t) .. " -", 0.5, 0.5, 0.5)
+            end
+            Draw(t[1], old[i])
+        end
+        if day then m:AddMessage("- This session -", 0.5, 0.5, 0.5) end
+        for _, line in ipairs(lines) do if Shown(line) then Draw(t[1], line) end end
     end
 end
 
@@ -541,7 +610,7 @@ local function Start()
     for event, kind in pairs(RAW) do
         ns.On("CHAT_MSG_" .. event, function(text) if DB().on then Log("R", kind, "", text) end end)
     end
-    Log("S", "START", ns.ShownName(ns.PlayerFull()), "MMT " .. tostring(ns.version))
+    Begin()
 end
 
 ---------------------------------------------------------------------------
@@ -760,9 +829,12 @@ Next.AddTab("chat", { key = "window", title = "Chat Window", desc = "A chat wind
     g:Depends(function() return DB().log, "Only with the chat log." end, true)
     get, set = Bind("raw")
     g:Check("Also the game's own lines", get, set, "The game's messages on quests, experience, loot and so on, to compare them with MMT's.")
+    get, set = Bind("restore", Redraw)
+    g:Option({ label = "Lines of earlier sessions", tip = "How many lines of this character's earlier sessions each tab shows after a login or /reload, taken from the chat log. 0: none.",
+        number = { get = get, set = set, min = 0, max = RESTORE_MAX, step = 10 } })
     g:Depends()
     g:Option({ label = "Delete the log", button = { text = "Delete", width = 90, onClick = function()
-        UI.Confirm("Delete the saved chat log?", "Delete", function() MMTChatLog = nil ns.Refresh() end, "Cancel")
+        UI.Confirm("Delete the saved chat log?", "Delete", function() MMTChatLog, history = nil, {} Redraw() ns.Refresh() end, "Cancel")
     end } })
     g:Status(function()
         local n, days = 0, 0
