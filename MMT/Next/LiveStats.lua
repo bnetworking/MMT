@@ -3,7 +3,7 @@
 -- figures come from the ledger (Ledger.lua); its settings are the tab "Settings" of "Statistics
 -- & Data" (MMTDB.next.live, account-wide). The old Statistics module has its own window.
 -- Three tabs (liveTab):
---   Simple: Session, XP (or Rep: click it), XP / Hr, Gold, Gold / Hr; its extended view also in
+--   Simple: Session, XP (or Rep: click it), XP / Hr, Gold, Gold / Hr; its extended view (a setting) also in
 --           Combat, Kills, elites, Quests, XP / Rep from quests, raw gold, Items, Greys, ...
 --   Loot:   gold and gold per hour, the raw gold, the items looted, the most valuable first
 --   Kills:  XP and XP per hour, the kills, the NPCs killed, the most XP first
@@ -479,23 +479,24 @@ local function GS(copper)
 end
 local function Money(copper) return (copper < 0 and "-" or "") .. Data.Money(math.abs(copper)) end
 
--- for the lists: in the setting "Show money as" with coins as big as the font; nothing that is
--- 0 in front. short: no copper from 1 gold on
-local function Coins(copper, short)
+-- gold and silver, in the setting "Show money as" with coins as big as the font; exact (the
+-- tooltips): copper too. The coins are put in here: in the game's own string (GetCoinTextureString)
+-- each is moved 2 px to the right, which its measured width leaves out - it ran over the edge.
+local function Coins(copper, exact)
     copper = math.floor(copper + 0.5)
-    if copper < 0 then return "-" .. Coins(-copper, short) end
-    if short and copper >= 10000 then copper = copper - copper % 100 end
+    if copper < 0 then return "-" .. Coins(-copper, exact) end
     local style = Data.Get("money")
-    if style == "COINS" then
-        local text = Plain(ns.Safe(C_CurrencyInfo and C_CurrencyInfo.GetCoinTextureString or GetCoinTextureString, copper, Size()))
-        if type(text) == "string" and text ~= "" then return text end
+    local function Unit(n, letter, icon)
+        if style ~= "COINS" then return n .. letter end
+        return ("%s|TInterface\\MoneyFrame\\UI-%sIcon:%d:%d:0:0|t"):format(n, icon, Size(), Size())
     end
     local g, sv, c = math.floor(copper / 10000), math.floor(copper / 100) % 100, copper % 100
-    if g > 0 and style == "GOLD" then return g .. "g" end
+    if g > 0 and style == "GOLD" and not exact then return g .. "g" end
     local out = {}
-    if g > 0 then out[1] = g .. "g" end
-    if sv > 0 then out[#out + 1] = sv .. "s" end
-    if c > 0 or #out == 0 then out[#out + 1] = c .. "c" end
+    if g > 0 then out[1] = Unit(g, "g", "Gold") end
+    if sv > 0 then out[#out + 1] = Unit(sv, "s", "Silver") end
+    if exact and (c > 0 or #out == 0) then out[#out + 1] = Unit(c, "c", "Copper") end
+    if #out == 0 then out[1] = Unit(c > 0 and "<1" or 0, "s", "Silver") end
     return table.concat(out, " ")
 end
 
@@ -524,7 +525,7 @@ local function RowText(id, t)
     if id == "combat" then return "in Combat", Clock(t.fight) end
     if id == "kills" then return "Kills", Extended() and ("%s (%s elites)"):format(Num(t.kills), Num(t.elites)) or Num(t.kills) end
     if id == "quests" then return "Quests", Num(t.quests) end
-    if id == "loothead" then return "", Coins(t.gold, true) .. "  \194\183  " .. (t.dur >= 60 and Coins(t.gold / t.dur * 3600, true) or "-") .. "/h" end
+    if id == "loothead" then return "", Coins(t.gold) .. "  \194\183  " .. (t.dur >= 60 and Coins(t.gold / t.dur * 3600) or "-") .. "/h" end
     if id == "killhead" then return "", Num(t.xp) .. " XP  \194\183  " .. (t.dur >= 60 and Num(t.xp / t.dur * 3600) or "-") .. "/h" end
     if id == "none" then return Tab() == "LOOT" and "Nothing looted yet" or "Nothing killed yet", "" end
     if id == "xph" then
@@ -553,8 +554,8 @@ local function RowTip(id)
             if not (e.id and pcall(GameTooltip.SetHyperlink, GameTooltip, "item:" .. e.id)) then GameTooltip:AddLine(e.n or "?", 1, 1, 1) end
             GameTooltip:AddLine(" ")
             Line("Looted", Num(e.a))
-            if e.a > 0 then Line("Worth each", Coins(e.v / e.a)) end
-            Line("Worth", Coins(e.v))
+            if e.a > 0 then Line("Worth each", Coins(e.v / e.a, true)) end
+            Line("Worth", Coins(e.v, true))
         else
             GameTooltip:AddLine(e.key, A[1], A[2], A[3])
             Line("Kills", Num(e.a))
@@ -731,14 +732,7 @@ local function Build()
         f.tabs[i] = b
     end
 
-    -- simple / extended view; Details (at the right of the tabs)
-    f.view = FlatButton("", function()
-        DB().liveView = Extended() and "SIMPLE" or "EXTENDED"
-        Layout()
-        Live.RedrawLiveTracker(true)
-    end, function() return Extended() and "Simple view" or "Extended view" end,
-        function() return Extended() and "Session, XP (or reputation) and gold." or
-            "Also time in combat, kills, quests, XP / reputation from quests, items, greys, rares and epics with their worth." end)
+    -- the Live Feed (at the right of the tabs)
     f.details = FlatButton("Details", function() Next.ShowSession() end,
         "Details", "Opens the Live Feed: every item, coin, experience and reputation, when it came and from where.")
 
@@ -894,11 +888,10 @@ DoLayout = function()
     for _, r in ipairs(rows) do Font(r.l) Font(r.v) Font(r.n) end
     for _, b in ipairs(f.tabs) do Font(b.text) b:Paint() end
     Font(f.close.text)
-    Font(f.view.text, 0.9)
     Font(f.details.text, 0.9)
     local hdrH = Paint()
 
-    local width = math.floor(size * (TabList() and 26 or Extended() and 19 or 15))
+    local width = math.floor(size * 26)   -- (the same in all tabs)
     if Docked() and Wide() then
         local meter = MeterFrame()
         local mw = (meter:GetWidth() or 0) * (meter:GetEffectiveScale() or 1) / (f:GetEffectiveScale() or 1)
@@ -944,15 +937,6 @@ DoLayout = function()
     f.details:SetPoint("TOPRIGHT", -PAD, y)
     f.details:SetSize(tabW, h + 2)
     y = y - (h + 2) - 4
-
-    -- the simple / extended view of the tab Simple
-    f.view:SetShown(not TabList())
-    f.view.text:SetText(Extended() and "Simple view" or "Extended view")
-    f.view:ClearAllPoints()
-    f.view:SetPoint("TOPLEFT", PAD, y)
-    f.view:SetPoint("TOPRIGHT", -PAD, y)
-    f.view:SetHeight(h + 2)
-    if not TabList() then y = y - (h + 2) - 4 end
 
     local ids = RowIds()
     f.rowCount = #ids
