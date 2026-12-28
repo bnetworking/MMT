@@ -17,7 +17,7 @@
 --   LSI:<since>\n<id>\t<quality>\t<count>\t<copper>\t<name>\n...   items, only those changed
 --   LSN:<since>\n<kills>\t<XP>\t<name>\n...                          NPCs, only those changed
 -- Kills and quests are what one of them counted at most (everybody sees the group's kills), the
--- rest adds up.
+-- rest adds up. XP is always this character's alone.
 --
 -- With a damage meter of HUF or EllesmereUI loaded, it can take the meter's look (liveLook
 -- "METER") and sit on one of its windows (liveDock ABOVE / BELOW / LEFT / RIGHT, window
@@ -52,6 +52,7 @@ end
 ---------------------------------------------------------------------------
 local FIELDS = { "kills", "elites", "quests", "xp", "xpK", "xpQ", "rep", "repK", "repQ", "coins", "goldQ", "goldO", "items", "itemV",
     "greys", "greyV", "commons", "commonV", "rares", "rareV", "epics", "epicV" }
+local OWN = { xp = true, xpK = true, xpQ = true }   -- (never the team's: the user's wish)
 local MOST = { kills = true, elites = true, quests = true }
 local LOOTED = { corpse = true, chest = true, gathered = true, container = true, loot = true }
 local ELITE = { elite = true, boss = true, ["dungeon boss"] = true }
@@ -154,7 +155,7 @@ local function Summary()
     if DB().liveTeam ~= false and not outsiders then
         for key, s in pairs(session.team) do
             t.chars[#t.chars + 1] = key
-            for i, k in ipairs(FIELDS) do t[k] = MOST[k] and math.max(t[k], s[i] or 0) or t[k] + (s[i] or 0) end
+            for i, k in ipairs(FIELDS) do if not OWN[k] then t[k] = MOST[k] and math.max(t[k], s[i] or 0) or t[k] + (s[i] or 0) end end
         end
     end
     t.gold = t.coins + t.goldQ + t.goldO + t.itemV
@@ -163,18 +164,18 @@ end
 -- the list of a tab ("I" items, "K" NPCs), the most valuable first: { { key, a, v, id, q, n }, ... }
 local function List(which)
     local by, out = {}, {}
-    local function Merge(list)
+    local function Merge(list, team)
         for key, x in pairs(list or {}) do
             if x.a > 0 or x.v > 0 then
                 local e = by[key]
                 if not e then e = { key = key, a = 0, v = 0, id = x.id, q = x.q, n = x.n } by[key] = e out[#out + 1] = e end
-                e.a, e.v, e.q = which == "K" and math.max(e.a, x.a) or e.a + x.a, e.v + x.v, e.q or x.q
+                e.a, e.v, e.q = which == "K" and math.max(e.a, x.a) or e.a + x.a, e.v + (team and which == "K" and 0 or x.v), e.q or x.q
             end
         end
     end
     local mine = Mine()
     Merge(mine and mine[which])
-    if DB().liveTeam ~= false and not outsiders then for _, l in pairs(session.lists) do Merge(l[which]) end end
+    if DB().liveTeam ~= false and not outsiders then for _, l in pairs(session.lists) do Merge(l[which], true) end end
     table.sort(out, function(a, b)
         if a.v ~= b.v then return a.v > b.v end
         if a.a ~= b.a then return a.a > b.a end
@@ -479,25 +480,70 @@ local function GS(copper)
 end
 local function Money(copper) return (copper < 0 and "-" or "") .. Data.Money(math.abs(copper)) end
 
--- gold and silver, in the setting "Show money as" with coins as big as the font; exact (the
--- tooltips): copper too. The coins are put in here: in the game's own string (GetCoinTextureString)
--- each is moved 2 px to the right, which its measured width leaves out - it ran over the edge.
+-- money of the lists in the setting "Show money as", as pieces: { text, " " (a gap) or
+-- { icon = "Gold" }, ... }.
+-- Gold and silver; exact: copper too
 local function Coins(copper, exact)
     copper = math.floor(copper + 0.5)
-    if copper < 0 then return "-" .. Coins(-copper, exact) end
-    local style = Data.Get("money")
+    local style, out = Data.Get("money"), {}
+    if copper < 0 then out[1], copper = "-", -copper end
     local function Unit(n, letter, icon)
-        if style ~= "COINS" then return n .. letter end
-        return ("%s|TInterface\\MoneyFrame\\UI-%sIcon:%d:%d:0:0|t"):format(n, icon, Size(), Size())
+        if #out > 0 and out[#out] ~= "-" then out[#out + 1] = " " end
+        out[#out + 1] = style == "COINS" and tostring(n) or n .. letter
+        if style == "COINS" then out[#out + 1] = { icon = icon } end
     end
     local g, sv, c = math.floor(copper / 10000), math.floor(copper / 100) % 100, copper % 100
-    if g > 0 and style == "GOLD" and not exact then return g .. "g" end
-    local out = {}
-    if g > 0 then out[1] = Unit(g, "g", "Gold") end
-    if sv > 0 then out[#out + 1] = Unit(sv, "s", "Silver") end
-    if exact and (c > 0 or #out == 0) then out[#out + 1] = Unit(c, "c", "Copper") end
-    if #out == 0 then out[1] = Unit(c > 0 and "<1" or 0, "s", "Silver") end
-    return table.concat(out, " ")
+    local onlyGold = g > 0 and style == "GOLD" and not exact
+    if g > 0 then Unit(g, "g", "Gold") end
+    if sv > 0 and not onlyGold then Unit(sv, "s", "Silver") end
+    if exact and (c > 0 or g + sv == 0) then Unit(c, "c", "Copper") end
+    if not exact and g + sv == 0 then Unit(c > 0 and "<1" or 0, "s", "Silver") end
+    return out
+end
+-- the pieces as one text (tooltips)
+local function CoinText(copper, exact)
+    local out = Coins(copper, exact)
+    for i, p in ipairs(out) do if type(p) == "table" then out[i] = ("|TInterface\\MoneyFrame\\UI-%sIcon:0|t"):format(p.icon) end end
+    return table.concat(out)
+end
+-- the pieces at the right edge of a row, each a text or texture of its own: icons inside a text
+-- are drawn wider than the text's measured width, so the text ran over the window's edge.
+-- Returns their width
+local function PutValue(r, pieces)
+    r.texts, r.coins = r.texts or {}, r.coins or {}
+    local texts, coins, used, gap, last = 0, 0, 0, 0, nil
+    for i = #pieces, 1, -1 do
+        local p, w = pieces[i], nil
+        if p == " " then gap = gap + math.floor(Size() * 0.4 + 0.5)   -- (a text of spaces has no reliable width)
+        elseif type(p) == "table" then
+            coins = coins + 1
+            w = r.coins[coins] or r:CreateTexture(nil, "ARTWORK")
+            r.coins[coins] = w
+            w:SetTexture("Interface\\MoneyFrame\\UI-" .. p.icon .. "Icon")
+            w:SetSize(Size(), Size())
+            used = used + Size()
+        else
+            texts = texts + 1
+            w = r.texts[texts]
+            if not w then
+                w = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+                w:SetWordWrap(false)
+                r.texts[texts] = w
+            end
+            Font(w)
+            w:SetText(p)
+            used = used + (w:GetStringWidth() or 0)
+        end
+        if w then
+            w:ClearAllPoints()
+            if last then w:SetPoint("RIGHT", last, "LEFT", -gap, 0) else w:SetPoint("RIGHT") end
+            w:Show()
+            last, used, gap = w, used + gap, 0
+        end
+    end
+    for i = texts + 1, #r.texts do r.texts[i]:Hide() end
+    for i = coins + 1, #r.coins do r.coins[i]:Hide() end
+    return used
 end
 
 local function Tab() return DB().liveTab end
@@ -519,13 +565,19 @@ local MAX_LINES = 20
 local MAX_ROWS = 2 + MAX_LINES
 local PAIRS = { greys = { "Greys", "greyV" }, commons = { "Whites & Greens", "commonV" }, rares = { "Rares", "rareV" }, epics = { "Epics", "epicV" } }
 
--- label, value of a row (t: the summary)
+-- label, value of a row: a text or pieces (t: the summary)
 local function RowText(id, t)
     if id == "session" then return "Session", Clock(t.dur) end
     if id == "combat" then return "in Combat", Clock(t.fight) end
     if id == "kills" then return "Kills", Extended() and ("%s (%s elites)"):format(Num(t.kills), Num(t.elites)) or Num(t.kills) end
     if id == "quests" then return "Quests", Num(t.quests) end
-    if id == "loothead" then return "", Coins(t.gold) .. "  \194\183  " .. (t.dur >= 60 and Coins(t.gold / t.dur * 3600) or "-") .. "/h" end
+    if id == "loothead" then 
+        local out = Coins(t.gold)
+        for _, p in ipairs({ " ", " ", "\194\183", " ", " " }) do out[#out + 1] = p end
+        for _, p in ipairs(t.dur >= 60 and Coins(t.gold / t.dur * 3600) or { "-" }) do out[#out + 1] = p end
+        out[#out + 1] = "/h"
+        return "", out
+    end
     if id == "killhead" then return "", Num(t.xp) .. " XP  \194\183  " .. (t.dur >= 60 and Num(t.xp / t.dur * 3600) or "-") .. "/h" end
     if id == "none" then return Tab() == "LOOT" and "Nothing looted yet" or "Nothing killed yet", "" end
     if id == "xph" then
@@ -554,8 +606,8 @@ local function RowTip(id)
             if not (e.id and pcall(GameTooltip.SetHyperlink, GameTooltip, "item:" .. e.id)) then GameTooltip:AddLine(e.n or "?", 1, 1, 1) end
             GameTooltip:AddLine(" ")
             Line("Looted", Num(e.a))
-            if e.a > 0 then Line("Worth each", Coins(e.v / e.a, true)) end
-            Line("Worth", Coins(e.v, true))
+            if e.a > 0 then Line("Worth each", CoinText(e.v / e.a, true)) end
+            Line("Worth", CoinText(e.v, true))
         else
             GameTooltip:AddLine(e.key, A[1], A[2], A[3])
             Line("Kills", Num(e.a))
@@ -583,6 +635,7 @@ local function RowTip(id)
         Line("from quests", Num(quests))
         Line("other", Num(all - kills - quests))
         if t.dur >= 60 then Line("per hour", Num(all / t.dur * 3600)) end
+        if #t.chars > 1 and (id == "killhead" or not ShowRep()) then Text("Only this character's XP, not the team's.", true) end
         if id ~= "killhead" then Text("Click: show " .. (ShowRep() and "experience" or "reputation") .. ".", true) end
     elseif id == "gold" or id == "goldh" or id == "loothead" then
         Line("coins looted", Money(t.coins))
@@ -983,7 +1036,8 @@ local function LineText(r)
     local e = shownList[r.id]
     if not e then return end
     local loot = Tab() == "LOOT"
-    r.v:SetText(loot and Coins(e.v) or e.v > 0 and Num(e.v) or "")
+    r.v:SetText("")
+    local used = PutValue(r, loot and Coins(e.v) or { e.v > 0 and Num(e.v) or "" })
     r.n:SetText("x" .. Num(e.a))
     local name = e.n or e.key
     if loot then
@@ -998,7 +1052,7 @@ local function LineText(r)
     else r.l:SetTextColor(1, 1, 1) end
     r.l:SetWidth(0)
     r.l:SetText(name)
-    local room = r.width - r.indent - (r.v:GetStringWidth() or 0) - (r.n:GetStringWidth() or 0) - 9
+    local room = r.width - r.indent - used - (r.n:GetStringWidth() or 0) - 9
     r.l:SetWidth(math.max(10, math.min((r.l:GetStringWidth() or 0) + 1, room)))
 end
 
@@ -1019,7 +1073,8 @@ function Live.RedrawLiveTracker(now, layout)
             local label, value = RowText(r.id, t)
             r.l:SetTextColor(0.75, 0.75, 0.75)
             r.l:SetText(label)
-            r.v:SetText(value)
+            r.v:SetText(type(value) == "string" and value or "")
+            PutValue(r, type(value) == "table" and value or {})
         end
     end
 end
