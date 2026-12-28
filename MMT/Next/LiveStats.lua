@@ -2,13 +2,20 @@
 -- whole team while only team members are in the group, else of the character logged in. The
 -- figures come from the ledger (Ledger.lua); its settings are the tab "Settings" of "Statistics
 -- & Data" (MMTDB.next.live, account-wide). The old Statistics module has its own window.
---   Simple view:   Session, Kills, XP (or Rep: click it), Gold, Gold / Hr
---   Extended view: also in Combat, elites, Quests, XP / Rep from quests, raw gold, Items, Greys, ...
+-- Three tabs (liveTab):
+--   Simple: Session, XP (or Rep: click it), XP / Hr, Gold, Gold / Hr; its extended view also in
+--           Combat, Kills, elites, Quests, XP / Rep from quests, raw gold, Items, Greys, ...
+--   Loot:   gold and gold per hour, the raw gold, the items looted, the most valuable first
+--   Kills:  XP and XP per hour, the kills, the NPCs killed, the most XP first
+--   (liveItems: how many lines the lists have at most)
 -- A session begins at login or /reload, and with the "New session" button.
 --
 -- The team: while the window is shown it asks the team members in the group for their sums:
 --   LSQ:<since>            asked every minute; answered for 90 seconds, out of combat, when changed
 --   LSD:<since>:<sums>     the sums (FIELDS, comma-separated)
+--   LSW:<since>:<I|K>      asked too while the tab Loot (I) or Kills (K) is shown
+--   LSI:<since>\n<id>\t<quality>\t<count>\t<copper>\t<name>\n...   items, only those changed
+--   LSN:<since>\n<kills>\t<XP>\t<name>\n...                          NPCs, only those changed
 -- Kills and quests are what one of them counted at most (everybody sees the group's kills), the
 -- rest adds up.
 --
@@ -26,7 +33,8 @@ Next.Live = Live
 
 local function Plain(v) if v == nil or ns.IsSecret(v) then return nil end return v end
 local DEFAULTS = { liveTracker = false, liveView = "SIMPLE", liveXPRep = "XP", liveLocked = false, liveFont = "Friz Quadrata", liveSize = 10,
-    liveLook = "MMT", liveDock = "OFF", liveDockWin = 1, liveFill = true, liveTeam = true }
+    liveLook = "MMT", liveDock = "OFF", liveDockWin = 1, liveFill = true, liveTeam = true,
+    liveTab = "SIMPLE", liveItems = 10 }
 local function DB()
     MMTDB.next = MMTDB.next or {}
     local d = MMTDB.next.live
@@ -35,6 +43,7 @@ local function DB()
         MMTDB.next.live = d
         for k, v in pairs(DEFAULTS) do d[k] = v end
     end
+    d.liveTab, d.liveItems = d.liveTab or DEFAULTS.liveTab, d.liveItems or DEFAULTS.liveItems   -- (new in Core 1.4.122)
     return d
 end
 
@@ -46,13 +55,22 @@ local FIELDS = { "kills", "elites", "quests", "xp", "xpK", "xpQ", "rep", "repK",
 local MOST = { kills = true, elites = true, quests = true }
 local LOOTED = { corpse = true, chest = true, gathered = true, container = true, loot = true }
 local ELITE = { elite = true, boss = true, ["dungeon boss"] = true }
--- what an event counts for: { [field] = amount }
+-- an item's price: greys the vendor's, others Auctionator's if it is higher than the vendor's
+local function Price(e)
+    local vendor = e.v or 0
+    return e.q ~= 0 and math.max(e.ah or 0, vendor) or vendor
+end
+-- what an event counts for: { [field] = amount }, and its line in the lists of the tabs Loot and
+-- Kills: { list = "I" | "K", key, a = pieces / kills, v = copper / XP, id, q, n }
 local function Counts(e)
-    local a, o = e.a or 0, {}
-    if e.k == "kill" then o.kills, o.elites = 1, ELITE[e.st or ""] and 1 or nil
+    local a, o, line = e.a or 0, {}, nil
+    if e.k == "kill" then
+        o.kills, o.elites = 1, ELITE[e.st or ""] and 1 or nil
+        line = { list = "K", key = e.n or "(unknown NPC)", a = 1, v = 0 }
     elseif e.k == "quest" and e.st == "turnin" then o.quests = 1
     elseif e.k == "xp" then
         o.xp = a
+        if e.st == "kill" then line = { list = "K", key = e.n or "(unknown NPC)", a = 0, v = a } end
         if e.st == "kill" then o.xpK = a elseif e.st == "quest" then o.xpQ = a end
     elseif e.k == "rep" then
         o.rep = a
@@ -62,23 +80,31 @@ local function Counts(e)
         elseif e.st == "quest" and a > 0 then o.goldQ = a
         elseif e.st == "trade" or e.st == "mail" then o.goldO = a end
     elseif e.k == "loot" and a > 0 and (LOOTED[e.st or ""] or e.st == "quest") then
-        local worth = (e.q ~= 0 and e.ah or e.v or 0) * a
+        local worth = Price(e) * a
+        line = { list = "I", key = tostring(e.s or 0) .. ":" .. (e.n or ""), a = a, v = worth, id = tonumber(e.s), q = e.q, n = e.n }
         o.items, o.itemV = a, worth
         if e.q == 0 then o.greys, o.greyV = a, worth
         elseif e.q == 3 then o.rares, o.rareV = a, worth
         elseif e.q == 4 then o.epics, o.epicV = a, worth
         else o.commons, o.commonV = a, worth end
     end
-    return next(o) and o or nil
+    return next(o) and { sum = o, line = line } or nil
 end
 -- the sums of this character since a time, kept up to date with every event
 local function Counter(since)
-    local c = { since = since, made = time(), sum = {}, had = setmetatable({}, { __mode = "k" }) }
+    local c = { since = since, made = time(), sum = {}, had = setmetatable({}, { __mode = "k" }),
+        I = {}, K = {}, new = { I = {}, K = {} } }   -- the lists: [key] = { a, v, id, q, n }; new: changed, not sent yet
     for _, k in ipairs(FIELDS) do c.sum[k] = 0 end
     local me = ns.PlayerFull()
     local function Take(e, sign, o)
-        for k, v in pairs(o or {}) do c.sum[k] = c.sum[k] + sign * v end
         c.changed = true
+        if not o then return end
+        for k, v in pairs(o.sum) do c.sum[k] = c.sum[k] + sign * v end
+        local l = o.line
+        if not l then return end
+        local x = c[l.list][l.key] or { a = 0, v = 0, id = l.id, q = l.q, n = l.n }
+        x.a, x.v, x.q = x.a + sign * l.a, x.v + sign * l.v, x.q or l.q
+        c[l.list][l.key], c.new[l.list][l.key] = x, true
     end
     for _, e in ipairs(Ledger.Events(function(e) return e.c == me end, since)) do Take(e, 1, Counts(e)) end
     function c:Event(e)   -- (an event changed afterwards comes again: its old part goes first)
@@ -86,7 +112,7 @@ local function Counter(since)
         if self.had[e] then Take(e, -1, self.had[e])
         elseif e.t < self.made then return end
         local o = Counts(e)
-        self.had[e] = o or {}
+        self.had[e] = o or { sum = {} }
         if o then Take(e, 1, o) end
     end
     return c
@@ -95,9 +121,9 @@ end
 local session = { since = Ledger.sessionStart, combat = 0 }   -- seen[key] = in the group since, team[key] = its sums
 local function Restart()
     session = { since = time(), combat = 0, fight = session.fight and time() or nil }
-    session.seen, session.team = {}, {}
+    session.seen, session.team, session.lists = {}, {}, {}
 end
-session.seen, session.team = {}, {}
+session.seen, session.team, session.lists = {}, {}, {}   -- lists[key] = { I = {}, K = {} }: a member's
 ns.On("PLAYER_REGEN_DISABLED", function() session.fight = session.fight or time() end)
 ns.On("PLAYER_REGEN_ENABLED", function()
     if session.fight then session.combat = session.combat + time() - session.fight end
@@ -134,6 +160,29 @@ local function Summary()
     t.gold = t.coins + t.goldQ + t.goldO + t.itemV
     return t
 end
+-- the list of a tab ("I" items, "K" NPCs), the most valuable first: { { key, a, v, id, q, n }, ... }
+local function List(which)
+    local by, out = {}, {}
+    local function Merge(list)
+        for key, x in pairs(list or {}) do
+            if x.a > 0 or x.v > 0 then
+                local e = by[key]
+                if not e then e = { key = key, a = 0, v = 0, id = x.id, q = x.q, n = x.n } by[key] = e out[#out + 1] = e end
+                e.a, e.v, e.q = which == "K" and math.max(e.a, x.a) or e.a + x.a, e.v + x.v, e.q or x.q
+            end
+        end
+    end
+    local mine = Mine()
+    Merge(mine and mine[which])
+    if DB().liveTeam ~= false and not outsiders then for _, l in pairs(session.lists) do Merge(l[which]) end end
+    table.sort(out, function(a, b)
+        if a.v ~= b.v then return a.v > b.v end
+        if a.a ~= b.a then return a.a > b.a end
+        return a.key < b.key
+    end)
+    return out
+end
+local function TabList() return DB().liveTab == "LOOT" and "I" or DB().liveTab == "KILLS" and "K" or nil end
 
 local askers = {}   -- [key] = { since, till, counter, sent }
 local f, rows
@@ -143,33 +192,75 @@ local function Ask()
     keys, outsiders = Group()
     if DB().liveTeam == false or outsiders then return end
     local all = not askedAt or GetTime() - askedAt >= 60
+    local which = TabList()
     for _, key in ipairs(keys) do
         local new = not session.seen[key]
         session.seen[key] = session.seen[key] or (time() - session.since < 30 and session.since or time())
-        if (all or new) and ns.IsOnline(key) then ns.SendAddon("LSQ:" .. session.seen[key], "WHISPER", ns.WhisperTarget(key), "BULK") end
+        if (all or new) and ns.IsOnline(key) then 
+            ns.SendAddon("LSQ:" .. session.seen[key], "WHISPER", ns.WhisperTarget(key), "BULK")
+            if which then ns.SendAddon("LSW:" .. session.seen[key] .. ":" .. which, "WHISPER", ns.WhisperTarget(key), "BULK") end
+        end
     end
     if all then askedAt = GetTime() end
+end
+-- the changed lines of a list, 40 at a time, the most valuable first
+local function SendList(key, a, which)
+    local c, keys = a.counter, {}
+    for k in pairs(c.new[which]) do keys[#keys + 1] = k end
+    if #keys == 0 then return end
+    local list = c[which]
+    table.sort(keys, function(x, y) if list[x].v ~= list[y].v then return list[x].v > list[y].v end return x < y end)
+    local out = { (which == "I" and "LSI:" or "LSN:") .. a.since }
+    for i = 1, math.min(40, #keys) do
+        local k = keys[i]
+        local x = list[k]
+        c.new[which][k] = nil
+        out[#out + 1] = which == "I" and ("%d\t%s\t%d\t%d\t%s"):format(x.id or 0, x.q or "", x.a, x.v, x.n or "") or ("%d\t%d\t%s"):format(x.a, x.v, k)
+    end
+    ns.SendLong(table.concat(out, "\n"), ns.WhisperTarget(key), "BULK")
 end
 local function Answer()
     if next(askers) == nil or Plain(ns.Safe(UnitAffectingCombat, "player")) ~= false then return end
     for key, a in pairs(askers) do
         if GetTime() > a.till then askers[key] = nil
-        elseif a.counter.changed then
-            a.counter.changed = false
-            local out = {}
-            for i, k in ipairs(FIELDS) do out[i] = ("%d"):format(a.counter.sum[k]) end
-            ns.SendAddon("LSD:" .. a.since .. ":" .. table.concat(out, ","), "WHISPER", ns.WhisperTarget(key), "BULK")
+        else
+            if a.counter.changed then
+                a.counter.changed = false
+                local out = {}
+                for i, k in ipairs(FIELDS) do out[i] = ("%d"):format(a.counter.sum[k]) end
+                ns.SendAddon("LSD:" .. a.since .. ":" .. table.concat(out, ","), "WHISPER", ns.WhisperTarget(key), "BULK")
+            end
+            for _, which in ipairs({ "I", "K" }) do if (a[which] or 0) > GetTime() then SendList(key, a, which) end end
         end
     end
 end
 ns.Listen("TEAM_MESSAGE", function(key, _, text)
     if type(text) ~= "string" or text:sub(1, 2) ~= "LS" or ns.IsSelf(key) then return end
     local since = tonumber(text:match("^LSQ:(%d+)$"))
+    local asked, which = text:match("^LSW:(%d+):([IK])$")
+    if asked then since = tonumber(asked) end
     if since then
         since = math.max(since, time() - 86400)
         local a = askers[key]
         if not a or a.since ~= since then a = { since = since, counter = Counter(since) } askers[key] = a a.counter.changed = true end
         a.till = GetTime() + 90
+        if which then a[which] = a.till end
+        return
+    end
+    local kind, start, body = text:match("^LS([IN]):(%d+)\n(.+)$")
+    if kind and tonumber(start) == session.seen[key] then
+        local l = session.lists[key] or { I = {}, K = {} }
+        session.lists[key] = l
+        for line in body:gmatch("[^\n]+") do
+            if kind == "I" then
+                local id, q, n, v, name = line:match("^(%d+)\t(%d*)\t(%-?%d+)\t(%-?%d+)\t(.*)$")
+                if id then l.I[id .. ":" .. name] = { a = tonumber(n), v = tonumber(v), id = tonumber(id), q = tonumber(q), n = name ~= "" and name or nil } end
+            else
+                local n, x, name = line:match("^(%-?%d+)\t(%-?%d+)\t(.+)$")
+                if n then l.K[name] = { a = tonumber(n), v = tonumber(x) } end
+            end
+        end
+        Live.dirty = true
         return
     end
     local from, sums = text:match("^LSD:(%d+):([%d,%-]+)$")
@@ -362,8 +453,12 @@ function Live.LiveSnap()
     return bestSide, bestWin
 end
 
+-- the window grows with its lists: always held by its upper or its lower edge
 local function SavePoint()
     local point, _, relPoint, x, y = f:GetPoint()
+    if not (point:find("TOP") or point:find("BOTTOM")) and f:GetLeft() and f:GetTop() then
+        point, relPoint, x, y = "TOPLEFT", "BOTTOMLEFT", f:GetLeft(), f:GetTop()
+    end
     DB().livePoint = { point, relPoint, math.floor(x + 0.5), math.floor(y + 0.5) }
 end
 
@@ -384,14 +479,43 @@ local function GS(copper)
 end
 local function Money(copper) return (copper < 0 and "-" or "") .. Data.Money(math.abs(copper)) end
 
-local function Extended() return DB().liveView == "EXTENDED" end
-local function ShowRep() return DB().liveXPRep == "REP" end
--- the rows of a view, top to bottom
-local function RowIds()
-    if not Extended() then return { "session", "kills", "xp", "gold", "goldh" } end
-    return { "session", "combat", "kills", "quests", "xp", "xpq", "gold", "goldh", "goldraw", "items", "greys", "commons", "rares", "epics" }
+-- for the lists: in the setting "Show money as" with coins as big as the font; nothing that is
+-- 0 in front. short: no copper from 1 gold on
+local function Coins(copper, short)
+    copper = math.floor(copper + 0.5)
+    if copper < 0 then return "-" .. Coins(-copper, short) end
+    if short and copper >= 10000 then copper = copper - copper % 100 end
+    local style = Data.Get("money")
+    if style == "COINS" then
+        local text = Plain(ns.Safe(C_CurrencyInfo and C_CurrencyInfo.GetCoinTextureString or GetCoinTextureString, copper, Size()))
+        if type(text) == "string" and text ~= "" then return text end
+    end
+    local g, sv, c = math.floor(copper / 10000), math.floor(copper / 100) % 100, copper % 100
+    if g > 0 and style == "GOLD" then return g .. "g" end
+    local out = {}
+    if g > 0 then out[1] = g .. "g" end
+    if sv > 0 then out[#out + 1] = sv .. "s" end
+    if c > 0 or #out == 0 then out[#out + 1] = c .. "c" end
+    return table.concat(out, " ")
 end
-local MAX_ROWS = 14
+
+local function Tab() return DB().liveTab end
+local function Extended() return DB().liveTab == "SIMPLE" and DB().liveView == "EXTENDED" end
+local function ShowRep() return DB().liveXPRep == "REP" end
+-- the rows of a tab, top to bottom; a number: a line of the list
+local shownList = {}
+local function RowIds()
+    if TabList() then
+        local ids = Tab() == "LOOT" and { "loothead", "goldraw" } or { "killhead", "kills" }
+        for i = 1, math.min(#shownList, DB().liveItems) do ids[#ids + 1] = i end
+        if #shownList == 0 then ids[3] = "none" end
+        return ids
+    end
+    if not Extended() then return { "session", "xp", "xph", "gold", "goldh" } end
+    return { "session", "combat", "kills", "quests", "xp", "xph", "xpq", "gold", "goldh", "goldraw", "items", "greys", "commons", "rares", "epics" }
+end
+local MAX_LINES = 20
+local MAX_ROWS = 2 + MAX_LINES
 local PAIRS = { greys = { "Greys", "greyV" }, commons = { "Whites & Greens", "commonV" }, rares = { "Rares", "rareV" }, epics = { "Epics", "epicV" } }
 
 -- label, value of a row (t: the summary)
@@ -400,10 +524,18 @@ local function RowText(id, t)
     if id == "combat" then return "in Combat", Clock(t.fight) end
     if id == "kills" then return "Kills", Extended() and ("%s (%s elites)"):format(Num(t.kills), Num(t.elites)) or Num(t.kills) end
     if id == "quests" then return "Quests", Num(t.quests) end
+    if id == "loothead" then return "", Coins(t.gold, true) .. "  \194\183  " .. (t.dur >= 60 and Coins(t.gold / t.dur * 3600, true) or "-") .. "/h" end
+    if id == "killhead" then return "", Num(t.xp) .. " XP  \194\183  " .. (t.dur >= 60 and Num(t.xp / t.dur * 3600) or "-") .. "/h" end
+    if id == "none" then return Tab() == "LOOT" and "Nothing looted yet" or "Nothing killed yet", "" end
+    if id == "xph" then
+        local sum = ShowRep() and t.rep or t.xp
+        return ShowRep() and "Rep / Hr" or "XP / Hr", t.dur >= 60 and Num(sum / t.dur * 3600) or "-"
+    end
     if id == "xp" then return ShowRep() and "Rep" or "XP", Num(ShowRep() and t.rep or t.xp) end
     if id == "xpq" then return ShowRep() and "Rep from Quests" or "XP from Quests", Num(ShowRep() and t.repQ or t.xpQ) end
     if id == "gold" then return "Gold", GS(t.gold) end
     if id == "goldh" then return "Gold / Hr", t.dur >= 60 and GS(t.gold / t.dur * 3600) or "-" end
+    if id == "goldraw" and Tab() == "LOOT" then return "Raw gold", Coins(t.coins) end
     if id == "goldraw" then return "Gold (raw)", GS(t.coins) end
     if id == "items" then return "Items", Num(t.items) end
     local p = PAIRS[id]
@@ -414,7 +546,24 @@ local function RowTip(id)
     local t = Summary()
     local function Line(a, b) GameTooltip:AddDoubleLine(a, b, 1, 1, 1, 1, 1, 1) end
     local function Text(text, grey) local c = grey and 0.7 or 1 GameTooltip:AddLine(text, c, c, c, true) end
-    GameTooltip:AddLine(RowText(id, t), A[1], A[2], A[3])
+    if type(id) == "number" then
+        local e = shownList[id]
+        if not e then return end
+        if Tab() == "LOOT" then
+            if not (e.id and pcall(GameTooltip.SetHyperlink, GameTooltip, "item:" .. e.id)) then GameTooltip:AddLine(e.n or "?", 1, 1, 1) end
+            GameTooltip:AddLine(" ")
+            Line("Looted", Num(e.a))
+            if e.a > 0 then Line("Worth each", Coins(e.v / e.a)) end
+            Line("Worth", Coins(e.v))
+        else
+            GameTooltip:AddLine(e.key, A[1], A[2], A[3])
+            Line("Kills", Num(e.a))
+            Line("XP", Num(e.v))
+        end
+        return
+    end
+    if id == "none" then return end
+    GameTooltip:AddLine(id == "loothead" and "Gold" or id == "killhead" and "XP" or (RowText(id, t)), A[1], A[2], A[3])
     if id == "session" then
         Text("Since " .. date("%H:%M:%S", session.since))
         local names = {}
@@ -426,25 +575,25 @@ local function RowTip(id)
     elseif id == "combat" then Text("Time this character was in combat.")
     elseif id == "kills" then Text("NPCs killed by this character or its group. The group's kills count once.")
     elseif id == "quests" then Text("Quests turned in. One the team turned in together counts once.")
-    elseif id == "xp" or id == "xpq" then
+    elseif id == "xp" or id == "xpq" or id == "xph" or id == "killhead" then
         local all, kills, quests = t.xp, t.xpK, t.xpQ
-        if ShowRep() then all, kills, quests = t.rep, t.repK, t.repQ end
+        if ShowRep() and id ~= "killhead" then all, kills, quests = t.rep, t.repK, t.repQ end
         Line("from kills", Num(kills))
         Line("from quests", Num(quests))
         Line("other", Num(all - kills - quests))
         if t.dur >= 60 then Line("per hour", Num(all / t.dur * 3600)) end
-        Text("Click: show " .. (ShowRep() and "experience" or "reputation") .. ".", true)
-    elseif id == "gold" or id == "goldh" then
+        if id ~= "killhead" then Text("Click: show " .. (ShowRep() and "experience" or "reputation") .. ".", true) end
+    elseif id == "gold" or id == "goldh" or id == "loothead" then
         Line("coins looted", Money(t.coins))
         Line("quest rewards", Money(t.goldQ))
         if t.goldO ~= 0 then Line("trades and mail (not from the team)", Money(t.goldO)) end
         Line("items' worth", Money(t.itemV))
         if t.dur >= 60 then Line("per hour", Money(math.floor(t.gold / t.dur * 3600))) end
-        Text("Items count when they are looted: greys with their vendor price, others with Auctionator's price (else the vendor price). So selling them later isn't counted again.", true)
+        Text("Items count when they are looted: greys with their vendor price, others with Auctionator's price if it is higher. So selling them later isn't counted again.", true)
     elseif id == "goldraw" then Text("Only the coins looted: no quest rewards, no items.")
     elseif id == "items" then Text("Items looted, gathered, from chests and quest rewards.")
     elseif id == "greys" then Text("Grey items and their vendor price.")
-    else Text("The items and their worth: Auctionator's price when they were looted, else the vendor price.") end
+    else Text("The items and their worth: Auctionator's price when they were looted if it is higher than the vendor's.") end
 end
 
 local function FlatButton(text, onClick, tipTitle, tipText)
@@ -553,14 +702,43 @@ local function Build()
     f.sep:SetHeight(1)
     f.sep:SetColorTexture(A[1], A[2], A[3], 0.45)
 
-    -- simple / extended view, Session Details
+    -- the tabs
+    f.tabs = {}
+    for i, t in ipairs({ { "SIMPLE", "Simple" }, { "LOOT", "Loot" }, { "KILLS", "Kills" } }) do
+        local b = CreateFrame("Button", nil, f)
+        b.text = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        b.text:SetPoint("CENTER")
+        b.text:SetText(t[2])
+        b.under = b:CreateTexture(nil, "ARTWORK")
+        b.under:SetPoint("BOTTOMLEFT", 4, 0); b.under:SetPoint("BOTTOMRIGHT", -4, 0)
+        b.under:SetHeight(1)
+        b.under:SetColorTexture(A[1], A[2], A[3], 1)
+        function b:Paint(over)
+            local on = Tab() == t[1]
+            self.under:SetShown(on)
+            local c = (on or over) and 1 or 0.6
+            self.text:SetTextColor(c, c, c)
+        end
+        b:SetScript("OnClick", function()
+            if Tab() == t[1] then return end
+            DB().liveTab = t[1]
+            askedAt = nil   -- (the team's list)
+            Ask()
+            Live.RedrawLiveTracker(true, true)
+        end)
+        b:SetScript("OnEnter", function(self) self:Paint(true) end)
+        b:SetScript("OnLeave", function(self) self:Paint() end)
+        f.tabs[i] = b
+    end
+
+    -- simple / extended view; Details (at the right of the tabs)
     f.view = FlatButton("", function()
         DB().liveView = Extended() and "SIMPLE" or "EXTENDED"
         Layout()
         Live.RedrawLiveTracker(true)
     end, function() return Extended() and "Simple view" or "Extended view" end,
-        function() return Extended() and "Session, kills, XP (or reputation) and gold." or
-            "Also time in combat, elites, quests, XP / reputation from quests, items, greys, rares and epics with their worth." end)
+        function() return Extended() and "Session, XP (or reputation) and gold." or
+            "Also time in combat, kills, quests, XP / reputation from quests, items, greys, rares and epics with their worth." end)
     f.details = FlatButton("Details", function() Next.ShowSession() end,
         "Details", "Opens the Live Feed: every item, coin, experience and reputation, when it came and from where.")
 
@@ -574,17 +752,24 @@ local function Build()
         r.l:SetWordWrap(false)
         r.v:SetJustifyH("RIGHT")
         r.v:SetWordWrap(false)
-        r.l:SetPoint("LEFT")
         r.v:SetPoint("RIGHT")
+        -- a line of a list: icon, name, count
+        r.icon = r:CreateTexture(nil, "ARTWORK")
+        r.icon:SetPoint("LEFT")
+        r.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+        r.n = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        r.n:SetPoint("LEFT", r.l, "RIGHT", 3, 0)
+        r.n:SetTextColor(0.6, 0.6, 0.6)
         r:RegisterForClicks("LeftButtonUp")
         r:SetScript("OnClick", function(self)
-            if self.id == "xp" or self.id == "xpq" then
+            if self.id == "xp" or self.id == "xpq" or self.id == "xph" then
                 DB().liveXPRep = ShowRep() and "XP" or "REP"
                 Live.RedrawLiveTracker(true)
                 if GameTooltip:IsOwned(self) then self:GetScript("OnEnter")(self) end
             end
         end)
         r:SetScript("OnEnter", function(self)
+            if self.id == "none" then return end
             GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
             GameTooltip:ClearLines()
             RowTip(self.id)
@@ -706,13 +891,14 @@ DoLayout = function()
     local size = Size()
     local h = size + 3
     Font(f.title, 1, true)
-    for _, r in ipairs(rows) do Font(r.l) Font(r.v) end
+    for _, r in ipairs(rows) do Font(r.l) Font(r.v) Font(r.n) end
+    for _, b in ipairs(f.tabs) do Font(b.text) b:Paint() end
     Font(f.close.text)
     Font(f.view.text, 0.9)
     Font(f.details.text, 0.9)
     local hdrH = Paint()
 
-    local width = math.floor(size * (Extended() and 19 or 15))
+    local width = math.floor(size * (TabList() and 26 or Extended() and 19 or 15))
     if Docked() and Wide() then
         local meter = MeterFrame()
         local mw = (meter:GetWidth() or 0) * (meter:GetEffectiveScale() or 1) / (f:GetEffectiveScale() or 1)
@@ -747,19 +933,29 @@ DoLayout = function()
     f.title:SetPoint("RIGHT", f.new, "LEFT", -2, 0)
     f.title:SetJustifyH("LEFT")
 
-    -- the two buttons under the title
+    -- the tabs under the title, "Details" at their right
+    local tabW = (width - PAD * 2) / (#f.tabs + 1)
+    for i, b in ipairs(f.tabs) do
+        b:ClearAllPoints()
+        b:SetPoint("TOPLEFT", PAD + (i - 1) * tabW, y)
+        b:SetSize(tabW, h + 2)
+    end
+    f.details:ClearAllPoints()
+    f.details:SetPoint("TOPRIGHT", -PAD, y)
+    f.details:SetSize(tabW, h + 2)
+    y = y - (h + 2) - 4
+
+    -- the simple / extended view of the tab Simple
+    f.view:SetShown(not TabList())
     f.view.text:SetText(Extended() and "Simple view" or "Extended view")
     f.view:ClearAllPoints()
     f.view:SetPoint("TOPLEFT", PAD, y)
-    f.view:SetPoint("TOPRIGHT", f, "TOP", -1, y)
+    f.view:SetPoint("TOPRIGHT", -PAD, y)
     f.view:SetHeight(h + 2)
-    f.details:ClearAllPoints()
-    f.details:SetPoint("TOPLEFT", f, "TOP", 1, y)
-    f.details:SetPoint("TOPRIGHT", -PAD, y)
-    f.details:SetHeight(h + 2)
-    y = y - (h + 2) - 4
+    if not TabList() then y = y - (h + 2) - 4 end
 
     local ids = RowIds()
+    f.rowCount = #ids
     for i, r in ipairs(rows) do
         r:ClearAllPoints()
         r.id = ids[i]
@@ -767,8 +963,23 @@ DoLayout = function()
             r:SetPoint("TOPLEFT", PAD, y)
             r:SetPoint("TOPRIGHT", -PAD, y)
             r:SetHeight(h)
-            r.l:SetWidth(math.floor((width - PAD * 2) * 0.48))
-            r.v:SetWidth(math.floor((width - PAD * 2) * 0.52))
+            r.width = width - PAD * 2
+            local line, head = type(r.id) == "number", r.id == "loothead" or r.id == "killhead" or r.id == "none"
+            local icon = line and Tab() == "LOOT"
+            r.icon:SetShown(icon)
+            r.icon:SetSize(size + 1, size + 1)
+            r.n:SetShown(line)
+            r.l:ClearAllPoints()
+            r.l:SetPoint("LEFT", icon and size + 5 or 0, 0)
+            r.indent = icon and size + 5 or 0
+            if line then r.v:SetWidth(0)   -- (each line: LineText)
+            elseif head then
+                r.l:SetWidth(r.id == "none" and r.width or 1)
+                r.v:SetWidth(r.id == "none" and 1 or r.width)
+            else
+                r.l:SetWidth(math.floor(r.width * 0.48))
+                r.v:SetWidth(math.floor(r.width * 0.52))
+            end
             r:Show()
             y = y - h
         else
@@ -783,16 +994,46 @@ DoLayout = function()
 end
 
 
+-- a line of a list: the name gets what the count and the value leave
+local function LineText(r)
+    local e = shownList[r.id]
+    if not e then return end
+    local loot = Tab() == "LOOT"
+    r.v:SetText(loot and Coins(e.v) or e.v > 0 and Num(e.v) or "")
+    r.n:SetText("x" .. Num(e.a))
+    local name = e.n or e.key
+    if loot then
+        local info = C_Item and C_Item.GetItemInfo
+        if not (e.n and e.q) and info and e.id then
+            local n, _, q = ns.Safe(info, e.id)
+            name, e.q = e.n or n or "Item " .. e.id, e.q or q
+        end
+        local c = ITEM_QUALITY_COLORS and ITEM_QUALITY_COLORS[e.q or 1]
+        r.l:SetTextColor(c and c.r or 1, c and c.g or 1, c and c.b or 1)
+        r.icon:SetTexture(e.id and ns.Safe(C_Item and C_Item.GetItemIconByID or GetItemIcon, e.id) or "Interface\\Icons\\INV_Misc_QuestionMark")
+    else r.l:SetTextColor(1, 1, 1) end
+    r.l:SetWidth(0)
+    r.l:SetText(name)
+    local room = r.width - r.indent - (r.v:GetStringWidth() or 0) - (r.n:GetStringWidth() or 0) - 9
+    r.l:SetWidth(math.max(10, math.min((r.l:GetStringWidth() or 0) + 1, room)))
+end
+
 local lastDraw = 0
-function Live.RedrawLiveTracker(now)
+-- layout: another tab, everything is placed again
+function Live.RedrawLiveTracker(now, layout)
     if not (f and f:IsShown()) then return end
     if not now and GetTime() - lastDraw < 1 then return end
     lastDraw, Live.dirty = GetTime(), false
     local t = Summary()
+    local which = TabList()
+    shownList = which and List(which) or {}
+    if layout or #RowIds() ~= f.rowCount then Layout() end
     f.title:SetText("MMT Live Statistics" .. (#t.chars > 1 and " |cff999999(team)|r" or ""))
     for _, r in ipairs(rows) do
-        if r.id then
+        if type(r.id) == "number" then LineText(r)
+        elseif r.id then
             local label, value = RowText(r.id, t)
+            r.l:SetTextColor(0.75, 0.75, 0.75)
             r.l:SetText(label)
             r.v:SetText(value)
         end
@@ -844,7 +1085,15 @@ function Live.UpdateLiveTracker()
     end
     f:Show()
     Layout()
-    Live.RedrawLiveTracker(true)
+    -- (a place saved before the lists: held in the middle, it would grow both ways)
+    local p = DB().livePoint
+    if not meter and type(p) == "table" and not (p[1]:find("TOP") or p[1]:find("BOTTOM")) and f:GetLeft() then
+        SavePoint()
+        p = DB().livePoint
+        f:ClearAllPoints()
+        f:SetPoint(p[1], UIParent, p[2], p[3], p[4])
+    end
+    Live.RedrawLiveTracker(true, true)
 end
 
 
@@ -890,12 +1139,14 @@ Next.AddTab("stats", { key = "settings", title = "Settings", desc = "The live wi
     local function Bind(key) return Kit.Bind(DB, key, Live.UpdateLiveTracker) end
     local t, c = Kit.GroupTile(b, { title = "MMT Live Statistics", icon = "Interface\\Icons\\INV_Misc_PocketWatch_01", w = w })
     local on = function() return DB().liveTracker end
-    c:Check("Show the live window", on, Live.Show, "A small window with what the running session brought: time, kills, XP or reputation, gold per hour and more. It works with the settings window closed.")
+    c:Check("Show the live window", on, Live.Show, "A small window with what the running session brought: time, XP or reputation, gold per hour, and in its own tabs the items looted and the NPCs killed. It works with the settings window closed.")
     c:Depends(on)
     local get, set = Bind("liveTeam")
     c:Check("Count the whole team", get, set, "Adds up the team members in your group. With somebody else in the group it counts only this character.")
     get, set = Bind("liveView")
-    c:Option({ label = "View", choice = { get = get, set = set, list = { { value = "SIMPLE", text = "Simple" }, { value = "EXTENDED", text = "Extended" } } } })
+    c:Option({ label = "View in the Simple tab", choice = { get = get, set = set, list = { { value = "SIMPLE", text = "Simple" }, { value = "EXTENDED", text = "Extended" } } } })
+    get, set = Bind("liveItems")
+    c:Option({ label = "Lines in Loot and Kills", tip = "How many items or NPCs these tabs list at most.", number = { get = get, set = set, min = 5, max = MAX_LINES } })
     get, set = Bind("liveLocked")
     c:Check("Lock its position", get, set, "Unlocked, drag the window to move it.")
     local own = function() return not MeterLook(), "It has the look of the damage meter now." end
