@@ -591,12 +591,14 @@ function Stats.AddToTooltip(tip, data)
     local name = TipNpc(tip, data)
     if not name then return end
     local total, kills, coins, list = Stats.NpcTip(name)
-    if total < TIP_KILLS then return end
-    tip:AddDoubleLine("Killed", total .. " times", 0.6, 0.6, 0.6, 1, 1, 1)
-    if kills < TIP_KILLS then
-        tip:AddLine(("Loot is shown from %d recorded kills (%d so far)"):format(TIP_KILLS, kills), 0.5, 0.5, 0.5)
-    else
-        if coins then tip:AddDoubleLine("Money (average)", Money(math.floor(coins + 0.5)), 1, 0.82, 0, 1, 1, 1) end
+    if total < 1 then return end
+    -- a block of its own: a blank line around it, the kills as its title, the loot indented
+    tip:AddLine(" ")
+    tip:AddDoubleLine("Killed", total == 1 and "once" or total .. " times", A[1], A[2], A[3], A[1], A[2], A[3])
+    if total >= TIP_KILLS and kills < TIP_KILLS then
+        tip:AddLine(("  Loot is shown from %d recorded kills (%d so far)"):format(TIP_KILLS, kills), 0.5, 0.5, 0.5)
+    elseif total >= TIP_KILLS then
+        if coins then tip:AddDoubleLine("  Money (average)", Money(math.floor(coins + 0.5)), 1, 0.82, 0, 1, 1, 1) end
         for i = 1, math.min(#list, S().tipItems) do
             local e = list[i]
             local n, q = e.n, e.q
@@ -606,9 +608,10 @@ function Stats.AddToTooltip(tip, data)
             end
             local c = ITEM_QUALITY_COLORS and ITEM_QUALITY_COLORS[q or 1]
             local pct = math.min(100, e.times / kills * 100)
-            tip:AddDoubleLine(n or "Item " .. e.id, (pct < 10 and pct % 1 ~= 0 and "%.1f%%" or "%.0f%%"):format(pct), c and c.r or 1, c and c.g or 1, c and c.b or 1, 1, 1, 1)
+            tip:AddDoubleLine("  " .. (n or "Item " .. e.id), (pct < 10 and pct % 1 ~= 0 and "%.1f%%" or "%.0f%%"):format(pct), c and c.r or 1, c and c.g or 1, c and c.b or 1, 1, 1, 1)
         end
     end
+    tip:AddLine(" ")   -- (quest addons add their lines below)
     tip:Show()   -- (its size)
 end
 if TooltipDataProcessor and TooltipDataProcessor.AddTooltipPostCall and Enum and Enum.TooltipDataType and Enum.TooltipDataType.Unit then
