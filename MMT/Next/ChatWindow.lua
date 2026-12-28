@@ -53,7 +53,13 @@ local COLOR = { QUEST = "SYSTEM", XP = "COMBAT_XP_GAIN", REP = "COMBAT_FACTION_C
     SKILL = "SKILL", ITEMS = "LOOT" }
 
 local DEFAULTS = { on = false, tab = "self", locked = false, font = "Friz Quadrata", size = 12, align = "LEFT", stamp = true, alpha = 0.6,
-    w = 430, h = 200, log = true, raw = true, restore = 150 }
+    w = 430, h = 200, log = true, raw = true, restore = 150, short = true, shortHUF = true }
+-- short names of the channels, HUF's defaults (%d: the number of General, Trade, ...); own ones: MMTDB.next.chat.names
+local SHORT = {
+    { "CHANNEL", "General, Trade, ... (%d: number)", "%d" }, { "SAY", "Say", "S" }, { "YELL", "Yell", "Y" }, { "WHISPER", "Whisper", "W" },
+    { "GUILD", "Guild", "G" }, { "OFFICER", "Officer", "GO" }, { "PARTY", "Party", "P" }, { "PARTY_LEADER", "Party Leader", "PL" },
+    { "RAID", "Raid", "R" }, { "RAID_LEADER", "Raid Leader", "RL" }, { "RAID_WARNING", "Raid Warning", "RW" },
+}
 local function DB()
     MMTDB.next = MMTDB.next or {}
     local d = MMTDB.next.chat
@@ -73,6 +79,11 @@ local function DB()
         d.self.ITEMS, d.team.ITEMS = true, true
     end
     if d.v == 2 then d.v = 3 d.restore = d.restore or DEFAULTS.restore end
+    if d.v == 3 then d.v = 4 d.short, d.shortHUF = true, true end
+    if not d.names then
+        d.names = {}
+        for _, s in ipairs(SHORT) do d.names[s[1]] = s[3] end
+    end
     return d
 end
 local function Wants(tab, kind) return DB()[tab][kind] == true end
@@ -196,6 +207,53 @@ local function ShownIn(line)   -- "S", "T", "ST" or ""
     return ((not line.who and Wants("self", line.kind)) and "S" or "") .. (Wants("team", line.kind) and "T" or "")
 end
 
+-- short channel names: "[Party] [Name]: " -> "[P] [Name]: ", "[Name] says: " -> "[S] [Name]: ".
+-- Lines are kept and logged with the game's wording and shortened when drawn. HUF's names
+-- (its chat settings) are used while HUF is loaded and "shortHUF" is on.
+local LABEL = { SAY = "%s says: ", YELL = "%s yells: ", WHISPER = "%s whispers: ", WHISPER_INFORM = "To %s: ", BN_WHISPER = "%s whispers: ",
+    BN_WHISPER_INFORM = "To %s: ", EMOTE = "%s " }
+local SPOKEN = { SAY = { "SAY" }, YELL = { "YELL" }, WHISPER = { "WHISPER", "WHISPER_INFORM" }, BN_WHISPER = { "BN_WHISPER", "BN_WHISPER_INFORM" } }
+local function Template(event)
+    local fmt = _G["CHAT_" .. event .. "_GET"]
+    return type(fmt) == "string" and fmt or LABEL[event] or "%s: "
+end
+local function HUFNames()
+    local db = _G.HUF and type(_G.HUF.db) == "table" and _G.HUF.db.chat
+    return type(db) == "table" and type(db.abbr) == "table" and db.abbr or nil
+end
+local function ShortName(kind)   -- nil: not shortened
+    local d = DB()
+    if not d.short then return nil end
+    local s = ((d.shortHUF and HUFNames()) or d.names)[kind == "BN_WHISPER" and "WHISPER" or kind]
+    return type(s) == "string" and s ~= "" and s or nil
+end
+local function Shorten(kind, text)
+    local short = ShortName(kind)
+    if not short then return text end
+    if kind == "CHANNEL" then
+        local num, rest = text:match("^%[(%d+)[^%]]*%](.*)$")
+        return num and "[" .. short:gsub("%%d", num) .. "]" .. rest or text
+    end
+    if not SPOKEN[kind] then   -- the game's "[Party]", with or without its link
+        local link, rest = text:match("^(|Hchannel:.-|h)%[.-%]|h(.*)$")
+        if link then return link .. "[" .. short .. "]|h" .. rest end
+        rest = text:match("^%[[^%]]*%](.*)$")
+        return rest and "[" .. short .. "]" .. rest or text
+    end
+    for _, event in ipairs(SPOKEN[kind]) do
+        local before, after = Template(event):match("^(.-)%%s(.*)$")
+        if before and text:sub(1, #before) == before then
+            local rest = text:sub(#before + 1)
+            local _, stop = rest:find("^|H.-|h.-|h")
+            if not stop then _, stop = rest:find("^%[[^%]]*%]") end
+            if stop and rest:sub(stop + 1, stop + #after) == after then
+                return "[" .. short .. "] " .. before .. rest:sub(1, stop) .. ": " .. rest:sub(stop + #after + 1)
+            end
+        end
+    end
+    return text
+end
+
 local function Draw(tab, line)
     local m = f and f.msg[tab]
     if not m then return end
@@ -210,6 +268,7 @@ local function Draw(tab, line)
         return
     end
     local text = Money(line.text)
+    if line.chat then text = Shorten(line.kind, text) end
     if tab == "team" and not line.chat then
         local key = line.who or ns.PlayerFull()
         text = ("|cff999999[|r%s|cff999999]|r %s"):format(Chat.Name(key), text)
@@ -533,9 +592,6 @@ ns.Listen("MMT_RELAY", function(text) Add("WHISPER", text, nil, true) end)
 ---------------------------------------------------------------------------
 -- Chat channels
 ---------------------------------------------------------------------------
-local LABEL = { SAY = "%s says: ", YELL = "%s yells: ", WHISPER = "%s whispers: ", WHISPER_INFORM = "To %s: ", BN_WHISPER = "%s whispers: ",
-    BN_WHISPER_INFORM = "To %s: ", EMOTE = "%s " }
-
 local function Sender(name, guid, bn)
     if ns.IsSecret(name) then return name end
     if type(name) ~= "string" or name == "" then return "?" end
@@ -585,11 +641,17 @@ local function OnChat(kind, event, text, name, _, channel, _, _, _, _, _, _, _, 
     end
     if kind == "SYSTEM" or event == "TEXT_EMOTE" then Add(kind, text, nil, true, event) return end
     -- the game's own wording ("[Party] %s: ")
-    local fmt = _G["CHAT_" .. event .. "_GET"]
+    local fmt = Template(event)
     if event == "CHANNEL" then
         fmt = "%s: "
         if not ns.IsSecret(channel) and type(channel) == "string" then fmt = ("[%s] "):format((channel:gsub("%%", "%%%%"))) .. fmt end
-    elseif type(fmt) ~= "string" then fmt = LABEL[event] or "%s: " end
+    end
+    -- (a hidden line can't be shortened later: its beginning is short from the start)
+    if secret or ns.IsSecret(name) then
+        local head = fmt:gsub("%%s", "[%%s]")
+        local s = Shorten(kind, head)
+        if s ~= head then fmt = s:gsub("%[%%s%]", "%%s") end
+    end
     -- a hidden text or name: joined by the game if it lets us, else the text alone
     local ok, line = pcall(function() return ("%s%s"):format(fmt:format(Sender(name, guid, kind == "BN_WHISPER")), text) end)
     if not ok then line = text end   -- (no "ok and line": a hidden value can't be tested)
@@ -842,4 +904,28 @@ Next.AddTab("chat", { key = "window", title = "Chat Window", desc = "A chat wind
         return n == 0 and "Nothing saved yet" or ("%s %s of %s, kept for %d days"):format(Num(n), n == 1 and "line" or "lines", Many(days, "day"), LOG_DAYS)
     end)
     Kit.Stack({ { t, t2 }, { t3, t4, t5 } })
+end })
+
+Next.AddTab("chat", { key = "names", title = "Channel Names", desc = "Short names for the chat channels: [Party] becomes [P], \"Name says:\" becomes [S] Name:", build = function(b)
+    local w = Kit.TileW(2)
+    local t, c = Kit.GroupTile(b, { title = "Short channel names", icon = "Interface\\Icons\\INV_Misc_Note_01", w = w })
+    local get, set = Kit.Bind(DB, "short", Redraw)
+    c:Check("Shorten channel names", get, set)
+    c:Depends(function() return DB().short, "Only with \"Shorten channel names\" on." end, true)
+    get, set = Kit.Bind(DB, "shortHUF", Redraw)
+    c:Option({ label = "Use HUF's names", tip = "The short names set in HUF under Chat > Lines. Without HUF, the names on the right are used.", get = get, set = set,
+        when = function() return HUFNames() ~= nil, "HUF is not loaded." end })
+
+    local t2, n = Kit.GroupTile(b, { title = "Names", icon = "Interface\\Icons\\INV_Inscription_Tradeskill01", x = Kit.TileX(2, 2), w = w })
+    n:Depends(function()
+        if not DB().short then return false, "Only with \"Shorten channel names\" on." end
+        return not (DB().shortHUF and HUFNames()), "HUF's names are used. Change them in HUF under Chat > Lines."
+    end)
+    for _, s in ipairs(SHORT) do
+        local key = s[1]
+        n:Option({ label = s[2], tip = "Empty: the game's own wording.", text = { max = 12,
+            get = function() local h = DB().shortHUF and HUFNames() return (h or DB().names)[key] or "" end,
+            set = function(v) DB().names[key] = (v:gsub("[|%[%]]", "")) Redraw() end } })
+    end
+    Kit.Stack({ { t }, { t2 } })
 end })

@@ -177,6 +177,7 @@ Kit.Money = Money
 --       choice = { get =, set =, list = { { value =, text = }, ... } or a function, width = },
 --       multi  = { list =, isOn = function(value), toggle = function(value), width = },  several choices
 --       color  = { get =, set = },
+--       text   = { get =, set =, width =, max = letters },   a short text to type
 --       money  = { get =, set = },            copper
 --       key    = "BINDING_NAME",              a key binding
 --       button = { text =, onClick =, width = },
@@ -198,6 +199,20 @@ function Kit.Option(parent, width, o)
     elseif o.multi then
         valueW = o.multi.width or CHOICE_W
         value = UI.MultiDropdown(row, valueW, "", o.multi.list, o.multi.isOn, o.multi.toggle)
+    elseif o.text then
+        valueW = o.text.width or BOX_W
+        value = UI.EditBox(row, valueW, "")
+        value:SetJustifyH("CENTER")
+        value:SetTextInsets(2, 2, 0, 0)
+        value:SetMaxLetters(o.text.max or 20)
+        local e = value
+        e.Refresh = function() if not e:HasFocus() then e:SetText(o.text.get() or "") e.UpdatePlaceholder() end end
+        e:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
+        e:SetScript("OnEditFocusLost", function(self)
+            local new = ns.Trim(self:GetText())
+            if new ~= (o.text.get() or "") then o.text.set(new) ns.Refresh() end
+            e.Refresh()
+        end)
     elseif o.color then
         valueW = COLOR_W
         value = UI.Color(row, valueW, "", o.color.get, o.color.set)
