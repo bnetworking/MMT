@@ -13,7 +13,8 @@ local W, ROW_H = Next.PAGE_W, 20
 local WHITE, GREY, MUTED = { 1, 1, 1 }, { 0.5, 0.5, 0.5 }, Kit.MUTED
 local Money = Data.Money
 
-local PICK = { scope = "CHAR", accounts = "ALL", gold = "OVERVIEW", guildBank = false, kind = "ALL", zone = "ALL", zones = "ZONES", junk = true, prof = "ALL", lootOf = "OWN" }
+local PICK = { scope = "CHAR", accounts = "ALL", gold = "OVERVIEW", guildBank = false, kind = "ALL", zone = "ALL", zones = "ZONES", junk = true, prof = "ALL", lootOf = "OWN",
+    tipLoot = false, tipItems = 5 }   -- (the tooltip of an NPC, below: tab Settings)
 local function S()
     MMTDB.next = MMTDB.next or {}
     MMTDB.next.stats = MMTDB.next.stats or {}
@@ -568,3 +569,48 @@ end }, function(b)
     end
     b.list:Fill(rows, "No skill-ups recorded yet.")
 end)
+
+---------------------------------------------------------------------------
+-- The tooltip of an NPC: how often it was killed, its coins and the items it dropped most often
+-- (option "Update tooltip with loot data", this account's characters)
+---------------------------------------------------------------------------
+local TIP_KILLS = 15   -- fewer kills say little about a drop chance
+local function Plain(v) if v == nil or ns.IsSecret(v) then return nil end return v end
+-- the name the ledger knows it by; nil: not an NPC, or hidden by the game
+local function TipNpc(tip, data)
+    local _, unit = ns.Safe(tip.GetUnit, tip)
+    unit = Plain(unit)
+    local guid = Plain(type(data) == "table" and data.guid or nil) or unit and Plain(ns.Safe(UnitGUID, unit))
+    if type(guid) ~= "string" then return nil end
+    local kind, id = guid:match("^(%a+)%-%d+%-%d+%-%d+%-%d+%-(%d+)%-")
+    if kind ~= "Creature" and kind ~= "Vehicle" then return nil end
+    return unit and Plain(ns.Safe(UnitName, unit)) or ns.NpcName(id)
+end
+function Stats.AddToTooltip(tip, data)
+    if tip ~= GameTooltip or not (ns.ready and MMTDB) or not S().tipLoot then return end
+    local name = TipNpc(tip, data)
+    if not name then return end
+    local total, kills, coins, list = Stats.NpcTip(name)
+    if total < TIP_KILLS then return end
+    tip:AddDoubleLine("Killed", total .. " times", 0.6, 0.6, 0.6, 1, 1, 1)
+    if kills < TIP_KILLS then
+        tip:AddLine(("Loot is shown from %d recorded kills (%d so far)"):format(TIP_KILLS, kills), 0.5, 0.5, 0.5)
+    else
+        if coins then tip:AddDoubleLine("Money (average)", Money(math.floor(coins + 0.5)), 1, 0.82, 0, 1, 1, 1) end
+        for i = 1, math.min(#list, S().tipItems) do
+            local e = list[i]
+            local n, q = e.n, e.q
+            if not n and C_Item and C_Item.GetItemInfo then
+                local _
+                n, _, q = ns.Safe(C_Item.GetItemInfo, e.id)
+            end
+            local c = ITEM_QUALITY_COLORS and ITEM_QUALITY_COLORS[q or 1]
+            local pct = math.min(100, e.times / kills * 100)
+            tip:AddDoubleLine(n or "Item " .. e.id, (pct < 10 and pct % 1 ~= 0 and "%.1f%%" or "%.0f%%"):format(pct), c and c.r or 1, c and c.g or 1, c and c.b or 1, 1, 1, 1)
+        end
+    end
+    tip:Show()   -- (its size)
+end
+if TooltipDataProcessor and TooltipDataProcessor.AddTooltipPostCall and Enum and Enum.TooltipDataType and Enum.TooltipDataType.Unit then
+    TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Unit, function(tip, data) ns.Safe(Stats.AddToTooltip, tip, data) end)
+end

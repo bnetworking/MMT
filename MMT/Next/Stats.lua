@@ -377,6 +377,34 @@ function Stats.NpcLoot(scope, name)
     end)
     return kills, old, list
 end
+-- for the tooltip (looked up directly, it is asked for again and again): all kills of this
+-- account's characters, those with their loot recorded, the average coins of a corpse that had
+-- some (nil: none), { { id, times, n, q }, ... } the items most often dropped first
+function Stats.NpcTip(name)
+    local total, kills, m, mt, by, list = 0, 0, 0, 0, {}, {}
+    for _, key in ipairs(Scoped("ACCOUNT")) do
+        local l = Life(key)
+        total = total + N(T(l.npc)[name])
+        local x = T(T(l.nl)[name])   -- (not the old Statistics' loot: the kills it came from aren't known)
+        kills, m, mt = kills + N(x.k), m + N(x.m), mt + N(x.mt)
+        for id, n in pairs(T(x.i)) do
+            local e = by[id]
+            if not e then
+                local it = T(T(Ledger.DB().items)[id])
+                e = { id = id, n = it.n, q = it.q, times = 0 }
+                by[id] = e
+                list[#list + 1] = e
+            end
+            e.times = e.times + math.floor(n / 1e6)
+        end
+    end
+    table.sort(list, function(a, b)
+        if a.times ~= b.times then return a.times > b.times end
+        if N(a.q) ~= N(b.q) then return N(a.q) > N(b.q) end
+        return a.id < b.id
+    end)
+    return total, kills, mt > 0 and m / mt or nil, list
+end
 -- where an NPC was killed: all its kills, { { n = zone, a = kills or nil, inst = is an instance }, ... }
 -- most first (fewer than all kills: the oldest have no zone)
 function Stats.NpcZones(scope, name)
