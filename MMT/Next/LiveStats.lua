@@ -1032,13 +1032,26 @@ end
 
 
 -- a line of a list: the name gets what the count and the value leave
-local function LineText(r)
+local function LineText(r, countW)
     local e = shownList[r.id]
     if not e then return end
     local loot = Tab() == "LOOT"
     r.v:SetText("")
     local used = PutValue(r, loot and Coins(e.v) or { e.v > 0 and Num(e.v) or "" })
-    r.n:SetText("x" .. Num(e.a))
+    -- Loot: "18x [Gromsblood]", the counts in a column of their own; Kills: "Boar x12"
+    r.n:ClearAllPoints()
+    r.l:ClearAllPoints()
+    if loot then
+        r.n:SetPoint("LEFT", r.indent, 0)
+        r.n:SetWidth(countW)
+        r.n:SetJustifyH("RIGHT")
+        r.l:SetPoint("LEFT", r.indent + countW + 4, 0)
+    else
+        r.l:SetPoint("LEFT", r.indent, 0)
+        r.n:SetPoint("LEFT", r.l, "RIGHT", 3, 0)
+        r.n:SetWidth(0)
+    end
+    r.n:SetText(loot and Num(e.a) .. "x" or "x" .. Num(e.a))
     local name = e.n or e.key
     if loot then
         local info = C_Item and C_Item.GetItemInfo
@@ -1051,8 +1064,8 @@ local function LineText(r)
         r.icon:SetTexture(e.id and ns.Safe(C_Item and C_Item.GetItemIconByID or GetItemIcon, e.id) or "Interface\\Icons\\INV_Misc_QuestionMark")
     else r.l:SetTextColor(1, 1, 1) end
     r.l:SetWidth(0)
-    r.l:SetText(name)
-    local room = r.width - r.indent - used - (r.n:GetStringWidth() or 0) - 9
+    r.l:SetText(loot and "[" .. name .. "]" or name)
+    local room = r.width - r.indent - used - (loot and countW or r.n:GetStringWidth() or 0) - 9
     r.l:SetWidth(math.max(10, math.min((r.l:GetStringWidth() or 0) + 1, room)))
 end
 
@@ -1067,8 +1080,19 @@ function Live.RedrawLiveTracker(now, layout)
     shownList = which and List(which) or {}
     if layout or #RowIds() ~= f.rowCount then Layout() end
     f.title:SetText("MMT Live Statistics" .. (#t.chars > 1 and " |cff999999(team)|r" or ""))
+    local countW = 0   -- (the widest count of the list)
+    if which == "I" then
+        for _, r in ipairs(rows) do
+            local e = type(r.id) == "number" and shownList[r.id]
+            if e then
+                r.n:SetWidth(0)
+                r.n:SetText(Num(e.a) .. "x")
+                countW = math.max(countW, math.ceil(r.n:GetStringWidth() or 0) + 1)
+            end
+        end
+    end
     for _, r in ipairs(rows) do
-        if type(r.id) == "number" then LineText(r)
+        if type(r.id) == "number" then LineText(r, countW)
         elseif r.id then
             local label, value = RowText(r.id, t)
             r.l:SetTextColor(0.75, 0.75, 0.75)
