@@ -507,7 +507,13 @@ ns.On("PLAYER_INTERACTION_MANAGER_FRAME_HIDE", function(kind)
     local ctx = INTERACTION[kind]
     if ctx then open[ctx] = nil closedAt[ctx] = GetTime() end
 end)
-if RepairAllItems then hooksecurefunc("RepairAllItems", function() Hint("repair") end) end
+-- (its cost: the money can be told in one with what was just sold - Ledger.repair)
+if RepairAllItems then hooksecurefunc("RepairAllItems", function(guild)
+    if Plain(guild) == true then return end   -- (the guild bank pays)
+    Hint("repair")
+    local cost = tonumber(Plain((Safe(GetRepairAllCost)))) or 0
+    Ledger.repair = cost > 0 and { cost = cost, t = GetTime() } or nil
+end) end
 
 local ShareMoney, ShareTold, OtherMoney, LooterMoney, TeamItemSource, TeamItemLater   -- (below: a group's looted coins / items, Team loot)
 
@@ -1031,6 +1037,15 @@ ns.On("PLAYER_MONEY", function()
         -- their share without a loot window ("Your share of the loot is ...")
         local share = delta > 0 and (st == "other" or st == "loot") and not d and ShareMoney and ShareMoney()
         if share then st, d, n = "corpse", "share", nil end
+        -- repaired and sold told as one sum: both on their own (the positive case: Flush)
+        local rep, sold = Ledger.repair, nil
+        if st == "repair" and rep and GetTime() - rep.t < 10 then
+            if rep.cost + delta > 0 then
+                sold = rep.cost + delta
+                delta = -rep.cost
+            end
+            Ledger.repair = nil
+        end
         local fields = { k = "money", st = st, a = delta, n = n, s = src, d = d }
         -- money taken from a mail: its mail's details (auction sold / outbid, the sender);
         -- several mails' money told at once: one event per mail
@@ -1052,6 +1067,10 @@ ns.On("PLAYER_MONEY", function()
             if e and not share and (st == "other" or st == "loot") and not d and delta > 0 and OtherMoney then OtherMoney(e) end
             if e and not share and (st == "corpse" or st == "loot") and not d and delta > 0 and LooterMoney then LooterMoney(e) end
             if e and st == "vendor" and VendorMoney then VendorMoney(e) end
+            if sold then
+                local s = Ledger.Add({ k = "money", st = "vendor", a = sold, n = n, d = "sold" })
+                if s and VendorMoney then VendorMoney(s) end
+            end
             if e and st == "auction" and d == "deposit" and AuctionDeposit then AuctionDeposit(e) end
         end
     end
@@ -1640,11 +1659,76 @@ local function Bags()
     end
     return out
 end
+-- Which sold items a sum of money was for. Sold quickly, the game tells the money of several
+-- items at once, and in another order than the items leave the bags: so they are matched by
+-- the vendor's prices, not by their order.
+--   moneys = { { a }, ... }; items = { { w = its vendor price for all pieces or nil }, ... }
+--   final: nothing more is coming. Sets x.m on the items and x.used on the moneys.
+function Ledger.MatchSales(moneys, items, final)
+    -- items left (known prices, 14 at most) that add up to the sum exactly, the fewest
+    local function Subset(sum)
+        local list = {}
+        for _, it in ipairs(items) do if not it.m and it.w and it.w > 0 and #list < 14 then list[#list + 1] = it end end
+        local function Try(from, rest, count, out)
+            if count == 0 then return rest == 0 end
+            for i = from, #list - count + 1 do
+                if list[i].w <= rest then
+                    out[count] = list[i]
+                    if Try(i + 1, rest - list[i].w, count - 1, out) then return true end
+                end
+            end
+            return false
+        end
+        for count = 1, #list do
+            local out = {}
+            if Try(1, sum, count, out) then return out end
+        end
+    end
+    Ledger.SalesSubset = Subset
+    for pass = 1, 2 do   -- single items first
+        for _, mo in ipairs(moneys) do
+            if not mo.used then
+                if pass == 1 then
+                    for _, it in ipairs(items) do if not it.m and it.w == mo.a then it.m, mo.used = it.w, true break end end
+                else
+                    local set = Subset(mo.a)
+                    if set then mo.used = true for _, it in ipairs(set) do it.m = it.w end end
+                end
+            end
+        end
+    end
+    if not final then return end
+    -- all that is left of both adds up
+    local sumM, sumW, left = 0, 0, 0
+    for _, mo in ipairs(moneys) do if not mo.used then sumM = sumM + mo.a end end
+    for _, it in ipairs(items) do if not it.m then sumW, left = sumW + (it.w or -1e12), left + 1 end end
+    if left > 0 and sumM > 0 and sumM == sumW then
+        for _, mo in ipairs(moneys) do mo.used = true end
+        for _, it in ipairs(items) do it.m = it.m or it.w end
+        return
+    end
+    -- a price not known, or a little less (damaged): the nearest one; one of both left: these
+    local open = 0
+    for _, mo in ipairs(moneys) do if not mo.used then open = open + 1 end end
+    local one = open == 1 and left == 1
+    for _, mo in ipairs(moneys) do
+        if not mo.used then
+            local best, off
+            for _, it in ipairs(items) do
+                if not it.m then
+                    local d = it.w and math.abs(it.w - mo.a) or mo.a * 0.31
+                    if (one or not it.w or d <= it.w * 0.3) and (not off or d < off) then best, off = it, d end
+                end
+            end
+            if best then best.m, mo.used = mo.a, true end
+        end
+    end
+end
 -- vendor: each sale / purchase as it happens. A sale: the money (PLAYER_MONEY) and
--- what left the bags (BAG_UPDATE_DELAYED) are paired, in order, within a few
--- seconds; the item event gets the money (m), the money event is marked (lk) - one
--- row. A purchase: the money and the item ("You receive item") likewise.
-local sale = { money = {}, items = {} }   -- not paired yet: money events / { link, n, t }
+-- what left the bags (BAG_UPDATE_DELAYED) are matched (Ledger.MatchSales) within a few
+-- seconds; the item event gets its money (m), the money event is marked (lk) - one
+-- row per item. A purchase: the money and the item ("You receive item"), in order.
+local sale = { money = {}, items = {} }   -- not paired yet: { e = money event, a, t } / { link, n, t, w = its price }
 local buy = { money = {}, items = {}, bag = {} }   -- money events / item events / { id, link, n, t } come into the bags
 local BUY_LATE = 0.7   -- a purchase without its chat line (a buyback): its bag change after this
 local PAIR_WAIT = 3
@@ -1657,12 +1741,47 @@ local function Link(money, item)
 end
 local function SoldItem(it, money)
     local e = AddItem(it.link, -it.n, { st = "vendor", d = "sold", r = VendorName() or it.vendor })
-    if e and money then Link(money, e) end
+    if e and money then e.m = money Save(e) for _, fn in ipairs(listeners) do pcall(fn, e) end end
+end
+-- final: these waited long enough, what doesn't match stays on its own
+function Ledger.PairSales(final)
+    if #sale.items == 0 then return end
+    Ledger.MatchSales(sale.money, sale.items)
+    -- a repair told in one sum with a sale: the sale is that much more
+    local rep = Ledger.repair
+    if final and rep and GetTime() - rep.t < 10 then
+        for _, mo in ipairs(sale.money) do
+            local set = not mo.used and Ledger.SalesSubset(mo.a + rep.cost)
+            if set then
+                mo.used = true
+                for _, it in ipairs(set) do it.m = it.w end
+                local add = Ledger.Add({ k = "money", st = "vendor", a = rep.cost, n = mo.e.n, d = "sold", lk = 1 })
+                if add then Ledger.Add({ k = "money", st = "repair", a = -rep.cost, n = mo.e.n }) end
+                Ledger.repair = nil
+                break
+            end
+        end
+    end
+    if final then Ledger.MatchSales(sale.money, sale.items, true) end
+    for i = #sale.money, 1, -1 do
+        local mo = sale.money[i]
+        if mo.used then
+            table.remove(sale.money, i)
+            mo.e.lk = 1
+            Save(mo.e)
+            for _, fn in ipairs(listeners) do pcall(fn, mo.e) end
+        end
+    end
+    local i = 1
+    while sale.items[i] do
+        if sale.items[i].m then
+            local it = table.remove(sale.items, i)
+            SoldItem(it, it.m)
+        else i = i + 1 end
+    end
 end
 local function PairUp()
-    while #sale.money > 0 and #sale.items > 0 do
-        SoldItem(table.remove(sale.items, 1), table.remove(sale.money, 1).e)
-    end
+    Ledger.PairSales()
     while #buy.money > 0 and #buy.items > 0 do
         Link(table.remove(buy.money, 1).e, table.remove(buy.items, 1).e)
     end
@@ -1688,11 +1807,16 @@ end
 -- what is left unpaired after a while: items sold on their own, money stays as it is
 local function Flush(all)
     local now = GetTime()
-    for _, q in ipairs({ sale.money, buy.money, buy.items, buy.bag }) do
-        for i = #q, 1, -1 do if all or now - q[i].t > PAIR_WAIT then table.remove(q, i) end end
+    -- (something still coming in: the older ones wait for it, a sum can be for both)
+    local newest = 0
+    for _, q in ipairs({ sale.money, sale.items }) do for _, x in ipairs(q) do newest = math.max(newest, x.t) end end
+    if all or now - newest > PAIR_WAIT then
+        Ledger.PairSales(true)
+        for _, it in ipairs(sale.items) do SoldItem(it) end
+        sale.money, sale.items = {}, {}
     end
-    for i = #sale.items, 1, -1 do
-        if all or now - sale.items[i].t > PAIR_WAIT then SoldItem(table.remove(sale.items, i)) end
+    for _, q in ipairs({ buy.money, buy.items, buy.bag }) do
+        for i = #q, 1, -1 do if all or now - q[i].t > PAIR_WAIT then table.remove(q, i) end end
     end
 end
 local function FlushSoon() C_Timer.After(PAIR_WAIT + 0.5, function() Flush(false) end) end
@@ -1701,7 +1825,8 @@ local function BagCheck()
     if not shop.bags then return end
     local now, t = Bags(), GetTime()
     for _, g in ipairs(Ledger.LeftBags(shop.bags, now, "sale")) do
-        sale.items[#sale.items + 1] = { link = g.link, n = g.n, t = t, vendor = shop.name }
+        local price = tonumber(Nth(11, (C_Item and C_Item.GetItemInfo) or GetItemInfo, g.link))
+        sale.items[#sale.items + 1] = { link = g.link, n = g.n, t = t, vendor = shop.name, w = price and price * g.n }
     end
     for key, b in pairs(now) do
         local id = b.id
@@ -1719,7 +1844,7 @@ local function BagCheck()
 end
 function VendorMoney(e)
     local q = (e.a or 0) > 0 and sale.money or buy.money
-    q[#q + 1] = { e = e, t = GetTime() }
+    q[#q + 1] = { e = e, a = e.a, t = GetTime() }
     PairUp()
     if (e.a or 0) < 0 then C_Timer.After(BUY_LATE + 0.1, PairUp) end
     FlushSoon()
@@ -2231,6 +2356,40 @@ function Ledger.FixFlights(day)
             end
         end
     end
+    return fixed
+end
+-- vendor sales before Core 1.4.119 were paired with the money by their order: matched again by
+-- their prices, visit by visit
+function Ledger.FixSales(day)
+    local fixed, visits = 0, {}
+    local function Done(v)
+        local wrong = false
+        for _, it in ipairs(v.items) do if it.w and it.e.m ~= it.w then wrong = true end end
+        if not wrong or #v.moneys == 0 then return end
+        Ledger.MatchSales(v.moneys, v.items, true)
+        for _, it in ipairs(v.items) do
+            if it.e.m ~= it.m then it.e.m = it.m Save(it.e) fixed = fixed + 1 end
+        end
+        for _, mo in ipairs(v.moneys) do
+            local lk = mo.used and 1 or nil
+            if mo.e.lk ~= lk then mo.e.lk = lk Save(mo.e) fixed = fixed + 1 end
+        end
+    end
+    for i, line in ipairs(DB().ev[day] or {}) do
+        if line:find("\tvendor\t", 1, true) then
+            local e = Unpack(line)
+            if e.st == "vendor" and e.d == "sold" and not e.im and e.c and e.t and e.t < (Ledger.sessionStart or 0) then
+                e._day, e._idx, e._line = day, i, line
+                local v = visits[e.c]
+                if v and e.t - v.t > 4 then Done(v) v = nil end
+                v = v or { moneys = {}, items = {} }
+                visits[e.c], v.t = v, e.t
+                if e.k == "money" then v.moneys[#v.moneys + 1] = { e = e, a = e.a or 0 }
+                elseif e.k == "loot" then v.items[#v.items + 1] = { e = e, w = e.v and e.v * -(e.a or 0) } end
+            end
+        end
+    end
+    for _, v in pairs(visits) do Done(v) end
     return fixed
 end
 function Ledger.FixDisenchants(day, names)

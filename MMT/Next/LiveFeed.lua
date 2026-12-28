@@ -410,8 +410,8 @@ local function Totals(rows)
                 end
             end
         end
-        return n .. L("Money in") .. Money(mIn) .. L("Money out") .. Money(mOut) .. L("Items") .. Group(items)
-            .. (itemsOut > 0 and (L("Items out") .. Group(itemsOut)) or "")
+        local function Out(s) return " |cffaaaaaaout|r " .. s end
+        return n .. L("Money in") .. Money(mIn) .. Out(Money(mOut)) .. L("Items in") .. Group(items) .. (itemsOut > 0 and Out(Group(itemsOut)) or "")
             .. L("Worth (vendor)") .. Money(worth) .. (dis > 0 and (L("Disenchant (AH)") .. Money(dis)) or "")
             .. L("Total in") .. Money(mIn + worth + dis)
     elseif state.tab == "XP" then
@@ -685,9 +685,11 @@ Next.AddTab("stats", { key = "livefeed", title = "Live Feed", figures = true, bu
     sep:SetPoint("TOPLEFT", tbl, "BOTTOMLEFT", 0, -14) sep:SetPoint("TOPRIGHT", tbl, "BOTTOMRIGHT", 0, -14)
     body.total = UI.Label(body, "", "GameFontHighlightSmall")
     body.total:SetPoint("TOPLEFT", sep, "BOTTOMLEFT", 4, -6)
+    body.total:SetPoint("TOPRIGHT", sep, "BOTTOMRIGHT", -4, -6)
     body.total:SetJustifyH("LEFT")
+    body.total:SetWordWrap(false)
     body.count = UI.Label(body, "", "GameFontHighlightSmall")
-    body.count:SetPoint("TOPRIGHT", sep, "BOTTOMRIGHT", -4, -6)
+    body.count:SetPoint("BOTTOMRIGHT", sep, "TOPRIGHT", -4, 2)   -- (above the line: the totals need all of it)
 
     body:SetScript("OnShow", function() Invalidate() Redraw() end)
 end })
