@@ -788,6 +788,13 @@ local function Build()
     -- the Live Feed (at the right of the tabs)
     f.details = FlatButton("Details", function() Next.ShowSession() end,
         "Details", "Opens the Live Feed: every item, coin, experience and reputation, when it came and from where.")
+    -- the loot data of the team (TeamDrops.lua), at the left of the first row of the tab Loot
+    f.sync = FlatButton("Sync now", function() Ledger.TeamDrops.Sync() end, "Sync the team's loot data", function()
+        return "Every team member online gets the kills and loot the others recorded, for the drop chances in the tooltip and the loot tables. It doesn't change this window.\n\n|cff999999"
+            .. Ledger.TeamDrops.State() .. "|r"
+    end)
+    f.sync:SetFrameLevel(f:GetFrameLevel() + 10)   -- (above the row)
+    f.sync:Hide()
 
     rows = {}
     for i = 1, MAX_ROWS do
@@ -942,6 +949,7 @@ DoLayout = function()
     for _, b in ipairs(f.tabs) do Font(b.text) b:Paint() end
     Font(f.close.text)
     Font(f.details.text, 0.9)
+    Font(f.sync.text, 0.9)
     local hdrH = Paint()
 
     local width = math.floor(size * 26)   -- (the same in all tabs)
@@ -1069,6 +1077,21 @@ local function LineText(r, countW)
     r.l:SetWidth(math.max(10, math.min((r.l:GetStringWidth() or 0) + 1, room)))
 end
 
+-- "Sync now" on the row r, whose value takes `used`: not where it would cover it (a narrow meter)
+local function PutSync(r, used)
+    local w = r and Size() * 6 or 0
+    f.sync:SetShown(r ~= nil and used + w + 6 <= r.width)
+    if not r then return end
+    local _, busy = Ledger.TeamDrops.State()
+    f.sync.text:SetText(busy and "Syncing ..." or "Sync now")
+    local c = busy and 0.5 or 1
+    f.sync.text:SetTextColor(c, c, c)
+    f.sync:ClearAllPoints()
+    f.sync:SetPoint("LEFT", r, "LEFT")
+    f.sync:SetSize(w, Size() + 3)
+end
+ns.Listen("TEAM_DROPS", function() Live.RedrawLiveTracker(true) end)
+
 local lastDraw = 0
 -- layout: another tab, everything is placed again
 function Live.RedrawLiveTracker(now, layout)
@@ -1091,6 +1114,7 @@ function Live.RedrawLiveTracker(now, layout)
             end
         end
     end
+    if which ~= "I" then PutSync() end
     for _, r in ipairs(rows) do
         if type(r.id) == "number" then LineText(r, countW)
         elseif r.id then
@@ -1098,7 +1122,8 @@ function Live.RedrawLiveTracker(now, layout)
             r.l:SetTextColor(0.75, 0.75, 0.75)
             r.l:SetText(label)
             r.v:SetText(type(value) == "string" and value or "")
-            PutValue(r, type(value) == "table" and value or {})
+            local used = PutValue(r, type(value) == "table" and value or {})
+            if r.id == "loothead" then PutSync(r, used) end
         end
     end
 end
