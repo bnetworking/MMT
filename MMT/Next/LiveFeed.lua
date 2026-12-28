@@ -45,6 +45,11 @@ local SOURCE = { kill = "Kill", quest = "Quest", explore = "Exploring", other = 
     ["dungeon boss"] = "Dungeon boss", critter = "Critter" }
 -- the kind a row is shown (and filtered) as: disenchanting is "Profession - Disenchant"
 local function KindOf(e) return e.k == "loot" and e.st == "disenchant" and "prof" or e.k end
+-- the source a row is filtered by: a skill-up's is the skill's name, all of them are one choice
+local function SourceKey(e)
+    if e.k == "prof" or e.k == "wskill" then return "skillup" end
+    return e.st ~= nil and tostring(e.st) or nil
+end
 local function SourceText(e)
     local st = e.st
     if e.k == "cur" then return st == "other" and "Other" or ("Game (" .. tostring(st) .. ")") end
@@ -169,8 +174,8 @@ local function Matches(e)
         -- "auction:sold": a source and its detail
         local st, d = state.src:match("^(.-):(.+)$")
         if st then
-            if tostring(e.st) ~= st or e.d ~= d then return false end
-        elseif tostring(e.st) ~= state.src then return false end
+            if SourceKey(e) ~= st or e.d ~= d then return false end
+        elseif SourceKey(e) ~= state.src then return false end
     end
     if state.tab == "ITEMS" then
         if state.rarity ~= "ALL" and (e.k ~= "loot" or e.q ~= state.rarity) then return false end
@@ -241,8 +246,8 @@ local function SourceChoices()
     local l = { { value = "ALL", text = "All" } }
     local seen = {}
     for _, e in ipairs(PeriodEvents(InTab)) do
-        local v = tostring(e.st)
-        if e.st ~= nil and not seen[v] then
+        local v = SourceKey(e)
+        if v and not seen[v] then
             seen[v] = true
             l[#l + 1] = { value = v, text = SourceText(e) }
         end
