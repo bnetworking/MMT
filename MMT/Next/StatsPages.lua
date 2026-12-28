@@ -291,7 +291,7 @@ Tab({ key = "kills", title = "Kills", desc = "Everything killed since tracking b
     b.bosses:SetPoint("TOPLEFT", 10, -138)
     -- zones
     Head(b, "Zones with the most kills", RIGHT_X, -432)
-    b.top = Next.Table(b, W - RIGHT_X, { { "Zone", 0 }, { "Kills", 276 }, noAction = true }, 5, true, true)
+    b.top = Next.Table(b, W - RIGHT_X, { { "Zone", 0 }, { "Kills", 276 }, noAction = true }, 4, true, true)   -- (4 rows: the loot table covers all of it)
     b.top:SetPoint("TOPLEFT", RIGHT_X, -450)
     -- the loot table of an NPC clicked, over the right half
     local OLD = "Includes loot from the old MMT statistics (%s). Its kills aren't known, so it doesn't count for the drop rate."
@@ -301,14 +301,19 @@ Tab({ key = "kills", title = "Kills", desc = "Everything killed since tracking b
     host:SetPoint("TOPLEFT")
     host:SetSize(W, Kit.HEIGHT)
     host:SetFrameLevel(b:GetFrameLevel())
-    host.top, host.panelH = -96, Kit.HEIGHT
-    b.loot = Next.LootTable(host, false, { width = W - RIGHT_X, rows = 15, source = {
+    host.top, host.panelH = -96, Kit.HEIGHT - 8   -- (the page clips at Kit.HEIGHT: a border there would be cut off)
+    b.loot = Next.LootTable(host, false, { width = W - RIGHT_X, rows = 14, source = {
         choice = { list = { { value = "OWN", text = "The characters picked" }, { value = "TEAM", text = "Whole team, last 30 instances" } },
             get = function() return S().lootOf end, set = function(v) S().lootOf = v end },
         NpcLoot = function(name)
             if Team() then return Ledger.NpcLoot(name) end
             local kills, old, list = Stats.NpcLoot(S().scope, name)
-            return kills, 0, list, kills > 0 and ("Kills with their loot recorded: |cffffffff%s|r"):format(Num(kills)) or "Not killed since its loot is recorded.", Old(old)
+            return kills, 0, list, ("Kills: |cffffffff%s|r   |cff888888(%s)|r"):format(Num((Stats.NpcZones(S().scope, name))),
+                kills > 0 and Num(kills) .. " with their loot recorded" or "none since loot is recorded"), Old(old)
+        end,
+        NpcZones = function(name)
+            if Team() then return Ledger.NpcZones(name) end
+            return select(2, Stats.NpcZones(S().scope, name))
         end,
         ItemDrops = function(id)
             if Team() then return Ledger.ItemDrops(id) end

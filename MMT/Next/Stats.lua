@@ -377,6 +377,26 @@ function Stats.NpcLoot(scope, name)
     end)
     return kills, old, list
 end
+-- where an NPC was killed: all its kills, { { n = zone, a = kills or nil, inst = is an instance }, ... }
+-- most first (fewer than all kills: the oldest have no zone)
+function Stats.NpcZones(scope, name)
+    local total, by, out = 0, {}, {}
+    for _, key in ipairs(Scoped(scope)) do
+        total = total + N(T(Life(key).npc)[name])
+        for lk, n in pairs(T(T(Life(key).kd)[name])) do
+            local zk = lk:match("^%-?%d+|(.+)$")
+            if zk and zk ~= "?" then
+                local v, text = ZoneValue(zk)
+                if not by[v] then by[v] = { n = text, a = 0, inst = v:sub(1, 2) == "i:" } out[#out + 1] = by[v] end
+                by[v].a = by[v].a + n
+            end
+        end
+    end
+    table.sort(out, function(a, b) if a.a ~= b.a then return a.a > b.a end return a.n < b.n end)
+    local z = #out == 0 and T(T(Ledger.DB().npcs)[name]).z   -- (known as an NPC of this instance)
+    if z then out[1] = { n = (select(2, ZoneValue(z))), inst = z:sub(1, 2) == "i:" } end
+    return total, out
+end
 -- the NPCs an item dropped from: kills of them all, { { n, kills, times, a, new, zones }, ... }, old
 function Stats.ItemDrops(scope, id)
     local by, out, all, old = {}, {}, 0, false

@@ -426,6 +426,12 @@ function Ledger.NpcLoot(name)
     table.sort(out, ByTimes)
     return npc and npc.kills or 0, npc and npc.seen or 0, out
 end
+-- the instances it was killed in, the latest first: { { n = name, inst = true }, ... }
+function Ledger.NpcZones(name)
+    local npc, out = AllDrops()[name], {}
+    for i, z in ipairs(npc and npc.zones or {}) do out[i] = { n = z, inst = true } end
+    return out
+end
 -- the NPCs an item dropped from: their kills together, { { n, kills, times, a, zones }, ... }
 function Ledger.ItemDrops(id)
     local kills, out = 0, {}

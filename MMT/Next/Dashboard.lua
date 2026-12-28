@@ -509,12 +509,13 @@ end
 -- loot table; "Back" goes the same way back.
 -- p: the panel (p.top = where its content starts). opts, optional: width of the drawer; rows of its table; source =
 -- another source of the drops: { NpcLoot(name) -> kills, seen, list, text over the table, note
--- below it, ItemDrops(id), choice = { list, get, set } (a drop-down over the table) }
+-- below it, ItemDrops(id), NpcZones(name) -> { { n, a = kills or nil, inst }, ... } (optional: a line
+-- with the zones), choice = { list, get, set } (a drop-down over the table) }
 function Next.LootTable(p, left, opts)
     local v = {}
     opts = opts or {}
     local L = opts.source or ns.Ledger
-    local drawer, drops, killText, pick, choice, note
+    local drawer, drops, killText, pick, choice, note, zoneLine
     local names, name, key
     local item          -- { id, text }: the NPCs of this item are shown instead
     local by, back      -- their table, the Back button
@@ -551,14 +552,22 @@ function Next.LootTable(p, left, opts)
         by:SetShown(item ~= nil)
         if choice then choice:SetShown(item == nil) choice.Refresh() end
         note:SetText("")
+        if zoneLine then zoneLine:SetShown(item == nil) end
         if item then pick:Hide() FillNpcs() return end
         local kills, seen, list, over, below = L.NpcLoot(name)
         drawer.title:SetText(name)
         killText:SetText(over or ("Total kills: |cffffffff%d|r   |cff888888(in the last %d instance%s with it)|r"):format(kills, seen, seen == 1 and "" or "s"))
+        if zoneLine then
+            local zones = L.NpcZones(name)
+            local z = zones[1]
+            zoneLine.zones = zones
+            zoneLine.text:SetText(z and ("Zone: |cffffffff%s|r%s%s"):format(z.n, z.inst and " |cff888888(instance)|r" or "",
+                #zones > 1 and (" |cff888888+%d more|r"):format(#zones - 1) or "") or "Zone: |cff888888not recorded|r")
+        end
         pick:SetShown(#names > 1)
         pick.Refresh()
         drops:ClearAllPoints()
-        drops:SetPoint("TOPLEFT", 14, #names > 1 and -86 or choice and -88 or -58)
+        drops:SetPoint("TOPLEFT", 14, (#names > 1 and -86 or choice and -88 or -58) - (zoneLine and 16 or 0))
         note:SetText(below or "")
         local rows, missing = {}, false
         local function Row(text, times, worth, sortName, new)
@@ -603,7 +612,31 @@ function Next.LootTable(p, left, opts)
                 for i, n in ipairs(names or {}) do l[i] = { value = n, text = n } end
                 return l
             end, function() return name end, function(n) name = n Fill() end)
-            pick:SetPoint("TOPLEFT", 14, -56)
+            local down = L.NpcZones and 16 or 0
+            if L.NpcZones then
+                zoneLine = CreateFrame("Frame", nil, drawer)
+                zoneLine:SetSize(drawer.width, 16)
+                zoneLine:SetPoint("TOPLEFT", 14, -53)
+                zoneLine.text = UI.Label(zoneLine, "")
+                zoneLine.text:SetPoint("LEFT")
+                zoneLine.text:SetWidth(drawer.width)
+                zoneLine.text:SetJustifyH("LEFT")
+                zoneLine.text:SetWordWrap(false)
+                zoneLine.text:SetTextColor(0.75, 0.75, 0.75)
+                zoneLine:EnableMouse(true)
+                zoneLine:SetScript("OnEnter", function(self)
+                    if #(self.zones or {}) < 2 then return end
+                    GameTooltip:SetOwner(self, "ANCHOR_BOTTOMLEFT")
+                    GameTooltip:SetText("Killed in", 1, 1, 1)
+                    for i, z in ipairs(self.zones) do
+                        if i > 15 then GameTooltip:AddLine(("+%d more"):format(#self.zones - 15), 0.6, 0.6, 0.6) break end
+                        GameTooltip:AddDoubleLine(z.n, z.a and Group(z.a) or "", 0.85, 0.85, 0.85, 1, 1, 1)
+                    end
+                    GameTooltip:Show()
+                end)
+                zoneLine:SetScript("OnLeave", function() GameTooltip:Hide() end)
+            end
+            pick:SetPoint("TOPLEFT", 14, -56 - down)
             local w = drawer.width
             drops = Table(drawer, w, { { "Item", 0 }, { "Times", w - 200 }, { "% drop", w - 155 }, { "Vendor worth", w - 100 }, noAction = true }, opts.rows or 17, true, true)
             note = UI.Label(drawer, "")
@@ -613,7 +646,7 @@ function Next.LootTable(p, left, opts)
             note:SetTextColor(AMBER[1], AMBER[2], AMBER[3])
             if L.choice then
                 choice = UI.Dropdown(drawer, w, "Loot of", L.choice.list, L.choice.get, function(x) L.choice.set(x) drops.offset = 0 Fill() end)
-                choice:SetPoint("TOPLEFT", 14, -58)
+                choice:SetPoint("TOPLEFT", 14, -58 - down)
             end
             by = Table(drawer, w, { { "NPC", 0 }, { "Times", w - 220 }, { "% drop", w - 175 }, { "Zone", w - 123 }, noAction = true }, opts.rows or 18, true, true)
             by:SetPoint("TOPLEFT", 14, -58)
