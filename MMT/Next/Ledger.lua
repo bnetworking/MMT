@@ -1576,7 +1576,7 @@ ns.On("CHAT_MSG_LOOT", function(text)
             if st == "vendor" then d, r = "bought", VendorName()
             elseif st == "create" then r = MadeBy()
             elseif (st == "corpse" or st == "loot") and LootMark then d = LootMark(id, quality) end
-            local e = Ledger.Add({ k = "loot", st = st, s = id, n = name, a = count, q = quality, v = tonumber(Plain(value)), qi = qi, d = d,
+            local e = Ledger.Add({ k = "loot", st = st, s = id, _link = link, n = name, a = count, q = quality, v = tonumber(Plain(value)), qi = qi, d = d,
                 ah = (LOOTED_FROM[st] or st == "create" or st == "disenchant") and Ledger.AuctionPrice(link) or nil, mk = mk,
                 r = r or (teamSrc and teamSrc.n) or (from and from.n) or (st == "quest" and lastQuest.e and lastQuest.e.n) or nil })
             if e and st == "other" then Ledger.QuestLater(e, link) end

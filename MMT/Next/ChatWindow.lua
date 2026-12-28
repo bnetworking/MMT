@@ -44,7 +44,7 @@ local KINDS = {
     { value = "GOLD", text = "Gold looted" }, { value = "CURRENCY", text = "Currencies" }, { value = "SKILL", text = "Skill-ups" },
     { value = "ITEMS", text = "Items looted" }, { value = "MMT", text = "MMT messages" },
 }
-local OFF = { CHANNEL = true, SYSTEM = true, ITEMS = true }             -- off by default in both tabs
+local OFF = { CHANNEL = true, SYSTEM = true }                           -- off by default in both tabs
 local TEAM_CHAT = { PARTY = true, PARTY_LEADER = true }                 -- the Team tab's channels
 local COLOR = { QUEST = "SYSTEM", XP = "COMBAT_XP_GAIN", REP = "COMBAT_FACTION_CHANGE", GOLD = "MONEY", CURRENCY = "CURRENCY",
     SKILL = "SKILL", ITEMS = "LOOT" }
@@ -55,7 +55,7 @@ local function DB()
     MMTDB.next = MMTDB.next or {}
     local d = MMTDB.next.chat
     if not d then d = {} MMTDB.next.chat = d end
-    if d.v ~= 1 then
+    if not d.v then
         d.v = 1
         for k, v in pairs(DEFAULTS) do if d[k] == nil then d[k] = v end end
         d.self, d.team = {}, {}
@@ -64,6 +64,10 @@ local function DB()
             d.team[c.value] = TEAM_CHAT[c.value] or false
         end
         for _, c in ipairs(KINDS) do d.self[c.value], d.team[c.value] = not OFF[c.value], not OFF[c.value] end
+    end
+    if d.v == 1 then   -- items were off at first (Core 1.4.113)
+        d.v = 2
+        d.self.ITEMS, d.team.ITEMS = true, true
     end
     return d
 end
@@ -264,6 +268,7 @@ end)
 -- What the ledger records
 ---------------------------------------------------------------------------
 local LOOTED = { corpse = true, chest = true, gathered = true, container = true, loot = true }
+local ITEM_FROM = { corpse = true, chest = true, gathered = true, container = true, loot = true, disenchant = true, other = true }
 local waiting = {}                                     -- [event] = when it came
 local told = setmetatable({}, { __mode = "k" })        -- events told already (the ledger may tell one again)
 local timers = {}                                      -- [kind] = true
@@ -293,7 +298,7 @@ local function KindOf(e)
     if e.k == "money" and a > 0 then return e.st == "quest" and "QUEST" or LOOTED[e.st or ""] and "GOLD" or nil end
     if e.k == "loot" and a > 0 then
         if e.st == "quest" then return not e.d and "QUEST" or nil end
-        return LOOTED[e.st or ""] and "ITEMS" or nil
+        return ITEM_FROM[e.st or ""] and "ITEMS" or nil
     end
 end
 
