@@ -79,6 +79,14 @@ local function ItemName(e)
     local hex = c and c.hex or "|cffffffff"
     return ("%s[%s]|r"):format(hex, name) .. (e.qi and Grey(" quest item") or "")
 end
+-- what a disenchant gave: its auction price (Auctionator), all pieces and one; nil: not such a
+-- row, or no price known. The price of that time, for rows without one the price of today.
+local function AuctionWorth(e)
+    if e.k ~= "loot" or e.st ~= "disenchant" or (e.a or 1) <= 0 then return nil end
+    local each = (e.ah or 0) > 0 and e.ah or ns.Ledger.AuctionPrice(tonumber(e.s))
+    if not each then return nil end
+    return each * (e.a or 1), each
+end
 -- "3 x [Linen Cloth]"; items that left: "-3 x" in red
 local function ItemCount(e)
     local a = e.a or 1
@@ -320,8 +328,9 @@ local function Cells(e)
                 -- the money paid / received for it
                 t[5] = e.m < 0 and ("|cffff7070%s|r"):format(Money(e.m)) or Money(e.m)
             else
+                local ah = AuctionWorth(e)
                 local w = (e.v or 0) * (e.a or 1)
-                t[5] = w ~= 0 and Grey(Money(w)) or "-"
+                t[5] = ah and Money(ah) or w ~= 0 and Grey(Money(w)) or "-"
             end
         end
         t[6] = char
@@ -358,6 +367,8 @@ local function Cells(e)
             local deal = e.d and DETAIL[e.d]
             local who = PartnerText(e)
             t[4] = (deal and DETAILED[tostring(e.st)]) and (Grey(deal .. " ") .. (who and (who .. Grey(": ")) or "") .. ItemName(e)) or ItemName(e)
+            local ah = AuctionWorth(e)
+            if ah then t[4] = t[4] .. "  " .. Money(ah) end
             if e.st == "disenchant" and e.r then t[4] = t[4] .. Grey(" from ") .. e.r end
         else
             t[4] = (e.k == "money" and DealText(e)) or (e.n or "")
@@ -382,7 +393,7 @@ local function Totals(rows)
     local n = ("%d %s"):format(#rows, #rows == 1 and "entry" or "entries")
     local function L(s) return "   |cffaaaaaa" .. s .. "|r " end
     if state.tab == "ITEMS" then
-        local mIn, mOut, items, itemsOut, worth = 0, 0, 0, 0, 0
+        local mIn, mOut, items, itemsOut, worth, dis = 0, 0, 0, 0, 0, 0
         for _, e in ipairs(rows) do
             if e.k == "money" then
                 if (e.a or 0) > 0 then mIn = mIn + e.a else mOut = mOut - (e.a or 0) end
@@ -394,13 +405,15 @@ local function Totals(rows)
                 if e.m then
                     if e.m > 0 then mIn = mIn + e.m else mOut = mOut - e.m end
                 else
-                    worth = worth + (e.v or 0) * (e.a or 1)
+                    local ah = AuctionWorth(e)
+                    if ah then dis = dis + ah else worth = worth + (e.v or 0) * (e.a or 1) end
                 end
             end
         end
         return n .. L("Money in") .. Money(mIn) .. L("Money out") .. Money(mOut) .. L("Items") .. Group(items)
             .. (itemsOut > 0 and (L("Items out") .. Group(itemsOut)) or "")
-            .. L("Worth (vendor)") .. Money(worth) .. L("Total in") .. Money(mIn + worth)
+            .. L("Worth (vendor)") .. Money(worth) .. (dis > 0 and (L("Disenchant (AH)") .. Money(dis)) or "")
+            .. L("Total in") .. Money(mIn + worth + dis)
     elseif state.tab == "XP" then
         local xp, rested, group, rep = 0, 0, 0, 0
         for _, e in ipairs(rows) do
@@ -529,6 +542,11 @@ local function Tooltip(row)
     if e.from then GameTooltip:AddLine("Team data from " .. ns.Ledger.AccountName(e.acct) .. " (this session only)", 0.6, 0.6, 0.6) end
     if e.m then
         GameTooltip:AddLine((e.d == "posted" and "Deposit: " or e.m < 0 and "Paid: " or "Sold for: ") .. Money(math.abs(e.m)), 1, 1, 1)
+    end
+    local ah, each = AuctionWorth(e)
+    if ah then
+        GameTooltip:AddLine("Auction price: " .. Money(ah) .. ((e.a or 1) > 1 and (" (" .. e.a .. " x " .. Money(each) .. ")") or ""), 1, 1, 1)
+        if (e.ah or 0) <= 0 then GameTooltip:AddLine("Today's price: none was known when it was disenchanted.", 0.6, 0.6, 0.6, true) end
     end
     if e.p and e.k == "roll" then
         GameTooltip:AddLine((e.d == "won" and "Won" or "Won by: " .. PartnerText(e)), 1, 1, 1)
