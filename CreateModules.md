@@ -393,7 +393,7 @@ end)
   tags are taken by MMT: XP, XP2, BYE, PING, PONG, SYNC, SYNCHI, SYNCACK, EQREQ, EQD,
   EQS, QNQ, QNA, QNR, QNC, LH, LHGO, LHC, QTREQ, QTS, QTD, QTAB, FOL, CC, TAXI, NOTE, MOUNT,
   DISMOUNT, MOUNTX, DISMOUNTX, DEATH, RELEASE, REVIVE, IBS, IBA, IBC, RMQ, RMA, RMS, DJX, LSE, LSRC, LRW, LRS, LRF, INVQ, INVA, MWF, NPCR, NPCQ, NPCA, NPCAQ, NPCAS, SIR, LOOT, MPT, FTL, FTLM, SHC,
-  SHQ, STA, STQ, REPW, DISB, TIH, TIR, TIS, TID, TIG, VSELL, VBUYQ, VBUYA, VBUYGO, VBUYR, QTSH, QTJS, QTV, and the prefixes `@L:` and `@F:`.
+  SHQ, STA, STQ, REPW, DISB, TIH, TIR, TIS, TID, TIG, TIA, TIN, TIO, VSELL, VBUYQ, VBUYA, VBUYGO, VBUYR, QTSH, QTJS, QTV, and the prefixes `@L:` and `@F:`.
 - **Size:** keep single messages under 250 bytes; use `MMT.SendLong` for more.
 - **Team keys in messages, shown names on screen:** send keys, convert with
   `MMT.ShownName(key)` only when you display them.
@@ -452,12 +452,12 @@ characters). `scope` = `"CHAR"` (the one logged in), `"ACCOUNT"` or `"char:<full
 The fields are described at each function in `MMT/Next/Stats.lua`.
 
 `MMT.Inventory` - what the characters wear, have in their bags and bank, and the guild bank. All of
-this account's characters and everybody in one of its profiles' teams, as last heard for those
-that are offline. `item` is an item ID, an item string (`"2589"`) or a link:
+the characters of the team's accounts, also those in no team, as last heard for those that are
+offline. `item` is an item ID, an item string (`"2589"`) or a link:
 
 | Function | Returns |
 | --- | --- |
-| `Counts(item)` | One entry per character, the active team first: `{ key, bags, bank, total, worn, guildBank, team, own, class, guild, online, at, known }`. `total` = bags + bank, `worn` counts apart. `bank` is nil if that bank was never opened, `guildBank` (of the character's guild) if nobody looked into it. `known` = false: nothing heard of it yet |
+| `Counts(item)` | One entry per character, the active team first, then by account: `{ key, bags, bank, total, worn, guildBank, team, own, account, accountId, class, guild, online, at, known }`. `total` = bags + bank, `worn` counts apart. `bank` is nil if that bank was never opened, `guildBank` (of the character's guild) if nobody looked into it. `known` = false: nothing heard of it yet |
 | `CountsOf(key, item)` | `bags, bank, worn, guildBank` of one character; nil if nothing is known |
 | `Characters()` | The same list without an item; `bank` = its bank as of then (nil: never seen) |
 | `Items(key, where)` | `"BAGS"` or `"BANK"`: `{ [item string] = count }`; nil: never seen |

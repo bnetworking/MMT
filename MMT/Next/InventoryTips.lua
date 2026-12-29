@@ -1,7 +1,8 @@
 -- MMT next: Team Inventory, what is seen of it (the data: Inventory.lua).
 --   * Tooltip: hovering over an item shows how many of it every character has:
 --         Name    x | y (z total) | g        x bags, y bank ("?": never seen), z both, g guild bank
---     always the active profile's team; others only when they have one (the guild bank doesn't count)
+--     always the active profile's team; the other characters of all accounts only when they have one
+--     (the guild bank doesn't count), with their account: "WoW3: Name"
 --   * Comparison: the key (MMT_TEAM_INVENTORY) shows what each team member wears in the hovered
 --     item's slot, as real item tooltips, with the stat changes. Taken over from the module Item
 --     Compare, which keeps its own key and works as before.
@@ -25,13 +26,18 @@ function Inv.CountText(c)
     if S().guildBank and c.guildBank then text = text .. " | " .. c.guildBank end
     return text, c.total == 0
 end
+-- "WoW3: Name" for a character that isn't in the active team
+function Inv.Label(c)
+    local name = ns.ShownName(c.key)
+    return not c.team and c.account and c.account .. ": " .. name or name
+end
 -- the rows of an item: { { name, text, class color, quiet }, ... }
 function Inv.TooltipRows(item)
     local out = {}
     for _, c in ipairs(Inv.Counts(item)) do
         if c.team or (S().others and c.total > 0) then
             local text, quiet = Inv.CountText(c)
-            out[#out + 1] = { ns.ShownName(c.key), text, c.class and RAID_CLASS_COLORS and RAID_CLASS_COLORS[c.class], quiet }
+            out[#out + 1] = { Inv.Label(c), text, c.class and RAID_CLASS_COLORS and RAID_CLASS_COLORS[c.class], quiet }
         end
     end
     return out
@@ -366,7 +372,7 @@ Next.AddTab("team", { key = "inventory", title = "Team Inventory", sync = "inven
     c:Check("Show item counts in the tooltip", get, set, "Hovering over an item shows a line for every team member:\n\nbags | bank (total) | guild bank\n\nThe total is bags and bank. \"?\" is a bank that character didn't open yet. The guild bank is the one of its guild, once somebody looked into it.")
     c:Depends(get, true)
     get, set = Bind("others")
-    c:Check("Also characters outside this team", get, set, "The other characters of this account and those of your other profiles, but only if they have the item in their bags or bank.")
+    c:Check("Also characters outside this team", get, set, "All other characters of every account, with the name of their account, but only if they have the item in their bags or bank. MMT knows a character once it was logged in with Team Inventory.")
     c:Depends()
     c:Status(function() return Inv.HUFCounts() and "|cffffcc33HUF shows item counts too: switch one of them off (HUF > Bags).|r" or "" end)
 
@@ -387,7 +393,7 @@ Next.AddTab("team", { key = "inventory", title = "Team Inventory", sync = "inven
 
     local t3, d = Kit.GroupTile(b, { title = "Sharing", icon = "Interface\\Icons\\INV_Letter_15", x = Kit.TileX(2, 2), w = w })
     get, set = Bind("share", function(v) if v then Inv.ShareNow() end end)
-    d:Check("Share this character's items with the team", get, set, "Worn items right after a change, bags and bank from time to time. Only what changed is sent, never in combat.")
+    d:Check("Share this account's items with the team", get, set, "All characters of this account. Worn items right after a change, bags and bank from time to time. Only what changed is sent, never in combat.")
     d:Depends(get, true)
     get, set = Bind("every")
     d:Option({ label = "Send bag changes every (seconds)", number = { get = get, set = set, min = 10, max = 300, step = 10 } })
@@ -448,7 +454,7 @@ Next.AddTab("team", { key = "inventory", title = "Team Inventory", sync = "inven
             end
             local worn = 0
             for _ in pairs(Inv.Equipped(e.key) or {}) do worn = worn + 1 end
-            rows[#rows + 1] = { ns.ShownName(e.key), e.known and worn or "-", n.BAGS, n.BANK, e.at and ns.Ago(e.at) or "never", class = e.class }
+            rows[#rows + 1] = { Inv.Label(e), e.known and worn or "-", n.BAGS, n.BANK, e.at and ns.Ago(e.at) or "never", class = e.class }
         end
         list:Render(rows)
     end
