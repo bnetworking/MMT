@@ -33,4 +33,7 @@
     <Binding name="MMT_DISMOUNT_TEAM" category="BINDING_CATEGORY_MMT">
         MMT_DismountTeam()
     </Binding>
+    <Binding name="MMT_TEAM_INVENTORY" category="BINDING_CATEGORY_MMT" runOnUp="true">
+        MMT_TeamInventoryKey(keystate)
+    </Binding>
 </Bindings>

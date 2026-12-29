@@ -399,6 +399,7 @@ local function Drop(key)
     r.chars[key], r.cd[key], r.members[key], r.levels[key] = nil, nil, nil, nil
     for _, a in pairs(r.accounts) do if a.chars then a.chars[key] = nil end end
     if MMTDB.mailCount then MMTDB.mailCount[key] = nil end
+    if ns.Inventory then ns.Inventory.Forget(key) end
 end
 local function Deletions(list)
     if type(list) ~= "table" then return end

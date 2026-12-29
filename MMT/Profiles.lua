@@ -193,6 +193,10 @@ ns.defaults = {
     camera   = { enabled = true, factor = 2.6 },   -- no longer in the settings: always on, 2.6 (Camera.lua)
     otherAuto = { openContainers = true, hunterTracking = false, mailCollect = true, mailCollectAH = false,
                   dungeonTracking = { enabled = true, map = {}, seen = {} } },   -- map[dungeon key] = type ID (0 = off), seen = dungeons without a default   -- Automations > Miscellaneous (OtherAutomations.lua)
+    inventory = {   -- Team Inventory (Next/Inventory.lua, InventoryTips.lua)
+        tooltip = true, others = true, guildBank = true, share = true, every = 30,
+        mode = "HOLD", includeSelf = false, showDelta = true, showStale = true, scale = 0.9, perRow = 4,
+    },
     distance = {
         enabled = false, locked = false, hideNoTarget = false, colorize = false,
         font = "Friz Quadrata", size = 14, outline = "OUTLINE", align = "CENTER",
@@ -718,6 +722,7 @@ ns.PAGE_SYNC = {
     automations = { title = "Automations", parts = { "gossip", "taxi", "mount", "death", "shiftBypass", "npcReplay", "camera", "distance", "otherAuto",
                     { "whispers", except = { "chatFrame", "migrated" } },
                     { "invites", keys = { "friends", "bnet", "guild", "team", "whisper", "keyword" } } } },
+    inventory   = { title = "Team Inventory", parts = { "inventory" } },
     trade       = { title = "Trade / Mail / Vendor", parts = { "trade", "merchant", "mail", "gbank", "exclusions", "exclusionAllColumns" } },
 }
 

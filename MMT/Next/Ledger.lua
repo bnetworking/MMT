@@ -3616,6 +3616,7 @@ function ns.LedgerReport(add)
     end
     if Ledger.KillReport then Ledger.KillReport(add) end
     if ns.Data then ns.Data.Report(add) end
+    if ns.Inventory then ns.Inventory.Report(add) end
     if Ledger.ImportReport then Ledger.ImportReport(add) end
     local life = d.life and d.life[Me()]
     if life and life.since then

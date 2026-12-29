@@ -5,7 +5,7 @@
 # MMT - Manage My Team
 
 A lean multiboxing assistant for World of Warcraft: Forever (interface 16001).
-Version 1.4.129: core addon (MMT) plus optional modules (MMT_*).
+Version 1.4.130: core addon (MMT) plus optional modules (MMT_*).
 To install, download the repository (Code > Download ZIP) and copy the four `MMT*` folders.
 
 ## Install
@@ -433,6 +433,9 @@ team list. Closing it marks it as seen; `/mmt setup` opens it again.
 - **Item Compare** (module): set a key, hover an item and press it to see what every team
   member wears in that slot (both slots for rings, trinkets and one-hand weapons),
   with the stat and item level changes if they equipped the hovered item.
+- **Item counts in tooltips** (core): hovering over an item shows for every team member how many it
+  has: `bags | bank (total) | guild bank`. Other characters of the account and of your other
+  profiles are listed when they have one. Switch it off with `/mmtnext` > My Team > Team Inventory.
 - **Loot Distribution** (module): sets Free for All, Round Robin or Master Looter and the
   loot threshold when a group forms or a team character becomes leader. "Return to Group
   Loot when outsiders join": while a player who isn't in your team list is in the group, the method
