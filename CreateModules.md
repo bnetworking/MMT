@@ -461,6 +461,7 @@ offline. `item` is an item ID, an item string (`"2589"`) or a link:
 | `CountsOf(key, item)` | `bags, bank, worn, guildBank` of one character; nil if nothing is known |
 | `Characters()` | The same list without an item; `bank` = its bank as of then (nil: never seen) |
 | `Items(key, where)` | `"BAGS"` or `"BANK"`: `{ [item string] = count }`; nil: never seen |
+| `Slots(key, where)` | `used, all` slots of the `"BAGS"` (without the keyring) or the `"BANK"`; nil: not known |
 | `Equipped(key)` | `{ [inventory slot] = item string }`, and the time it was last heard |
 | `GuildBanks()`, `GuildBank(name, tab)` | `{ { name, at, changed }, ... }`; `{ [item string] = count }`, `tab` is optional |
 | `ItemID(item)`, `ItemString(link)` | The ID; the string used above (`"item:" .. string` works in `SetHyperlink`) |

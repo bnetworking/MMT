@@ -402,8 +402,8 @@ Next.AddTab("team", { key = "inventory", title = "Team Inventory", sync = "inven
     d:Check("Include the guild bank", get, set, "Reads all tabs this character may see when you open the guild bank, shares them with the team and shows the count in the tooltip.")
 
     local t4, l = Kit.GroupTile(b, { title = "Known items", icon = "Interface\\Icons\\INV_Chest_Chain", x = Kit.TileX(2, 2), w = w })
-    l:Note("Banks are read when you open them. Characters that no longer exist: delete them on the Dashboard (Total Gold).")
-    local COLS = { { "Worn", 0.52 }, { "Bags", 0.66 }, { "Bank", 0.80 }, { "Updated", 1 } }
+    l:Note("Bags and bank: used slots / all slots. Banks are read when you open them. Characters that no longer exist: delete them on the Dashboard (Total Gold).")
+    local COLS = { { "Worn", 0.50 }, { "Bags", 0.65 }, { "Bank", 0.82 }, { "Updated", 1 } }
     local width = w - 2 * Kit.PAD
     local head = CreateFrame("Frame", nil, t4)
     head:SetSize(width, 16)
@@ -449,8 +449,8 @@ Next.AddTab("team", { key = "inventory", title = "Team Inventory", sync = "inven
         for _, e in ipairs(Inv.Characters()) do
             local n = { BAGS = "-", BANK = "-" }
             for where in pairs(n) do
-                local items = Inv.Items(e.key, where)
-                if items then n[where] = 0 for _, x in pairs(items) do n[where] = n[where] + x end end
+                local used, all = Inv.Slots(e.key, where)
+                if used then n[where] = used .. " / " .. all end
             end
             local worn = 0
             for _ in pairs(Inv.Equipped(e.key) or {}) do worn = worn + 1 end

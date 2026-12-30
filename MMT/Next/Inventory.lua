@@ -12,6 +12,7 @@
 --       see Data.lua), f = the snapshot }
 --   A snapshot is a flat list of texts, so two of them are easy to compare and to send:
 --       c = class, g = guild, B = "1" bags read, K = the bank as of then (nil: never seen)
+--       U, V = used and all slots, "62/80", of the bags (without keyring) and the bank
 --       e<slot> = item, b<item> = count in the bags (with keyring), k<item> = count in the bank
 --       item = the item string without "item:", e.g. "2589" or "4567:0:0:0:0:0:-17"
 --   MMTInventoryDB.guilds[guild] = { t = last change, seen = last looked at, f = { ["<tab>:<item>"] = count } }
@@ -161,21 +162,24 @@ local function BankIDs()
 end
 -- adds the items of these bags to f; false: no bag has a slot (not loaded, or not at the bank)
 local function ReadBags(ids, kind, f)
-    local any = false
+    local any, used, all = false, 0, 0
+    local keys = (Enum and Enum.BagIndex and Enum.BagIndex.Keyring) or KEYRING_CONTAINER
     if not C_Container then return false end
     for _, bag in ipairs(ids) do
         local slots = N(Plain(ns.Safe(C_Container.GetContainerNumSlots, bag)))
         any = any or slots > 0
+        if bag ~= keys then all = all + slots end
         for slot = 1, slots do
             local info = Plain(ns.Safe(C_Container.GetContainerItemInfo, bag, slot))
             if type(info) == "table" then
+                if bag ~= keys then used = used + 1 end
                 local id = Plain(info.itemID)
                 local item = Inv.ItemString(info.hyperlink) or (id and tostring(id))
                 if item then f[kind .. item] = tostring(N(f[kind .. item]) + math.max(1, N(Plain(info.stackCount)))) end
             end
         end
     end
-    return any
+    return any, used .. "/" .. all
 end
 
 local bankOpen, dirty, started = false, true, false
@@ -199,8 +203,11 @@ local function Own()
     local f = { c = Plain((select(2, UnitClass("player")))), g = Plain((ns.Safe(GetGuildInfo, "player"))) }
     if f.g then f.g = f.g:gsub("[;=]", " ") elseif ns.Safe(IsInGuild) then f.g = old.g end
     for slot = 1, 19 do f["e" .. slot] = Inv.ItemString(GetInventoryItemLink("player", slot)) end
-    if ReadBags(BagIDs(), "b", f) then f.B = "1" else Keep(old, f, "b") f.B = old.B end
-    if bankOpen and ReadBags(BankIDs(), "k", f) then f.K = tostring(time()) else Keep(old, f, "k") f.K = old.K end
+    local any, slots = ReadBags(BagIDs(), "b", f)
+    if any then f.B, f.U = "1", slots else Keep(old, f, "b") f.B, f.U = old.B, old.U end
+    any = false
+    if bankOpen then any, slots = ReadBags(BankIDs(), "k", f) end
+    if any then f.K, f.V = tostring(time()), slots else Keep(old, f, "k") f.K, f.V = old.K, old.V end
     -- (looked at the bank and nothing changed there: only a new time, not worth a message)
     local gear, other = false, false
     for k, v in pairs(f) do if old[k] ~= v and k ~= "K" then if k:sub(1, 1) == "e" then gear = true else other = true end end end
@@ -586,6 +593,13 @@ function Inv.Items(key, where)
     local out = {}
     for k, v in pairs(rec.f) do if k:match("^" .. kind .. "%d") then out[k:sub(2)] = N(v) end end
     return out
+end
+-- used and all slots of the bags (without the keyring) or the bank; nil: not known
+function Inv.Slots(key, where)
+    if key and ns.IsSelf(key) then Own() end
+    local rec = key and DB().chars[key]
+    local used, all = tostring(rec and rec.f[where == "BANK" and "V" or "U"] or ""):match("^(%d+)/(%d+)$")
+    return tonumber(used), tonumber(all)
 end
 -- what it wears: { [inventory slot] = item string }, and when that was last heard; nil: not known
 function Inv.Equipped(key)
