@@ -772,28 +772,32 @@ end
 -- a kill counted unknown (the game hid its name and GUID) gets the name of a corpse
 -- looted a little later: each corpse once, the oldest unnamed kill of the last minutes
 local corpsesSeen = {}   -- [GUID] = true
-local function NameKillFrom(from)
-    if not (from and from.kind == "corpse" and from.guid and from.n and from.n ~= "(unknown NPC)") then return end
-    if corpsesSeen[from.guid] then return end
-    corpsesSeen[from.guid] = true
+-- mark: "corpse" = looted here, "told" = the looter told it: both can tell of the same corpse
+function Ledger.NameCorpse(n, s, mark)
     local now = time()
     -- the corpse of a kill that has its name already (a boss, one with experience): nothing to name
     for _, e in ipairs(recentKills) do
-        if now - e.t <= 300 and e.n == from.n and not e.corpse and (not e.s or e.s == from.s) then
-            e.corpse = true
-            if not e.s then e.s = from.s Save(e) end
+        if now - e.t <= 300 and e.n == n and not e[mark] and (not e.s or not s or e.s == s) then
+            e[mark] = true
+            if s and not e.s then e.s = s Save(e) end
             return
         end
     end
     for _, e in ipairs(recentKills) do
         if now - e.t <= 300 and (e.n == nil or e.n == "(unknown NPC)") and not e.named then
-            e.named, e.corpse = true, true
-            Ledger.NameKill(e, from.n, from.s)
-            if Ledger.CorpseNamed then Ledger.CorpseNamed(from.n) end
+            e.named, e[mark] = true, true
+            Ledger.NameKill(e, n, s)
+            if Ledger.CorpseNamed then Ledger.CorpseNamed(n) end
             for _, fn in ipairs(listeners) do pcall(fn, e) end
             return
         end
     end
+end
+local function NameKillFrom(from)
+    if not (from and from.kind == "corpse" and from.guid and from.n and from.n ~= "(unknown NPC)") then return end
+    if corpsesSeen[from.guid] then return end
+    corpsesSeen[from.guid] = true
+    Ledger.NameCorpse(from.n, from.s, "corpse")
 end
 
 local function ScanLoot(fresh)
@@ -1052,6 +1056,19 @@ ns.Listen("TEAM_MESSAGE", function(key, _, text)
     for _, c in ipairs(type(t.c) == "table" and t.c or {}) do
         local n = type(c) == "table" and t.n[tonumber(c[1]) or 0]
         if type(n) == "string" then TeamCorpse(n, tonumber(c[2])) end
+    end
+    -- inside an instance the game hides who died: the looter's corpses name the kills here too
+    -- (a boss has its name from its encounter)
+    if tostring(Zone()):sub(1, 2) == "i:" then
+        local coins = {}   -- (one entry per corpse with coins; items tell of a name only once)
+        local function Tell(n)
+            if n ~= "(unknown NPC)" and Ledger.KindOf(n, nil, nil, (Zone())) ~= "dungeon boss" then Ledger.NameCorpse(n, nil, "told") end
+        end
+        for _, c in ipairs(type(t.c) == "table" and t.c or {}) do
+            local n = type(c) == "table" and t.n[tonumber(c[1]) or 0]
+            if type(n) == "string" then coins[n] = true Tell(n) end
+        end
+        for _, n in ipairs(t.n) do if type(n) == "string" and not coins[n] then Tell(n) end end
     end
     local from = {}   -- [item ID] = from how many NPCs
     for _, it in ipairs(type(t.i) == "table" and t.i or {}) do
@@ -2367,6 +2384,7 @@ function Ledger.NameKill(e, name, id)
     Ledger.CountNpc("npc", "kd", e, 1)
     SetKind(e, Ledger.KindOf and Ledger.KindOf(name, e.st, e.s, e.z))
     Save(e)
+    if e._day and e.t and time() - e.t < 600 then Ledger.NameReps(e._day, e) end
 end
 -- a day's kills recorded as "normal" for want of anything better: their kind by the NPC
 function Ledger.FixKinds(day)
@@ -3492,6 +3510,47 @@ function Ledger.DayEvents(day, texts)
         end
     end
     return out
+end
+-- a day's kills as events that can be changed (NameKill, Save); not those of the old modules
+function Ledger.KillsOf(day)
+    local out = {}
+    for i, line in ipairs(DB().ev[day] or {}) do
+        if line:find("\tkill\t", 1, true) then
+            local e = Unpack(line)
+            if e.k == "kill" and e.t and not e.im then
+                e._day, e._idx, e._line = day, i, line
+                out[#out + 1] = e
+            end
+        end
+    end
+    return out
+end
+-- reputation told with a kill that got its name only later: a day's, or (kill) that one's
+function Ledger.NameReps(day, kill)
+    local list, reps, fixed = DB().ev[day] or {}, {}, 0
+    for i = #list, 1, -1 do
+        local line = list[i]
+        if kill and (tonumber(line:match("^%d+")) or 0) < kill.t - 1 then break end
+        if line:find("(unknown NPC)", 1, true) and line:find("\trep\tkill\t", 1, true) then
+            local e = Unpack(line)
+            if not e.im then e._day, e._idx, e._line = day, i, line reps[#reps + 1] = e end
+        end
+    end
+    if #reps == 0 then return 0 end
+    for _, k in ipairs(kill and { kill } or Ledger.KillsOf(day)) do
+        if k.n and k.n ~= "(unknown NPC)" then
+            local best
+            for _, e in ipairs(reps) do
+                if not e.used and e.c == k.c and math.abs(e.t - k.t) <= 1 and (not best or math.abs(e.t - k.t) < math.abs(best.t - k.t)) then best = e end
+            end
+            if best then
+                best.used, best.r, best.s = true, k.n, k.s
+                Save(best)
+                fixed = fixed + 1
+            end
+        end
+    end
+    return fixed
 end
 function Ledger.Daily() return DB().daily end
 -- the days with events, newest first

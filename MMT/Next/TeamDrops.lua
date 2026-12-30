@@ -27,7 +27,7 @@ local Ledger = ns.Ledger
 local Drops = {}
 Ledger.TeamDrops = Drops
 
-local SAME, EPOCH = 3, 1.7e9
+local SAME, KILLS, EPOCH = 3, 300, 1.7e9
 local function N(v) return tonumber(v) or 0 end
 local function Plain(v) if v == nil or ns.IsSecret(v) then return nil end return v end
 local function DB()
@@ -129,15 +129,17 @@ function Drops.Renew() wipe(own) end   -- (older days were corrected: Import.lua
 -- What the others add
 ---------------------------------------------------------------------------
 -- how many of the others' times are not among ours already: each of ours stands for one of theirs
-local function More(ours, lists)
+-- (apart: seconds that the same one may be apart, SAME if not told)
+local function More(ours, lists, apart)
+    apart = apart or SAME
     local union, more = {}, 0
     for i, t in ipairs(ours) do union[i] = t end
     for _, list in ipairs(lists) do
         table.sort(union)
         local j, new = 1, {}
         for _, t in ipairs(list) do
-            while union[j] and union[j] < t - SAME do j = j + 1 end
-            if union[j] and union[j] <= t + SAME then j = j + 1 else new[#new + 1] = t end
+            while union[j] and union[j] < t - apart do j = j + 1 end
+            if union[j] and union[j] <= t + apart then j = j + 1 else new[#new + 1] = t end
         end
         for _, t in ipairs(new) do union[#union + 1] = t end
         more = more + #new
@@ -173,12 +175,102 @@ local function DayExtra(day)
                 Into(out, name, 0, x.m, 0, x.i)
             end
         end
-        Into(out, name, k + More(me[2], kills), 0, mt + More(me[4], coins))
+        -- a kill named by its corpse has the time of another kill of the last minutes: the same NPC
+        -- within KILLS seconds is the same kill, but never fewer kills than corpses with coins
+        local corpses = More(me[4], coins)
+        Into(out, name, k + math.max(More(me[2], kills, KILLS), #me[4] + corpses - #me[2]), 0, mt + corpses)
     end
     return out
 end
 
 local cache, fresh, sum = {}, {}, nil   -- [day] = its extra; is it up to date; all of them with the older days
+
+---------------------------------------------------------------------------
+-- Names for unnamed kills
+---------------------------------------------------------------------------
+-- Inside an instance the game hides who died; only the experience line tells, so a character without
+-- experience has no names. The others' days have them: a kill that two other accounts tell in the
+-- same second is taken (names from corpses have no exact time and say nothing here).
+-- The user's choice: from this day on, older dungeon runs stay as they are.
+local NAMES_FROM = "2026-12-30"
+local function TeamNames(day)
+    local by = {}   -- [NPC] = { { time, account }, ... }
+    for acc, days in pairs(DB().td) do
+        for name, x in pairs(Read(days[day])) do
+            by[name] = by[name] or {}
+            for _, t in ipairs(x[2]) do table.insert(by[name], { t, acc }) end
+        end
+    end
+    local out = {}
+    for name, list in pairs(by) do
+        table.sort(list, function(a, b) if a[1] ~= b[1] then return a[1] < b[1] end return a[2] < b[2] end)
+        local i = 1
+        while i <= #list do
+            local start, count = list[i][1], {}
+            while list[i] and list[i][1] - start <= 1 do count[list[i][2]] = (count[list[i][2]] or 0) + 1 i = i + 1 end
+            local n = {}
+            for _, c in pairs(count) do n[#n + 1] = c end
+            table.sort(n, function(a, b) return a > b end)
+            for _ = 1, n[2] or 0 do out[#out + 1] = { n = name, t = start } end
+        end
+    end
+    table.sort(out, function(a, b) if a.t ~= b.t then return a.t < b.t end return a.n < b.n end)
+    return out
+end
+-- names this account's kills of a day; returns how many
+function Drops.NameKills(day)
+    if day < NAMES_FROM then return 0 end
+    local mine, open, fixed = {}, {}, 0
+    for _, e in ipairs(Ledger.KillsOf(day)) do
+        if e.g ~= "s" and tostring(e.z):sub(1, 2) == "i:" then
+            local list = (e.n == nil or e.n == "(unknown NPC)") and open or mine
+            list[#list + 1] = e
+        end
+    end
+    if #open == 0 then return 0 end
+    local team = TeamNames(day)
+    -- the nearest one of a list within some seconds that fits
+    local function Nearest(list, t, within, fits)
+        local best
+        for _, e in ipairs(list) do
+            if not e.used and math.abs(e.t - t) <= within and fits(e) and (not best or math.abs(e.t - t) < math.abs(best.t - t)) then best = e end
+        end
+        if best then best.used = true end
+        return best
+    end
+    for _, within in ipairs({ SAME, KILLS, 1800 }) do   -- (those named here already, some by a corpse much later)
+        for _, x in ipairs(team) do
+            if not x.done and Nearest(mine, x.t, within, function(e) return e.n == x.n end) then x.done = true end
+        end
+    end
+    for _, within in ipairs({ SAME, KILLS }) do
+        for _, exact in ipairs({ true, false }) do
+            for _, x in ipairs(team) do
+                if not x.done then
+                    local e = Nearest(open, x.t, within, function(e)
+                        local kind = Ledger.KindOf(x.n, "normal", nil, e.z)
+                        -- ("elite" was read from the NPC, "normal" also stands for not known)
+                        return kind ~= "dungeon boss" and (kind == e.st or not exact and e.st == "normal")
+                    end)
+                    if e then
+                        x.done, fixed = true, fixed + 1
+                        Ledger.NameKill(e, x.n)
+                    end
+                end
+            end
+        end
+    end
+    Ledger.NameReps(day)
+    if fixed > 0 then own[day], fresh[day], sum = nil, nil, nil end
+    return fixed
+end
+function Drops.NameAll()
+    local n = 0
+    for _, day in ipairs(Ledger.Days()) do n = n + Drops.NameKills(day) if day >= NAMES_FROM then Ledger.NameReps(day) end end
+    if n > 0 then ns.Debug("ledger: %d unnamed kills got their name from the team's data", n) ns.Fire("LEDGER_IMPORTED") end
+    return n
+end
+
 local function Changed(day) if day then fresh[day] = nil else fresh = {} end end
 -- one day that isn't up to date; false: all are (a day at a time, weeks at once would be felt)
 local function Work()
@@ -267,7 +359,7 @@ local function Finish()
     local open, asked = 0, 0
     for _, n in pairs(s.left) do asked = asked + 1 if n ~= 0 then open = open + 1 end end
     sync = nil
-    if open < asked then DB().tdAt = time() end
+    if open < asked then DB().tdAt = time() Drops.NameAll() end
     if s.mine then
         ns.Print(open == 0 and "The loot data of the team is synced."
             or ("The loot data of the team is synced, %d of %d members didn't answer completely. Sync again later to get the rest."):format(open, asked))
