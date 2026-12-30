@@ -48,6 +48,13 @@ local function Npcs()
     return d.npcs
 end
 
+-- encounters the game calls otherwise than their NPC. Others are learned when a kill tells both
+-- names at once (MMTLedgerDB.bossNames)
+local BOSS_NAMES = { ["Kirtonos"] = "Kirtonos the Herald", ["Ras Frostwhisperer"] = "Ras Frostwhisper" }
+function Ledger.BossName(name)
+    local learned = Ledger.DB().bossNames
+    return name and (learned and learned[name] or BOSS_NAMES[name]) or name
+end
 local encounterUnits = {}   -- names of the current encounter's boss units
 
 -- NPC ID -> name for the whole account (MMTLedgerDB.npcIds): learned from every
@@ -285,13 +292,13 @@ end
 M:On("ENCOUNTER_START", function(_, name)
     for k in pairs(encounterUnits) do encounterUnits[k] = nil end
     local zk = CurrentZone()
-    encounter = { name = Plain(name), zk = zk, raid = InRaid() }   -- counted: its boss kill is counted
+    encounter = { name = Ledger.BossName(Plain(name)), zk = zk, raid = InRaid() }   -- counted: its boss kill is counted
     M:Debug("encounter started: %s (%s, %s)", tostring(encounter.name), encounter.raid and "raid" or "dungeon", tostring(zk))
     lastEncounter = ("%s, started %s"):format(tostring(encounter.name), date("%H:%M"))
 end)
 
 M:On("ENCOUNTER_END", function(id, name, difficulty, size, success)
-    name = Plain(name)
+    name = Ledger.BossName(Plain(name))
     local args = ("id %s, %s, difficulty %s, size %s, success %s"):format(tostring(Plain(id)), tostring(name),
         tostring(Plain(difficulty)), tostring(Plain(size)), tostring(Plain(success)))
     local e = encounter or { name = name, zk = CurrentZone(), raid = InRaid() }
@@ -412,6 +419,11 @@ end
 --         renamed / dropped).
 -- So two Oozelings dying in the same second are two kills (two experience
 -- lines), and each nameplate death without a name joins one of them.
+-- "Kirtonos" (the encounter) and "Kirtonos the Herald" (its NPC): one of them is the encounter's name
+local function Twins(a, b)
+    local e, n = encounter and encounter.name, math.min(#a, #b)
+    return a ~= b and (a == e or b == e) and n >= 6 and a:sub(1, n) == b:sub(1, n)
+end
 local WINDOW = 3
 local PAIR = 8    -- the second line of a kill can come several seconds later
 local kills = {}  -- { t, last (newest signal), name (nil: unknown), guid, src = { [source] = true } }
@@ -490,6 +502,7 @@ local function Count(name, guid, source, at)
     end
     if name then
         Find(function(e) return e.name == name and Near(e, WINDOW) end)
+        Find(function(e) return e.name ~= nil and Twins(e.name, name) and Near(e, WINDOW) end)
         Find(function(e) return not e.name and Near(e, PAIR) end)
     else
         Find(function(e) return e.name ~= nil and Near(e, PAIR) end)
@@ -501,6 +514,21 @@ local function Count(name, guid, source, at)
         join.guid = join.guid or guid
         if at > join.last then join.last = at end
         diag.joined = diag.joined + 1
+        if name and join.name and Twins(join.name, name) then
+            local old, real = encounter.name, join.name == encounter.name and name or join.name
+            local d, n = Ledger.DB(), Npcs()[real] or {}
+            d.bossNames = d.bossNames or {}
+            d.bossNames[old], encounter.name = real, real
+            MarkBoss(n, encounter.zk)
+            Npcs()[real] = n
+            M:Debug("encounter %s is the NPC %s", old, real)
+            if join.name == old then
+                join.name = real
+                ns.Fire("LEDGER_KILL_RENAMED", old, real)
+            else
+                ns.Fire("LEDGER_KILL_RENAMED", real, real)   -- (its kind: a dungeon boss)
+            end
+        end
         if name and not join.name then
             join.name = name
             if join.guid then laterNames[join.guid] = nil end

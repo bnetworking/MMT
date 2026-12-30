@@ -501,6 +501,19 @@ local function FixQuestCosts()
     ns.Debug("ledger: %d payments for quests corrected", n)
     return 0
 end
+local function FixKills()
+    local d, n, runs = Ledger.DB(), 0, {}
+    for day in Each(d.ev) do n = n + Ledger.FixKills(day, runs) coroutine.yield() end
+    for _, r in ipairs(d.runs or {}) do
+        if runs[r.id] and r.e and r.sum and not r.im and d.ev[Today(r.s)] then
+            local new = Ledger.RunSum(r)
+            r.sum.kills, r.sum.deaths = new.kills, new.deaths
+        end
+    end
+    if Ledger.TeamDrops then Ledger.TeamDrops.Renew() end
+    ns.Debug("ledger: %d kills, deaths and reputation gains corrected", n)
+    return 0
+end
 local function FixFlights()
     local n = 0
     for day in Each(Ledger.DB().ev) do n = n + Ledger.FixFlights(day) coroutine.yield() end
@@ -675,6 +688,7 @@ function Tick()
         elseif key == "drops" then job = { name = key, co = coroutine.create(function() local apply = DropsBefore() return type(apply) == "function" and apply() or 0 end) }
         elseif key == "kinds2" then job = { name = key, co = coroutine.create(FixKinds) }
         elseif key == "disenchant" then job = { name = key, co = coroutine.create(FixDisenchants) }
+        elseif key == "kills" then job = { name = key, co = coroutine.create(FixKills) }
         elseif key == "questcosts" then job = { name = key, co = coroutine.create(FixQuestCosts) }
         elseif key == "sales" then job = { name = key, co = coroutine.create(FixSales) }
         elseif key == "flights" then job = { name = key, co = coroutine.create(FixFlights) }
@@ -709,6 +723,7 @@ ns.On("PLAYER_LOGIN", function()
         if Open(st, "flights") then queue[#queue + 1] = "flights" end
         if Open(st, "sales") then queue[#queue + 1] = "sales" end
         if Open(st, "questcosts") then queue[#queue + 1] = "questcosts" end
+        if Open(st, "kills") then queue[#queue + 1] = "kills" end
         if Open(st, "disenchant") then queue[#queue + 1] = "disenchant" end
         if Open(st, "totals") then queue[#queue + 1] = "totals" end
         if Open(st, "drops") then queue[#queue + 1] = "drops" end

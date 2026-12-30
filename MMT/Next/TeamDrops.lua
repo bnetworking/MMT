@@ -123,6 +123,8 @@ local function Own(day)
     return own[day]
 end
 
+function Drops.Renew() wipe(own) end   -- (older days were corrected: Import.lua)
+
 ---------------------------------------------------------------------------
 -- What the others add
 ---------------------------------------------------------------------------

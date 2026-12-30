@@ -777,9 +777,17 @@ local function NameKillFrom(from)
     if corpsesSeen[from.guid] then return end
     corpsesSeen[from.guid] = true
     local now = time()
+    -- the corpse of a kill that has its name already (a boss, one with experience): nothing to name
+    for _, e in ipairs(recentKills) do
+        if now - e.t <= 300 and e.n == from.n and not e.corpse and (not e.s or e.s == from.s) then
+            e.corpse = true
+            if not e.s then e.s = from.s Save(e) end
+            return
+        end
+    end
     for _, e in ipairs(recentKills) do
         if now - e.t <= 300 and (e.n == nil or e.n == "(unknown NPC)") and not e.named then
-            e.named = true
+            e.named, e.corpse = true, true
             Ledger.NameKill(e, from.n, from.s)
             if Ledger.CorpseNamed then Ledger.CorpseNamed(from.n) end
             for _, fn in ipairs(listeners) do pcall(fn, e) end
@@ -2494,6 +2502,96 @@ function Ledger.FixQuestCosts(day)
     end
     return fixed
 end
+-- an event that never happened: out of the day's list and every total
+function Ledger.Remove(e)
+    local d = DB()
+    local list = d.ev[e._day]
+    local at
+    for i = 1, #(list or {}) do if list[i] == e._line then at = i break end end
+    if not at then return end
+    table.remove(list, at)
+    Shift(e, -(e.a or 0))
+    local day, l, lr = d.daily[Today(e.t)], Life(e.c), LevelRec(e.c, e.lv)
+    local r = day and day[e.c]
+    if r and r.n and r.n[e.k] then r.n[e.k] = math.max(0, r.n[e.k] - 1) end
+    if l.n[e.k] then l.n[e.k] = math.max(0, l.n[e.k] - 1) end
+    if e.k == "kill" then Ledger.CountNpc("npc", "kd", e, -1) if lr then lr.k = math.max(0, (lr.k or 0) - 1) end
+    elseif e.k == "death" then Ledger.CountNpc("npcd", "dd", e, -1) if lr then lr.d = math.max(0, (lr.d or 0) - 1) end end
+end
+-- bosses, deaths and reputation recorded before Core 1.4.134:
+--   * a boss's corpse gave its name to an unnamed kill before it: unnamed again
+--   * a boss counted by its encounter's name and by its own: one kill
+--   * a death told twice, or again after a /reload: one death
+--   * reputation told just before its kill: from that kill
+-- runs: { [run] = true } those changed
+function Ledger.FixKills(day, runs)
+    local kills, deaths, reps, fixed = {}, {}, {}, 0
+    for i, line in ipairs(DB().ev[day] or {}) do
+        local list = line:find("\tkill\t", 1, true) and kills or line:find("\tdeath\t", 1, true) and deaths or line:find("\trep\tother\t", 1, true) and reps
+        if list then
+            local e = Unpack(line)
+            if e.t and not e.im and e.t < (Ledger.sessionStart or 0) and (e.k == "kill" or e.k == "death" or e.k == "rep") then
+                e._day, e._idx, e._line = day, i, line
+                list[#list + 1] = e
+            end
+        end
+    end
+    local function Fixed(e) fixed = fixed + 1 if e.i and runs then runs[e.i] = true end end
+    for _, e in ipairs(kills) do
+        if e.st == "dungeon boss" and Ledger.BossName(e.n) ~= e.n then
+            local real, twin = Ledger.BossName(e.n), nil
+            for _, o in ipairs(kills) do if o ~= e and not o.gone and o.c == e.c and o.n == real and math.abs(o.t - e.t) <= 3 then twin = o end end
+            if twin then twin.gone = true Ledger.Remove(twin) end
+            Ledger.CountNpc("npc", "kd", e, -1)
+            e.n = real
+            Ledger.CountNpc("npc", "kd", e, 1)
+            Save(e)
+            Fixed(e)
+        end
+    end
+    for _, e in ipairs(kills) do
+        if e.st == "dungeon boss" and not e.s and not e.gone then
+            for _, o in ipairs(kills) do
+                if o ~= e and not o.gone and o.c == e.c and o.n == e.n and o.s and math.abs(o.t - e.t) <= 300 then
+                    e.s = o.s
+                    Save(e)
+                    Ledger.CountNpc("npc", "kd", o, -1)
+                    o.n, o.s, o.gone = "(unknown NPC)", nil, true
+                    Ledger.CountNpc("npc", "kd", o, 1)
+                    SetKind(o, "normal")
+                    Save(o)
+                    Fixed(o)
+                    break
+                end
+            end
+        end
+    end
+    local open = {}   -- [character] = its death without an end
+    for _, e in ipairs(deaths) do
+        local x = open[e.c]
+        if x and e.t - (x.last or x.t) <= 120 then
+            if e.dur then
+                x.dur, x.dl, x.d, x.p, x.tm = e.t - x.t + e.dur, e.dl, e.d, e.p, e.tm
+                Save(x)
+                open[e.c] = nil
+            else x.last = e.t end
+            Ledger.Remove(e)
+            Fixed(x)
+        else open[e.c] = not e.dur and e or nil end
+    end
+    for _, e in ipairs(reps) do
+        for _, o in ipairs(kills) do
+            if o.c == e.c and not o.gone and o.t >= e.t and o.t - e.t <= 1 then
+                SetKind(e, "kill")
+                e.r, e.s = o.n, o.s
+                Save(e)
+                fixed = fixed + 1
+                break
+            end
+        end
+    end
+    return fixed
+end
 -- the kind of the kill just counted unknown (the game hides the name, not the kind)
 ns.Listen("LEDGER_KILL_KIND", function(kind)
     local e = recentKills[#recentKills]
@@ -2509,9 +2607,33 @@ ns.Listen("LEDGER_KILL", function(name, guid, kind, source)
     lastKill = { n = name, s = e and e.s, t = GetTime(), e = e }
     guid = Plain(guid)
     if guid and name and name ~= "(unknown NPC)" then guidNames[guid] = name end
+    -- reputation told just before its kill
+    for i = #Ledger.early, 1, -1 do
+        local x = Ledger.early[i]
+        if e and x.e.k == "rep" and x.e.st == "other" and GetTime() - x.t <= 1.5 then
+            table.remove(Ledger.early, i)
+            Ledger.SetKind(x.e, "kill")
+            x.e.r, x.e.s = e.n, e.s
+            Save(x.e)
+            for _, fn in ipairs(listeners) do pcall(fn, x.e) end
+            break
+        end
+    end
     if e then
         recentKills[#recentKills + 1] = e
-        if #recentKills > 20 then table.remove(recentKills, 1) end
+        if #recentKills > 40 then table.remove(recentKills, 1) end
+    end
+end)
+-- a boss counted by its encounter's name ("Kirtonos"): the NPC's own name
+ns.Listen("LEDGER_KILL_RENAMED", function(old, name)
+    for i = #recentKills, 1, -1 do
+        local e = recentKills[i]
+        if time() - e.t > 15 then break end
+        if e.n == old then
+            Ledger.NameKill(e, name)
+            for _, fn in ipairs(listeners) do pcall(fn, e) end
+            return
+        end
     end
 end)
 -- an unknown kill got its name: the latest unknown kill of the last seconds
@@ -2555,7 +2677,26 @@ local function Durability()
     end
     return max > 0 and (cur / max * 100) or nil
 end
+-- dead at the login: the death recorded before it goes on
+function Ledger.DeathBefore()
+    if time() - (Ledger.sessionStart or 0) > 60 then return nil end
+    local day, me = Today(time()), Me()
+    local list = DB().ev[day] or {}
+    for i = #list, 1, -1 do
+        if list[i]:find("\tdeath\t", 1, true) then
+            local e = Unpack(list[i])
+            if e.c == me then
+                if e.dur or time() - e.t > 1800 then return nil end
+                e._day, e._idx, e._line = day, i, list[i]
+                return e
+            end
+        end
+    end
+end
 ns.On("PLAYER_DEAD", function()
+    if death then return end   -- (told twice)
+    local before = Ledger.DeathBefore()
+    if before then death = { t0 = GetTime() - (time() - before.t), e = before } return end
     death = { t0 = GetTime(), dur0 = Durability() }
     offerer = nil
     local this = death
@@ -2607,6 +2748,7 @@ ns.On("PLAYER_ALIVE", function()
     Revived()
 end)
 ns.On("PLAYER_UNGHOST", Revived)
+ns.On("PLAYER_REGEN_DISABLED", Revived)   -- (its event missed: fighting again)
 
 do
 ---------------------------------------------------------------------------
@@ -2902,6 +3044,13 @@ function LootMark(id, quality)
 end
 -- items this character gives out as master looter (MMT's Loot Distribution or by hand)
 if type(GiveMasterLoot) == "function" then
+    local giving = {}   -- [slot] = its event, not sure yet
+    -- (gone: given)
+    ns.On("LOOT_SLOT_CLEARED", function(slot)
+        slot = Plain(slot)
+        local e = slot and giving[slot]
+        if e then giving[slot] = nil Ledger.Add(e) end
+    end)
     hooksecurefunc("GiveMasterLoot", function(slot, index)
         local link = Plain(Safe(GetLootSlotLink, slot))
         if type(link) ~= "string" then return end
@@ -2909,8 +3058,16 @@ if type(GiveMasterLoot) == "function" then
         local who, team = Partner(name)
         local id = tonumber(link:match("item:(%d+)"))
         Ledger.LearnItem(link)
-        Ledger.Add({ k = "ml", st = "master", s = id, n = link:match("%[(.-)%]"), a = tonumber(Nth(3, GetLootSlotInfo, slot)) or 1,
-            q = tonumber(Nth(5, GetLootSlotInfo, slot)), p = who, tm = team and 1 or nil })
+        local e = { k = "ml", st = "master", s = id, n = link:match("%[(.-)%]"), a = tonumber(Nth(3, GetLootSlotInfo, slot)) or 1,
+            q = tonumber(Nth(5, GetLootSlotInfo, slot)), p = who, tm = team and 1 or nil, t = time() }
+        -- still in the window a second later: the game refused it (bags full, too far away, ...)
+        giving[slot] = e
+        C_Timer.After(1, function()
+            if giving[slot] ~= e then return end   -- (tried again)
+            giving[slot] = nil
+            if Plain(Safe(GetLootSlotLink, slot)) == link then return end
+            Ledger.Add(e)
+        end)
     end)
 end
 
