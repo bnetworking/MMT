@@ -534,7 +534,7 @@ local function Tooltip(row)
     if not e then return end
     GameTooltip:SetOwner(row, "ANCHOR_CURSOR")
     if e.k == "loot" and e.s then
-        GameTooltip:SetHyperlink("item:" .. e.s)
+        GameTooltip:SetHyperlink(ns.Ledger.ItemString(e.s, e.n))
     else
         GameTooltip:SetText((KIND[e.k] or e.k) .. ": " .. SourceText(e))
     end

@@ -15,6 +15,7 @@
 --   LSD:<since>:<sums>     the sums (FIELDS, comma-separated)
 --   LSW:<since>:<I|K>      asked too while the tab Loot (I) or Kills (K) is shown
 --   LSI:<since>\n<id>\t<quality>\t<count>\t<copper>\t<name>\n...   items, only those changed
+--   LSL:<since>\n<item key>\t<name>\n...     with LSI: the items with a suffix (Ledger.ItemKey)
 --   LSN:<since>\n<kills>\t<XP>\t<name>\n...                          NPCs, only those changed
 -- Kills and quests are what one of them counted at most (everybody sees the group's kills), the
 -- rest adds up. XP is always this character's alone.
@@ -219,6 +220,14 @@ local function SendList(key, a, which)
         out[#out + 1] = which == "I" and ("%d\t%s\t%d\t%d\t%s"):format(x.id or 0, x.q or "", x.a, x.v, x.n or "") or ("%d\t%d\t%s"):format(x.a, x.v, k)
     end
     ns.SendLong(table.concat(out, "\n"), ns.WhisperTarget(key), "BULK")
+    -- which "... of the Elder" it is: only the link tells, for the tooltip
+    local known, exact = which == "I" and Ledger.DB().itemKeys, { "LSL:" .. a.since }
+    for i = 1, known and math.min(40, #keys) or 0 do
+        local x = list[keys[i]]
+        local item = x.n and known[(x.id or 0) .. ":" .. x.n]
+        if item then exact[#exact + 1] = item .. "\t" .. x.n end
+    end
+    if exact[2] then ns.SendLong(table.concat(exact, "\n"), ns.WhisperTarget(key), "BULK") end
 end
 local function Answer()
     if next(askers) == nil or Plain(ns.Safe(UnitAffectingCombat, "player")) ~= false then return end
@@ -246,6 +255,11 @@ ns.Listen("TEAM_MESSAGE", function(key, _, text)
         if not a or a.since ~= since then a = { since = since, counter = Counter(since) } askers[key] = a a.counter.changed = true end
         a.till = GetTime() + 90
         if which then a[which] = a.till end
+        return
+    end
+    local items = text:match("^LSL:%d+\n(.+)$")
+    if items then
+        for item, name in items:gmatch("(%d+:[%-%d:]*)\t([^\n]+)") do Ledger.LearnItem(nil, name, item) end
         return
     end
     local kind, start, body = text:match("^LS([IN]):(%d+)\n(.+)$")
@@ -603,7 +617,7 @@ local function RowTip(id)
         local e = shownList[id]
         if not e then return end
         if Tab() == "LOOT" then
-            if not (e.id and pcall(GameTooltip.SetHyperlink, GameTooltip, "item:" .. e.id)) then GameTooltip:AddLine(e.n or "?", 1, 1, 1) end
+            if not (e.id and pcall(GameTooltip.SetHyperlink, GameTooltip, Ledger.ItemString(e.id, e.n))) then GameTooltip:AddLine(e.n or "?", 1, 1, 1) end
             GameTooltip:AddLine(" ")
             Line("Looted", Num(e.a))
             if e.a > 0 then Line("Worth each", CoinText(e.v / e.a, true)) end

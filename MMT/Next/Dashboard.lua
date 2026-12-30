@@ -587,7 +587,7 @@ function Next.LootTable(p, left, opts)
             end
             local text = Next.FeedText.Item({ s = e.id, n = e.n, q = e.q, a = 1 }):gsub("^1 x ", "")
             local row = Row(text, e.times, e.v and e.v * e.a, e.n or "", e.new)
-            row.link, row.linkTip = "item:" .. e.id, ("%d looted from %d corpses\nClick to see every NPC that dropped it"):format(e.a, e.times)
+            row.link, row.linkTip = ns.Ledger.ItemString(e.id, e.n), ("%d looted from %d corpses\nClick to see every NPC that dropped it"):format(e.a, e.times)
             row.onClick = function() Go(nil, nil, { id = e.id, text = text }) end
         end
         table.sort(rows, function(a, b) if a.sort[2] ~= b.sort[2] then return a.sort[2] > b.sort[2] end return tostring(a.sort[1]) < tostring(b.sort[1]) end)
@@ -1850,7 +1850,7 @@ Def({ key = "instances", label = "Instances this hour",
                     local b = e.best
                     rows[#rows + 1] = { e.n, tostring(e.runs), Remaining(e.sec / e.runs), Gold(e.gh), Gold(e.lh), "|cffffffff" .. Gold(e.gh + e.lh) .. "|r",
                         b and Next.FeedText.Item({ s = b.id, n = b.n, q = b.q, a = 1 }):gsub("^1 x ", "") or DASH, first = { 1, 1, 1 },
-                        link = b and "item:" .. b.id or nil, linkTip = b and ((b.auction and "Auctionator" or "Vendor price") .. ": " .. Money(b.each)) or nil,
+                        link = b and ns.Ledger.ItemString(b.id, b.n) or nil, linkTip = b and ((b.auction and "Auctionator" or "Vendor price") .. ": " .. Money(b.each)) or nil,
                         sort = { e.n, e.runs, e.sec / e.runs, e.gh, e.lh, e.gh + e.lh, b and b.each or 0 } }
                 end end
                 table.sort(rows, function(a, b) return a.sort[6] > b.sort[6] end)
@@ -1969,7 +1969,7 @@ Def({ key = "instances", label = "Instances this hour",
                 local src = e.r[1] and (T.SOURCE[e.r[1]] or e.r[1]) or DASH
                 irows[i] = { T.Item({ s = e.id, n = e.n, q = e.q, a = e.a }), e.each > 0 and ((e.auction and "|cffffffff" or "|cff999999") .. Money(e.each) .. "|r") or DASH,
                     src .. (#e.r > 1 and ("|cff888888 +%d|r"):format(#e.r - 1) or ""),
-                    link = "item:" .. e.id, linkTip = (e.auction and "Auctionator" or "Vendor price") .. ": " .. Money(e.each) .. " each"
+                    link = ns.Ledger.ItemString(e.id, e.n), linkTip = (e.auction and "Auctionator" or "Vendor price") .. ": " .. Money(e.each) .. " each"
                         .. (#e.r > 1 and "\nFrom: " .. table.concat(e.r, ", ") or "")
                         .. (e.npcs[1] and "\nClick for the loot table of " .. (#e.npcs > 1 and "these NPCs" or e.npcs[1]) or ""),
                     onClick = e.npcs[1] and function() itemLoot.Show(e.npcs, e.id) end or nil }

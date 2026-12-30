@@ -412,7 +412,7 @@ local function ItemText(e)
     local link = type(e._link) == "string" and e._link:find("|H", 1, true) and not e._link:find("%[%]") and e._link
     if not link then
         local c = e.q and ITEM_QUALITY_COLORS and ITEM_QUALITY_COLORS[e.q]
-        link = ("%s|Hitem:%s|h[%s]|h|r"):format(c and c.hex or "|cffffffff", tostring(e.s or 0), e.n or "item " .. tostring(e.s or "?"))
+        link = ("%s|H%s|h[%s]|h|r"):format(c and c.hex or "|cffffffff", ns.Ledger.ItemString(e.s, e.n), e.n or "item " .. tostring(e.s or "?"))
     end
     return link .. ((e.a or 1) > 1 and " x" .. e.a or "")
 end

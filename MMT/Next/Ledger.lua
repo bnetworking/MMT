@@ -431,6 +431,7 @@ function Ledger.Add(e)
     local day = Today(e.t)
     d.ev[day] = d.ev[day] or {}
     local list = d.ev[day]
+    if e._link then Ledger.LearnItem(e._link, e.n) end
     list[#list + 1] = Pack(e)
     e._day, e._idx, e._line = day, #list, list[#list]
     AddDaily(e)
@@ -623,6 +624,47 @@ function Ledger.ItemKey(link, id)
     local suffix, bonus = f[7] ~= "0" and f[7] or "", tonumber(f[13]) or 0
     if suffix == "" and bonus == 0 then return id end
     return id .. ":" .. suffix .. ":" .. table.concat(f, ":", 14, math.min(#f, 13 + bonus))
+end
+-- An event has the item's ID and its name; what makes it "... of the Elder" is only in the link.
+-- itemKeys["<ID>:<name>"] = ItemKey keeps that, for the tooltips (ItemString)
+function Ledger.LearnItem(link, name, key)
+    key = key or Ledger.ItemKey(link)
+    if type(key) ~= "string" then return end   -- (a plain item)
+    name = name or type(link) == "string" and link:match("%[(.-)%]")
+    if type(name) ~= "string" or name == "" then return end
+    local d = DB()
+    d.itemKeys = d.itemKeys or {}
+    d.itemKeys[key:match("^%d+") .. ":" .. name] = key
+end
+-- the bonus IDs of the suffixes, for items recorded before that (Core 1.4.133) or by others.
+-- (of Healing, Magic, Spirit and Stamina have several, depending on the item: not here)
+Ledger.SUFFIX = {
+    ["of Agility"] = 12728, ["of Arcane Protection"] = 12740, ["of Arcane Wrath"] = 12756, ["of Defense"] = 12736,
+    ["of Frost Protection"] = 12742, ["of Holy Wrath"] = 12759, ["of Intellect"] = 12729, ["of Nature Protection"] = 12743,
+    ["of Nature's Wrath"] = 12760, ["of Power"] = 12733, ["of Shadow Protection"] = 12744, ["of Shadow Wrath"] = 12761,
+    ["of Strength"] = 12732, ["of the Bandit"] = 12751, ["of the Bear"] = 12722, ["of the Beast"] = 12752, ["of the Boar"] = 12725,
+    ["of the Champion"] = 12753, ["of the Channeler"] = 12747, ["of the Defender"] = 12754, ["of the Eagle"] = 12718,
+    ["of the Elder"] = 12746, ["of the Falcon"] = 12724, ["of the Gorilla"] = 12723, ["of the Hierophant"] = 12750,
+    ["of the Monkey"] = 12721, ["of the Owl"] = 12720, ["of the Physician"] = 12748, ["of the Prophet"] = 12749,
+    ["of the Sorcerer"] = 12745, ["of the Tiger"] = 12727, ["of the Whale"] = 12719, ["of the Wolf"] = 12726,
+}
+-- "item:..." for a tooltip or a link, with the suffix the name tells
+function Ledger.ItemString(id, name)
+    id = tonumber(id) or 0
+    local keys = DB().itemKeys
+    local key = keys and name and keys[id .. ":" .. name]
+    if not key and type(name) == "string" and name:find(" of ", 1, true) then
+        -- (only if the item itself is called otherwise: "Elixir of Agility" has no suffix)
+        local base = Nth(1, (C_Item and C_Item.GetItemInfo) or GetItemInfo, id)
+        if type(base) == "string" and base ~= "" and #name > #base and name:sub(1, #base + 1) == base .. " " then
+            local bonus = Ledger.SUFFIX[name:sub(#base + 2)]
+            key = bonus and id .. "::" .. bonus
+        end
+    end
+    if not key then return "item:" .. id end
+    local suffix, list = key:match("^%d+:([^:]*):(.*)$")
+    local n = list ~= "" and select(2, list:gsub(":", "")) + 1 or 0
+    return "item:" .. id .. "::::::" .. suffix .. "::::::" .. (n > 0 and n .. ":" .. list or "")
 end
 -- the same item, as far as known (one of the two may only have its ID)
 function Ledger.SameItem(keyA, idA, keyB, idB)
@@ -2778,6 +2820,7 @@ local function RollDone(key, link, winner, how)
     winner = PlainName(winner)
     local id = tonumber(link:match("item:(%d+)"))
     local who, team = Partner(winner)
+    Ledger.LearnItem(link)
     local e = Ledger.Add({ k = "roll", st = r.choice or "need", s = id, n = link:match("%[(.-)%]"), a = r.roll or 0,
         p = who, tm = team and 1 or nil, d = how,
         q = id and C_Item and C_Item.GetItemQualityByID and tonumber(Plain(Safe(C_Item.GetItemQualityByID, id))) or nil })
@@ -2865,6 +2908,7 @@ if type(GiveMasterLoot) == "function" then
         local name = Plain(Safe(GetMasterLootCandidate, slot, index))
         local who, team = Partner(name)
         local id = tonumber(link:match("item:(%d+)"))
+        Ledger.LearnItem(link)
         Ledger.Add({ k = "ml", st = "master", s = id, n = link:match("%[(.-)%]"), a = tonumber(Nth(3, GetLootSlotInfo, slot)) or 1,
             q = tonumber(Nth(5, GetLootSlotInfo, slot)), p = who, tm = team and 1 or nil })
     end)
