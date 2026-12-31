@@ -955,8 +955,8 @@ end
 
 -- The looter: the corpses of a looting burst (and its own share of each one's coins)
 -- go out as one message, 2 s after the last loot (team messages go out at about one a
--- second): LL2:<packed { n = { corpse names }, c = { { name index, share } }, i = { { item ID, name index, receiver } } }>
--- (i: one entry per corpse and slot, in the order looted; receiver = team key, if master looted)
+-- second): LL2:<packed { n = { corpse names }, c = { { name index, share } }, i = { { item ID, name index, receiver } }, o = { [name] = true } }>
+-- (o: names that are no corpse: a node, a chest; i: one entry per corpse and slot, in the order looted; receiver = team key, if master looted)
 local batch, batchAt
 local function BatchName(name)
     for i, n in ipairs(batch.n) do if n == name then return i end end
@@ -969,7 +969,7 @@ local function Flush()
     if not b or (#b.c == 0 and #b.i == 0) then return end
     local c = {}
     for _, x in ipairs(b.c) do c[#c + 1] = { x[1], x[2] } end
-    local msg = "LL2:" .. ns.Pack(ns.Serialize({ n = b.n, c = c, i = b.i }))
+    local msg = "LL2:" .. ns.Pack(ns.Serialize({ n = b.n, c = c, i = b.i, o = next(b.o) and b.o or nil }))
     if #msg <= 240 then ns.SendToTeam(msg, true, "ALERT") else ns.SendLong(msg, nil, "ALERT") end
 end
 local function Later()
@@ -986,11 +986,13 @@ end
 -- read the window right away (fast loot empties it within the frame)
 local function ReadLoot()
     if not Plain(Safe(IsInGroup)) then return end
-    batch = batch or { n = {}, c = {}, i = {}, seen = {} }
+    batch = batch or { n = {}, c = {}, i = {}, o = {}, seen = {} }
     local moneyType = Enum and Enum.LootSlotType and Enum.LootSlotType.Money or 2
     for slot = 1, tonumber(Plain(Safe(GetNumLootItems))) or 0 do
         local from = SlotFrom(slot)
         local name = (from and from.n) or (lootFrom and lootFrom.n)
+        local kind = (from and from.n and from.kind) or (lootFrom and lootFrom.kind)
+        if name and kind and kind ~= "corpse" then batch.o[name] = true end
         if Plain(Safe(GetLootSlotType, slot)) == moneyType then
             if name then batch.c[#batch.c + 1] = { BatchName(name) } end   -- its share: below
         else
@@ -1072,7 +1074,7 @@ ns.Listen("TEAM_MESSAGE", function(key, _, text)
     if tostring(Zone()):sub(1, 2) == "i:" then
         local coins = {}   -- (one entry per corpse with coins; items tell of a name only once)
         local function Tell(n)
-            if n ~= "(unknown NPC)" and Ledger.KindOf(n, nil, nil, (Zone())) ~= "dungeon boss" then Ledger.NameCorpse(n, nil, "told") end
+            if n ~= "(unknown NPC)" and not (type(t.o) == "table" and t.o[n]) and Ledger.KindOf(n, nil, nil, (Zone())) ~= "dungeon boss" then Ledger.NameCorpse(n, nil, "told") end
         end
         for _, c in ipairs(type(t.c) == "table" and t.c or {}) do
             local n = type(c) == "table" and t.n[tonumber(c[1]) or 0]
@@ -1086,7 +1088,7 @@ ns.Listen("TEAM_MESSAGE", function(key, _, text)
         local id = type(it) == "table" and tonumber(it[1])
         local n = id and t.n[tonumber(it[2]) or 0]
         local to = id and type(it[3]) == "string" and it[3] or nil
-        if type(n) == "string" and (not to or ns.IsSelf(to)) then
+        if type(n) == "string" and not (type(t.o) == "table" and t.o[n]) and (not to or ns.IsSelf(to)) then
             list[#list + 1] = { id = id, n = n, to = to }
             if to then mine[id] = true end
         end
@@ -2404,6 +2406,19 @@ function Ledger.NameKill(e, name, id)
     Save(e)
     if e._day and e.t and time() - e.t < 600 then Ledger.NameReps(e._day, e) end
 end
+-- a kill with a wrong name: another one, or none (the reputation told with it follows: NameReps)
+function Ledger.RenameKill(e, name, id)
+    for _, r in ipairs(e.n and e.n ~= "(unknown NPC)" and Ledger.KillReps(e) or {}) do
+        r.r, r.s = "(unknown NPC)", nil
+        Save(r)
+        break
+    end
+    Ledger.CountNpc("npc", "kd", e, -1)
+    e.n, e.s = name, id
+    Ledger.CountNpc("npc", "kd", e, 1)
+    SetKind(e, name == "(unknown NPC)" and "normal" or Ledger.KindOf(name, "normal", id, e.z))
+    Save(e)
+end
 -- a day's kills recorded as "normal" for want of anything better: their kind by the NPC
 function Ledger.FixKinds(day)
     local fixed = 0
@@ -3556,6 +3571,20 @@ function Ledger.KillsOf(day)
             local e = Unpack(line)
             if e.k == "kill" and e.t and not e.im then
                 e._day, e._idx, e._line = day, i, line
+                out[#out + 1] = e
+            end
+        end
+    end
+    return out
+end
+-- the reputation told with a kill
+function Ledger.KillReps(k)
+    local out, list = {}, DB().ev[k._day] or {}
+    for i = math.max(1, k._idx - 6), math.min(#list, k._idx + 6) do
+        if list[i]:find("\trep\tkill\t", 1, true) then
+            local e = Unpack(list[i])
+            if not e.im and e.r == k.n and e.c == k.c and math.abs(e.t - k.t) <= 1 then
+                e._day, e._idx, e._line = k._day, i, list[i]
                 out[#out + 1] = e
             end
         end

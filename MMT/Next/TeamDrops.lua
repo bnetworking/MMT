@@ -10,6 +10,8 @@
 --   <NPC>\t<times killed alone>\t<times killed in a group>\t<the same two for its coins>\t<copper>\t<item>:<n>,...
 --   times: the first since EPOCH, then the seconds in between; n = corpses with it * 1e6 + pieces
 --   #<item>\t<quality>\t<vendor price>\t<name>
+--   #x\t<NPC>\t<times>: its kills in instances told by the experience line (exact names; older
+--   versions skip the line)
 -- Only on request (the user's wish): the button "Sync now" (Settings > Data) lets every team member
 -- online ask the others for the days that are different. What came is saved and stays as it is until
 -- the next sync:
@@ -28,6 +30,8 @@ local Drops = {}
 Ledger.TeamDrops = Drops
 
 local SAME, KILLS, EPOCH = 3, 300, 1.7e9
+-- names of unnamed kills (below). The user's choice: from this day on, older dungeon runs stay as they are
+local NAMES_FROM = "2026-12-30"
 local function N(v) return tonumber(v) or 0 end
 local function Plain(v) if v == nil or ns.IsSecret(v) then return nil end return v end
 local function DB()
@@ -53,7 +57,7 @@ end
 local function Clean(s) return (tostring(s):gsub("[\t\n]", " ")) end
 -- this account's day, from its events
 local function Write(day)
-    local by, items = {}, {}
+    local by, items, exact = {}, {}, {}
     local function Npc(name)
         local x = by[name] or { {}, {}, {}, {}, m = 0, i = {} }
         by[name] = x
@@ -66,6 +70,11 @@ local function Write(day)
             name = Clean(name)
             local group = e.g ~= "s" and 1 or 0   -- (no group kind: the first events, both possible)
             if e.k == "kill" then table.insert(Npc(name)[1 + group], e.t)
+            elseif e.k == "xp" then
+                if e.st == "kill" and group == 1 and day >= NAMES_FROM and tostring(e.z):sub(1, 2) == "i:" then
+                    exact[name] = exact[name] or {}
+                    table.insert(exact[name], e.t)
+                end
             elseif e.k == "money" and e.st == "corpse" and (e.a or 0) > 0 then
                 local x = Npc(name)
                 table.insert(x[3 + group], e.t)
@@ -87,6 +96,7 @@ local function Write(day)
         out[#out + 1] = table.concat({ name, Times(x[1]), Times(x[2]), Times(x[3]), Times(x[4]), ("%.0f"):format(x.m), table.concat(list, ",") }, "\t")
     end
     for _, line in pairs(items) do out[#out + 1] = line end
+    for name, list in pairs(exact) do out[#out + 1] = "#x\t" .. name .. "\t" .. Times(list) end
     table.sort(out)
     return table.concat(out, "\n")
 end
@@ -147,6 +157,7 @@ local function More(ours, lists, apart)
     return more
 end
 Drops.More = More   -- (tests)
+function Drops.TextOf(day) return Own(day)[1] end
 local function Into(sum, name, k, m, mt, items)
     local x = sum[name] or { k = 0, m = 0, mt = 0, i = {} }
     sum[name] = x
@@ -186,88 +197,131 @@ end
 local cache, fresh, sum = {}, {}, nil   -- [day] = its extra; is it up to date; all of them with the older days
 
 ---------------------------------------------------------------------------
--- Names for unnamed kills
+-- Names for the kills in instances
 ---------------------------------------------------------------------------
--- Inside an instance the game hides who died; only the experience line tells, so a character without
--- experience has no names. The others' days have them: a kill that two other accounts tell in the
--- same second is taken (names from corpses have no exact time and say nothing here).
--- The user's choice: from this day on, older dungeon runs stay as they are.
-local NAMES_FROM = "2026-12-30"
+-- Inside an instance the game hides who died; only the experience line tells. Without experience a
+-- name comes from a looted corpse, which doesn't tell which kill it was (the oldest unnamed one gets
+-- it): such a name is a guess. The experience lines of the accounts that get experience name the
+-- kills by their second, guesses included.
+-- { { n = NPC, t = time }, ... }, { [NPC] = how many this account tells itself }: a kill told by two accounts (by one, if no other one tells any)
 local function TeamNames(day)
-    local by = {}   -- [NPC] = { { time, account }, ... }
-    for acc, days in pairs(DB().td) do
-        for name, x in pairs(Read(days[day])) do
+    local by, tellers = {}, 0   -- [NPC] = { { time, teller }, ... }
+    local told = {}   -- [NPC] = how many this account tells itself
+    local function Teller(text, ours)
+        local any
+        for name, times in (text or ""):gmatch("#x\t([^\t\n]+)\t([^\n]*)") do
+            if not any then any, tellers = true, tellers + 1 end
             by[name] = by[name] or {}
-            for _, t in ipairs(x[2]) do table.insert(by[name], { t, acc }) end
+            local list = FromTimes(times)
+            if ours then told[name] = #list end
+            for _, t in ipairs(list) do table.insert(by[name], { t, tellers }) end
         end
     end
+    Teller(Own(day)[1], true)
+    for _, days in pairs(DB().td) do Teller(days[day]) end
     local out = {}
     for name, list in pairs(by) do
         table.sort(list, function(a, b) if a[1] ~= b[1] then return a[1] < b[1] end return a[2] < b[2] end)
         local i = 1
         while i <= #list do
             local start, count = list[i][1], {}
-            while list[i] and list[i][1] - start <= 1 do count[list[i][2]] = (count[list[i][2]] or 0) + 1 i = i + 1 end
+            while list[i] and list[i][1] - start <= SAME do count[list[i][2]] = (count[list[i][2]] or 0) + 1 i = i + 1 end
             local n = {}
             for _, c in pairs(count) do n[#n + 1] = c end
             table.sort(n, function(a, b) return a > b end)
-            for _ = 1, n[2] or 0 do out[#out + 1] = { n = name, t = start } end
+            for _ = 1, n[tellers > 1 and 2 or 1] or 0 do out[#out + 1] = { n = name, t = start } end
         end
     end
     table.sort(out, function(a, b) if a.t ~= b.t then return a.t < b.t end return a.n < b.n end)
-    return out
+    return out, told
 end
--- names this account's kills of a day; returns how many
+-- the nearest one of a list (sorted by time) within some seconds that fits
+local function Nearest(list, t, within, fits)
+    local lo, hi = 1, #list + 1
+    while lo < hi do
+        local mid = math.floor((lo + hi) / 2)
+        if list[mid].t < t - within then lo = mid + 1 else hi = mid end
+    end
+    local best
+    for i = lo, #list do
+        local e = list[i]
+        if e.t > t + within then break end
+        if (not best or math.abs(e.t - t) < math.abs(best.t - t)) and fits(e) then best = e end
+    end
+    return best
+end
+local UNKNOWN = "(unknown NPC)"
+local function State(day)
+    local out = { Own(day)[2] }
+    for acc, days in pairs(DB().td) do if days[day] then out[#out + 1] = acc .. Check(days[day]) end end
+    table.sort(out)
+    return table.concat(out, " ")
+end
+-- names this account's kills of a day; returns how many changed
 function Drops.NameKills(day)
     if day < NAMES_FROM then return 0 end
-    local mine, open, fixed = {}, {}, 0
-    for _, e in ipairs(Ledger.KillsOf(day)) do
-        if e.g ~= "s" and tostring(e.z):sub(1, 2) == "i:" then
-            local list = (e.n == nil or e.n == "(unknown NPC)") and open or mine
-            list[#list + 1] = e
+    local done = DB().named or {}   -- [day] = the data it was done with
+    DB().named = done
+    if done[day] == State(day) then return 0 end
+    local team, ownTold = TeamNames(day)
+    local mine, ids, count, told, fixed = {}, {}, {}, {}, 0
+    for _, e in ipairs(#team > 0 and Ledger.KillsOf(day) or {}) do
+        if e.g ~= "s" and e.st ~= "dungeon boss" and tostring(e.z):sub(1, 2) == "i:" then
+            e.n = e.n or UNKNOWN
+            mine[#mine + 1] = e
+            ids[e.n], count[e.n] = ids[e.n] or e.s, (count[e.n] or 0) + 1
         end
     end
-    if #open == 0 then return 0 end
-    local team = TeamNames(day)
-    -- the nearest one of a list within some seconds that fits
-    local function Nearest(list, t, within, fits)
-        local best
-        for _, e in ipairs(list) do
-            if not e.used and math.abs(e.t - t) <= within and fits(e) and (not best or math.abs(e.t - t) < math.abs(best.t - t)) then best = e end
-        end
-        if best then best.used = true end
-        return best
+    table.sort(mine, function(a, b) return a.t < b.t end)
+    local function Rename(e, name)
+        count[e.n], count[name] = (count[e.n] or 1) - 1, (count[name] or 0) + 1
+        fixed = fixed + 1
+        Ledger.RenameKill(e, name, ids[name])
     end
-    for _, within in ipairs({ SAME, KILLS, 1800 }) do   -- (those named here already, some by a corpse much later)
+    for _, x in ipairs(team) do
+        told[x.n] = (told[x.n] or 0) + 1
+        if Ledger.KindOf(x.n, "normal") == "dungeon boss" then x.done = true end
+    end
+    -- the kills with the right name already, then the others of that moment (a kill can be counted some
+    -- seconds late): the unnamed ones first, of the same kind if possible
+    local function Pass(within, fits)
         for _, x in ipairs(team) do
-            if not x.done and Nearest(mine, x.t, within, function(e) return e.n == x.n end) then x.done = true end
+            local e = not x.done and Nearest(mine, x.t, within, function(e) return not e.right and fits(e, x) end)
+            if e then
+                x.done, e.right = true, true
+                if e.n ~= x.n then Rename(e, x.n) end
+            end
         end
     end
-    for _, within in ipairs({ SAME, KILLS }) do
-        for _, exact in ipairs({ true, false }) do
-            for _, x in ipairs(team) do
-                if not x.done then
-                    local e = Nearest(open, x.t, within, function(e)
-                        local kind = Ledger.KindOf(x.n, "normal", nil, e.z)
-                        -- ("elite" was read from the NPC, "normal" also stands for not known)
-                        return kind ~= "dungeon boss" and (kind == e.st or not exact and e.st == "normal")
-                    end)
-                    if e then
-                        x.done, fixed = true, fixed + 1
-                        Ledger.NameKill(e, x.n)
-                    end
-                end
-            end
+    local function Same(e, x) return e.n == x.n end
+    for _, within in ipairs({ SAME, 12 }) do
+        Pass(within, Same)
+        Pass(within, function(e, x) return e.n == UNKNOWN and e.st == Ledger.KindOf(x.n, "normal", nil, e.z) end)
+        Pass(within, function(e) return e.n == UNKNOWN and e.st == "normal" end)
+        Pass(within, function() return true end)
+    end
+    -- what is left had no experience (a critter, a summoned NPC): a guessed name that is one too many,
+    -- or that no corpse and nobody's experience line knows, goes
+    local looted = {}
+    for _, e in ipairs(#team > 0 and Ledger.DayEvents(day, { "\tcorpse\t" }) or {}) do looted[(e.k == "loot" and e.r or e.n) or ""] = true end
+    for _, days in pairs(DB().td) do
+        for name, x in pairs(#team > 0 and Read(days[day]) or {}) do if x.m > 0 or next(x.i) then looted[name] = true end end
+    end
+    for _, e in ipairs(mine) do
+        if not e.right and e.n ~= UNKNOWN and ((told[e.n] and count[e.n] > told[e.n]) or (not told[e.n] and not e.s and not looted[e.n]))
+            and count[e.n] > (ownTold[e.n] or 0) and Nearest(team, e.t, 120, function() return true end) then
+            Rename(e, UNKNOWN)
         end
     end
     Ledger.NameReps(day)
     if fixed > 0 then own[day], fresh[day], sum = nil, nil, nil end
+    done[day] = State(day)
     return fixed
 end
 function Drops.NameAll()
     local n = 0
     for _, day in ipairs(Ledger.Days()) do n = n + Drops.NameKills(day) if day >= NAMES_FROM then Ledger.NameReps(day) end end
-    if n > 0 then ns.Debug("ledger: %d unnamed kills got their name from the team's data", n) ns.Fire("LEDGER_IMPORTED") end
+    if n > 0 then ns.Debug("ledger: %d kills got their name from the team's experience lines", n) ns.Fire("LEDGER_IMPORTED") end
     return n
 end
 
