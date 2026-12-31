@@ -955,7 +955,8 @@ end
 
 -- The looter: the corpses of a looting burst (and its own share of each one's coins)
 -- go out as one message, 2 s after the last loot (team messages go out at about one a
--- second): LL2:<packed { n = { corpse names }, c = { { name index, share } }, i = { { item ID, name index } } }>
+-- second): LL2:<packed { n = { corpse names }, c = { { name index, share } }, i = { { item ID, name index, receiver } } }>
+-- (i: one entry per corpse and slot, in the order looted; receiver = team key, if master looted)
 local batch, batchAt
 local function BatchName(name)
     for i, n in ipairs(batch.n) do if n == name then return i end end
@@ -975,6 +976,13 @@ local function Later()
     batchAt = GetTime()
     C_Timer.After(2, function() if batchAt and GetTime() - batchAt >= 1.9 then pcall(Flush) end end)
 end
+-- handing out what is in a slot: its entry in the message, for the receiver (Ledger.Given)
+function Ledger.BatchEntry(slot, id)
+    if not batch or not id then return nil end
+    local from = SlotFrom(slot)
+    local name = (from and from.n) or (lootFrom and lootFrom.n)
+    return name and batch.seen[table.concat({ id, from and from.guid or name, slot }, ":")] or nil
+end
 -- read the window right away (fast loot empties it within the frame)
 local function ReadLoot()
     if not Plain(Safe(IsInGroup)) then return end
@@ -989,9 +997,11 @@ local function ReadLoot()
             local link = Plain(Safe(GetLootSlotLink, slot))
             local id = type(link) == "string" and tonumber(link:match("item:(%d+)"))
             name = name or (id and lootItems[id] and lootItems[id].n)
-            if id and name and not batch.seen[id .. name] and #batch.i < 30 then
-                batch.seen[id .. name] = true
+            -- (the same window is read more than once)
+            local seen = id and name and table.concat({ id, from and from.guid or name, slot }, ":")
+            if seen and not batch.seen[seen] and #batch.i < 60 then
                 batch.i[#batch.i + 1] = { id, BatchName(name) }
+                batch.seen[seen] = batch.i[#batch.i]
             end
         end
     end
@@ -1070,16 +1080,24 @@ ns.Listen("TEAM_MESSAGE", function(key, _, text)
         end
         for _, n in ipairs(t.n) do if type(n) == "string" and not coins[n] then Tell(n) end end
     end
-    local from = {}   -- [item ID] = from how many NPCs
-    for _, it in ipairs(type(t.i) == "table" and t.i or {}) do
-        local id = type(it) == "table" and tonumber(it[1])
-        if id then from[id] = (from[id] or 0) + 1 end
-    end
+    -- the items: only those handed to this character, if the message says so of an item
+    local list, mine, from = {}, {}, {}   -- from[item ID] = { n = how many NPCs, [NPC] = true }
     for _, it in ipairs(type(t.i) == "table" and t.i or {}) do
         local id = type(it) == "table" and tonumber(it[1])
         local n = id and t.n[tonumber(it[2]) or 0]
-        if id and type(n) == "string" then TeamItem(id, n, from[id] == 1) end
+        local to = id and type(it[3]) == "string" and it[3] or nil
+        if type(n) == "string" and (not to or ns.IsSelf(to)) then
+            list[#list + 1] = { id = id, n = n, to = to }
+            if to then mine[id] = true end
+        end
     end
+    for i = #list, 1, -1 do if mine[list[i].id] and not list[i].to then table.remove(list, i) end end
+    for _, x in ipairs(list) do
+        local f = from[x.id] or { n = 0 }
+        from[x.id] = f
+        if not f[x.n] then f[x.n], f.n = true, f.n + 1 end
+    end
+    for _, x in ipairs(list) do TeamItem(x.id, x.n, from[x.id].n == 1) end
 end)
 ns.On("LOOT_CLOSED", function()
     local now = GetTime()
@@ -3063,12 +3081,37 @@ function LootMark(id, quality)
 end
 -- items this character gives out as master looter (MMT's Loot Distribution or by hand)
 if type(GiveMasterLoot) == "function" then
-    local giving = {}   -- [slot] = its event, not sure yet
-    -- (gone: given)
+    -- given only when the slot is cleared. The game can refuse it (bags full, too far away): then it
+    -- stays in the window, or the window closes without a word; "... receives loot" tells the rest
+    local giving, unsure = {}, {}   -- [slot] = { e, entry }; { e, entry, t }: the window closed first
+    local function Given(x)
+        if x.entry and x.e.tm then x.entry[3] = x.e.p end
+        Ledger.Add(x.e)
+    end
     ns.On("LOOT_SLOT_CLEARED", function(slot)
         slot = Plain(slot)
-        local e = slot and giving[slot]
-        if e then giving[slot] = nil Ledger.Add(e) end
+        local x = slot and giving[slot]
+        if x then giving[slot] = nil Given(x) end
+    end)
+    ns.On("LOOT_CLOSED", function()
+        for slot, x in pairs(giving) do
+            giving[slot], x.t = nil, GetTime()
+            unsure[#unsure + 1] = x
+        end
+    end)
+    ns.On("CHAT_MSG_LOOT", function(text)
+        if not unsure[1] then return end
+        text = Plain(text)
+        for i = #unsure, 1, -1 do if GetTime() - unsure[i].t > 5 then table.remove(unsure, i) end end
+        for i, x in ipairs(unsure) do
+            -- (a line hidden by the game: the oldest one, better than none)
+            if text == nil or (text:find("item:" .. tostring(x.e.s) .. ":", 1, true)
+                and (ns.IsSelf(x.e.p or "") or text:find((tostring(x.e.p):gsub("%-", " ")), 1, true))) then
+                table.remove(unsure, i)
+                Given(x)
+                return
+            end
+        end
     end)
     hooksecurefunc("GiveMasterLoot", function(slot, index)
         local link = Plain(Safe(GetLootSlotLink, slot))
@@ -3077,16 +3120,9 @@ if type(GiveMasterLoot) == "function" then
         local who, team = Partner(name)
         local id = tonumber(link:match("item:(%d+)"))
         Ledger.LearnItem(link)
-        local e = { k = "ml", st = "master", s = id, n = link:match("%[(.-)%]"), a = tonumber(Nth(3, GetLootSlotInfo, slot)) or 1,
-            q = tonumber(Nth(5, GetLootSlotInfo, slot)), p = who, tm = team and 1 or nil, t = time() }
-        -- still in the window a second later: the game refused it (bags full, too far away, ...)
-        giving[slot] = e
-        C_Timer.After(1, function()
-            if giving[slot] ~= e then return end   -- (tried again)
-            giving[slot] = nil
-            if Plain(Safe(GetLootSlotLink, slot)) == link then return end
-            Ledger.Add(e)
-        end)
+        -- (tried again: the one before was refused)
+        giving[slot] = { entry = Ledger.BatchEntry(slot, id), e = { k = "ml", st = "master", s = id, n = link:match("%[(.-)%]"),
+            a = tonumber(Nth(3, GetLootSlotInfo, slot)) or 1, q = tonumber(Nth(5, GetLootSlotInfo, slot)), p = who, tm = team and 1 or nil, t = time() } }
     end)
 end
 
