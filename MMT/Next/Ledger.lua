@@ -2662,6 +2662,7 @@ ns.Listen("LEDGER_KILL_NAMED", function(name, guid)
         if now - e.t > 15 then break end
         if e.n == nil or e.n == "(unknown NPC)" then
             Ledger.NameKill(e, name, NpcID(guid))
+            for _, fn in ipairs(listeners) do pcall(fn, e) end   -- (the live window moves it to its name)
             guid = Plain(guid)
             if guid then guidNames[guid] = name end
             return
