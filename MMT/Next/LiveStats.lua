@@ -1308,7 +1308,7 @@ Next.AddTab("stats", { key = "settings", title = "Settings", desc = "The live wi
 
     local t5, g = Kit.GroupTile(b, { title = "Combat log", icon = "Interface\\Icons\\INV_Scroll_03", w = w })
     local Log = ns.CombatLog
-    g:Check("Combat log in instances (group leader only)", Log.On, Log.Set, "Switches the game's combat log on when you enter a dungeon or raid, and off a minute after you leave. Only the client whose character leads the group does it, or a character alone.\n\nThe game writes it to Logs\\WoWCombatLog in its folder, about 10 MB an hour. The setting belongs to this account: switch it on for every account that leads.")
+    g:Check("Combat log in instances (group leader only)", Log.On, Log.Set, "If enabled, MMT will enable the /combatlog on the leader while inside an instance and turn it off again when leaving.\n\nThe log does not provide inherent benefits for MMT ingame, but can help analyze issues with its data tracking in the aftermath (e.g. you can tell Claude to compare MMT data with the combatlog data).\n\nSpecifically useful for module creators.")
     g:Status(function()
         return Log.On() and Log.Advanced() == false and "|cffffcc33Advanced Combat Logging is off (game options, Network).|r" or ""
     end)
