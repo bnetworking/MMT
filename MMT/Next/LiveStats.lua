@@ -1305,5 +1305,12 @@ Next.AddTab("stats", { key = "settings", title = "Settings", desc = "The live wi
     Track("askSameInstance", "Ask if an instance is the same one", "Entering an instance again within 3 hours asks whether it is the same one as before. The answer counts for the visits and the hourly limit.")
     Track("instanceNotes", "Chat line when entering an instance", "How many instances this account entered in the last hour, and when the next one can be entered.")
     Track("craftCDAlert", "Alert when a craft cooldown is ready", "A chat line and a raid warning, once each time. The FTL leader's client shows it for the whole team, without one each client for its own character.")
-    Kit.Stack({ { t, t2 }, { t3, t4 } })
+
+    local t5, g = Kit.GroupTile(b, { title = "Combat log", icon = "Interface\\Icons\\INV_Scroll_03", w = w })
+    local Log = ns.CombatLog
+    g:Check("Combat log in instances (group leader only)", Log.On, Log.Set, "Switches the game's combat log on when you enter a dungeon or raid, and off a minute after you leave. Only the client whose character leads the group does it, or a character alone.\n\nThe game writes it to Logs\\WoWCombatLog in its folder, about 10 MB an hour. The setting belongs to this account: switch it on for every account that leads.")
+    g:Status(function()
+        return Log.On() and Log.Advanced() == false and "|cffffcc33Advanced Combat Logging is off (game options, Network).|r" or ""
+    end)
+    Kit.Stack({ { t, t2, t5 }, { t3, t4 } })
 end })
