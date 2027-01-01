@@ -1,7 +1,7 @@
 -- MMT next, Summon Me: the section with the rides on offer, and the small window that follows a
 -- booked ride. What is known and sent: SummonNet.lua.
 --   * Tab "Rides": everybody who offers a summon, with place and price; search, filters, and a click
---     on a column's title sorts by it. Nobody is put first. A click on a ride closes this window and
+--     on a column's title sorts by it. Nobody is put first, except your favorites if you want that. A click on a ride closes this window and
 --     opens the small one.
 --   * The small window: the chosen ride with "Request summon" (nothing is sent before that), then
 --     each step until the driver is paid. No addon may put gold into a trade: the player types it.
@@ -266,18 +266,23 @@ function S.Fits(o, text)
     end
     return true
 end
+local STAR = "|TInterface\\TargetingFrame\\UI-RaidTargetingIcon_1:12:12:0:0|t "
 local RANK = { open = 0, busy = 1, paused = 2 }
 local SORT = {
     place = function(o) return o.place:lower() end, zone = function(o) return (o.zone or ""):lower() end, price = function(o) return o.price end,
     name = function(o) return o.name:lower() end, state = function(o) return RANK[o.state] * 100 + o.queue end, at = function(o) return -o.at end,
 }
--- the offers for a search, a zone ("" = all), only those free now; sorted, the cheapest first among equals
-function S.Filtered(text, zone, free, by, down)
+-- the offers for a search, a zone ("" = all), show = "ALL" | "OPEN" (free now) | "FAV"; sorted, the
+-- cheapest first among equals
+function S.Filtered(text, zone, show, by, down)
     local out, get = {}, SORT[by] or SORT.price
     for _, o in ipairs(S.Offers()) do
-        if (zone == "" or o.zone == zone) and (not free or o.state == "open") and S.Fits(o, text) then out[#out + 1] = o end
+        if (zone == "" or o.zone == zone) and (show == "ALL" or show == "OPEN" and o.state == "open" or show == "FAV" and S.IsFavorite(o.key)) and S.Fits(o, text) then out[#out + 1] = o end
     end
+    local fav = {}
+    if DB().favTop then for _, o in ipairs(out) do fav[o] = S.IsFavorite(o.key) end end
     table.sort(out, function(a, b)
+        if fav[a] ~= fav[b] then return fav[a] end
         local x, y = get(a), get(b)
         if x ~= y then if down then return x > y end return x < y end
         if a.price ~= b.price then return a.price < b.price end
@@ -302,17 +307,18 @@ end
 Next.AddSection({ key = "summon", title = "Summon Me", tabs = {}, before = "alerts" })
 Next.AddTab("summon", { key = "rides", title = "Rides", figures = true, sync = false,
     desc = "Warlocks of the Wuber network who sell a summon right now. Click a ride to book it.", build = function(b)
-    local search, zone, free, by, down = "", "", false, "price", false
+    local search, zone, show, by, down = "", "", "ALL", "price", false
     local live = CreateFrame("Frame", nil, b)
     live:SetAllPoints()
     local list, status, empty
     local function Render()
-        local rows = S.Filtered(search, zone, free, by, down)
+        local rows = S.Filtered(search, zone, show, by, down)
         list:Render(rows)
         local all = #S.Offers()
         status:SetText(StatusText() .. GREY .. ("   %d of %d rides|r"):format(#rows, all) .. (S.ride and not S.ride.over and "   " .. YELLOW .. "You have a ride: click any row to see it.|r" or ""))
         empty:SetShown(#rows == 0)
-        empty:SetText(all > 0 and "No ride fits the search and the filters." or S.Status() == "on" and "Nobody offers a summon right now. New rides show up by themselves."
+        empty:SetText(all > 0 and show == "FAV" and "None of your favorites offers a ride right now. A driver becomes one after a few rides, or right-click a ride."
+            or all > 0 and "No ride fits the search and the filters." or S.Status() == "on" and "Nobody offers a summon right now. New rides show up by themselves."
             or "The rides show up here once MMT is connected. That takes a few seconds.")
     end
     local box = UI.EditBox(live, 250, "Search place, zone or driver")
@@ -329,8 +335,8 @@ Next.AddTab("summon", { key = "rides", title = "Rides", figures = true, sync = f
         return out
     end, function() return zone end, function(v) zone = v list.offset = 0 Render() end)
     zones:SetPoint("LEFT", box, "RIGHT", 8, 0)
-    local avail = UI.Dropdown(live, 180, "Show", { { value = false, text = "All rides" }, { value = true, text = "Available now" } },
-        function() return free end, function(v) free = v list.offset = 0 Render() end)
+    local avail = UI.Dropdown(live, 180, "Show", { { value = "ALL", text = "All rides" }, { value = "OPEN", text = "Available now" }, { value = "FAV", text = "Favorites" } },
+        function() return show end, function(v) show = v list.offset = 0 Render() end)
     avail:SetPoint("LEFT", zones, "RIGHT", 8, 0)
     local again = UI.Button(live, 90, "Refresh", function() S.Refresh() end)
     again:SetPoint("TOPRIGHT", 0, 0)
@@ -379,7 +385,11 @@ Next.AddTab("summon", { key = "rides", title = "Rides", figures = true, sync = f
         end
         row[2]:SetTextColor(0.7, 0.7, 0.7)
         row[6]:SetTextColor(0.6, 0.6, 0.6)
-        row:SetScript("OnClick", function(self) GameTooltip:Hide() S.Pick(self.offer) end)
+        row:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+        row:SetScript("OnClick", function(self, button)
+            GameTooltip:Hide()
+            if button == "RightButton" then S.SetFavorite(self.offer, not S.IsFavorite(self.offer.key)) else S.Pick(self.offer) end
+        end)
         row:SetScript("OnEnter", function(self)
             local o = self.offer
             if not o then return end
@@ -388,6 +398,9 @@ Next.AddTab("summon", { key = "rides", title = "Rides", figures = true, sync = f
             if o.zone and o.zone ~= o.place then GameTooltip:AddLine(o.zone, 0.6, 0.6, 0.6) end
             GameTooltip:AddLine(o.name .. (o.service and " (" .. o.service .. ")" or ""), 1, 1, 1)
             GameTooltip:AddLine(Money(o.price) .. ", " .. StateText(o), 1, 1, 1)
+            local n, at = S.Rides(o.key)
+            if n > 0 then GameTooltip:AddLine(("%d ride%s with this driver, the last one %s."):format(n, n == 1 and "" or "s", ns.Ago(at)), 1, 1, 1) end
+            GameTooltip:AddLine("Right-click: " .. (S.IsFavorite(o.key) and "no favorite any more" or "make it a favorite"), A[1], A[2], A[3])
             GameTooltip:AddLine(o.told and "Heard from another driver." or "Heard from the driver.", 0.6, 0.6, 0.6)
             GameTooltip:Show()
         end)
@@ -396,7 +409,7 @@ Next.AddTab("summon", { key = "rides", title = "Rides", figures = true, sync = f
     end, function(row, o)
         row.offer = o
         row[1]:SetText(o.place) row[2]:SetText(o.zone or "") row[3]:SetText(Money(o.price))
-        row[4]:SetText(o.name .. (o.service and GREY .. " (" .. o.service .. ")|r" or "")) row[5]:SetText(StateText(o)) row[6]:SetText(Seen(o.at))
+        row[4]:SetText((S.IsFavorite(o.key) and STAR or "") .. o.name .. (o.service and GREY .. " (" .. o.service .. ")|r" or "")) row[5]:SetText(StateText(o)) row[6]:SetText(Seen(o.at))
     end)
     list:SetPoint("TOPLEFT", 0, -56)
     empty = UI.Label(live, "")
@@ -450,6 +463,8 @@ Next.AddTab("summon", { key = "settings", title = "Settings", sync = false, desc
     get, set = Bind("listen", function() S.Tick() end)
     c:Option({ label = "Listen", tip = "Who keeps the list of rides up to date. With the tab \"Rides\" open or a ride booked a character always listens.", choice = { get = get, set = set, list = {
         { value = "LEADER", text = "Leader, or alone" }, { value = "ALWAYS", text = "Every character" }, { value = "OPEN", text = "Only with the list open" } } } })
+    get, set = Bind("share")
+    c:Check("Share the list with the team", get, set, "Whoever opens the list or logs in gets it from the team member who knows the most rides. Goes through MMT's team messages, not through the network.")
     c:Depends()
     c:Status(function()
         local blocked = S.Blocked()
@@ -466,6 +481,19 @@ Next.AddTab("summon", { key = "settings", title = "Settings", sync = false, desc
     get, set = Bind("sound")
     r:Check("Sound when the summon is there", get, set)
     r:Note("You pay by trade when you arrived. Addons can't fill in gold, so you type the amount yourself.")
+
+    local t4, v = Kit.GroupTile(b, { title = "Favorites", icon = "Interface\\Icons\\INV_Misc_Note_02", x = Kit.TileX(2, 2), w = w })
+    get, set = Bind("favorites")
+    local nget, nset = Bind("favAfter")
+    v:Option({ label = "Favorite after (rides)", tip = "A driver you rode with this often gets a star, and the list can show only those. Counted for this account. A right-click on a ride makes its driver a favorite, or takes that back.",
+        get = get, set = set, number = { get = nget, set = nset, min = 1, max = 20, slider = false } })
+    get, set = Bind("favTop")
+    v:Check("Favorites on top of the list", get, set, "Off: they are sorted like everybody else.")
+    v:Status(function()
+        local n, all = 0, 0
+        for key, r in pairs(DB().rides) do all = all + (r.n > 0 and 1 or 0) if S.IsFavorite(key) then n = n + 1 end end
+        return GREY .. ("%d favorite%s, rode with %d driver%s|r"):format(n, n == 1 and "" or "s", all, all == 1 and "" or "s")
+    end)
 
     local t3, l = Kit.GroupTile(b, { title = "Status window", icon = "Interface\\Icons\\INV_Misc_Gear_01", x = Kit.TileX(2, 2), w = w })
     get, set = Bind("font")
@@ -491,7 +519,7 @@ Next.AddTab("summon", { key = "settings", title = "Settings", sync = false, desc
     end } })
     l:Option({ label = "Position", button = { text = "Reset", width = 90, onClick = function() DB().point = nil if f then Place() end end } })
     b:HookScript("OnHide", function() if preview then preview = nil if f then f:Hide() end end end)
-    Kit.Stack({ { t, t2 }, { t3 } })
+    Kit.Stack({ { t, t2 }, { t4, t3 } })
 end })
 
 ns.OnLogin(function()

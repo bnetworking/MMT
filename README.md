@@ -5,7 +5,7 @@
 # MMT - Manage My Team
 
 A lean multiboxing assistant for World of Warcraft: Forever (interface 16001).
-Version 1.4.141: core addon (MMT) plus optional modules (MMT_*).
+Version 1.4.142: core addon (MMT) plus optional modules (MMT_*).
 To install, download the repository (Code > Download ZIP) and copy the four `MMT*` folders.
 
 ## Install
@@ -441,6 +441,8 @@ team list. Closing it marks it as seen; `/mmt setup` opens it again.
   first. A click on a ride opens a small window that requests it and follows every step: place in line, invite, summon,
   payment. Works without the addon Wuber, and does nothing on a character where Wuber or Wyft is running. MMT only asks for
   rides, it never offers any. Addons can't put gold into a trade: you type the amount yourself.
+  The team shares the list: whoever opens it or logs in gets it from the member who knows the most rides. Drivers you rode
+  with 3 times become favorites (a star and a filter); a right-click on a ride does that by hand.
 - **Loot Distribution** (module): sets Free for All, Round Robin or Master Looter and the
   loot threshold when a group forms or a team character becomes leader. "Return to Group
   Loot when outsiders join": while a player who isn't in your team list is in the group, the method

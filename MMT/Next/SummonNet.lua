@@ -17,6 +17,10 @@
 --
 -- ns.Summon: On(), Listening(), Blocked(), Offers(), Book(offer), Cancel(), Close(), AcceptSummon(),
 -- PayUnit(), ride. Fires SUMMON_OFFERS and SUMMON_RIDE.
+--
+-- The team shares what it knows (MMT's own team messages, nothing of it goes to the network):
+--   SMQ:<faction>  who has a list?     SMH:<n>  n offers here     SMG  send it     SMD:<list>  the list
+-- The list also survives a /reload, and drivers somebody rode with are remembered (rides, favorites).
 
 local _, ns = ...
 local S = {}
@@ -31,18 +35,26 @@ local ASK_EVERY, ASK_SLOW = 60, 240     -- seconds between two questions: with t
 local ECHO, JOIN_WAIT, NAME_REST = 6, 6, 300
 local RESEND, NO_ANSWER, SILENCE = 8, 40, 150
 local MAX_PRICE = 99999999
+local BURST, BURST_GAP = 3, 3            -- drivers asked right at the start, seconds between them
+local RECENT = 86400                    -- a driver of the last day is asked first
+local FORGET = 90 * 86400               -- a driver who is no favorite is forgotten after that
 local RESTORE = 900                     -- seconds a ride is picked up again after a /reload
 
 local function Plain(v) if v == nil or ns.IsSecret(v) then return nil end return v end
 local function Call(fn, ...) return Plain(ns.Safe(fn, ...)) end
--- account-wide: on, listen ("LEADER" | "ALWAYS" | "OPEN"), invite, summon, known = { [key] = { name, at } }
+-- account-wide: on, listen ("LEADER" | "ALWAYS" | "OPEN"), invite, summon, known = { [key] = { name, at } },
+-- rides = { [key] = { name, n, at, fav } } (fav: set by hand, true or false), saved = the list over a /reload
 function S.DB()
     MMTDB.next = MMTDB.next or {}
     local d = MMTDB.next.summon or {}
     MMTDB.next.summon = d
     if d.listen == nil then d.listen = "LEADER" end
     if d.invite == nil then d.invite = true end
+    if d.share == nil then d.share = true end
+    if d.favorites == nil then d.favorites = true end
+    d.favAfter = d.favAfter or 3
     d.known = d.known or {}
+    d.rides = d.rides or {}
     return d
 end
 function S.On() return MMTDB ~= nil and S.DB().on == true end
@@ -111,6 +123,43 @@ local function ZoneOf(place, map)
     if p then return p.zone or p.name end
     local info = map and C_Map and C_Map.GetMapInfo and ns.Safe(C_Map.GetMapInfo, map)
     return type(info) == "table" and Plain(info.name) or nil
+end
+
+---------------------------------------------------------------------------
+-- Drivers this account rode with
+---------------------------------------------------------------------------
+-- rides with a driver and when the last one was
+function S.Rides(key) local r = S.DB().rides[key] return r and r.n or 0, r and r.at end
+function S.IsFavorite(key)
+    local d = S.DB()
+    local r = d.rides[key]
+    if not r then return false end
+    if r.fav ~= nil then return r.fav end
+    return d.favorites and r.n >= d.favAfter or false
+end
+function S.SetFavorite(o, on)
+    local d = S.DB()
+    local r = d.rides[o.key] or { name = o.addr, n = 0 }
+    d.rides[o.key] = r
+    r.fav = on and true or false
+    if r.n == 0 and not on then d.rides[o.key] = nil end
+    ns.Fire("SUMMON_OFFERS")
+end
+-- favorites and the drivers of the last day: asked first
+local function Trusted(key)
+    local n, at = S.Rides(key)
+    return S.IsFavorite(key) or n > 0 and at ~= nil and time() - at < RECENT
+end
+local function CountRide(r)
+    if r.counted then return end
+    r.counted = true
+    local d = S.DB()
+    local e = d.rides[r.key] or { n = 0 }
+    d.rides[r.key] = e
+    e.name, e.n, e.at = r.addr, e.n + 1, time()
+    for key, x in pairs(d.rides) do
+        if not S.IsFavorite(key) and x.fav == nil and time() - (x.at or 0) > FORGET then d.rides[key] = nil end
+    end
 end
 
 ---------------------------------------------------------------------------
@@ -226,8 +275,10 @@ function S.ReadList(f)
     end
     return rows
 end
-local function HeardList(f)
+local turn = {}      -- [driver key] = GetTime() of the last question to them, or of their last list
+local function HeardList(f, sender)
     local now = GetTime()
+    turn[sender] = now
     for _, r in ipairs(S.ReadList(f)) do
         local key = Key(r.name)
         local old = key and offers[key]
@@ -251,12 +302,67 @@ function S.Offers()
     return out
 end
 
+-- The list as plain data, with ages instead of times: for the team and for a /reload.
+-- limit: this many offers at most, the newest ones
+local FIELDS = { "name", "addr", "place", "price", "state", "queue", "map", "x", "y", "team", "seats", "service" }
+local function Export(limit)
+    local rows, gone, now = {}, {}, GetTime()
+    for _, o in ipairs(S.Offers()) do
+        local r = { age = math.floor(now - o.at), heard = o.told and math.floor(now - o.heard) or nil }
+        for _, k in ipairs(FIELDS) do r[k] = o[k] end
+        rows[#rows + 1] = r
+    end
+    table.sort(rows, function(a, b) return (a.heard or a.age) < (b.heard or b.age) end)
+    for i = #rows, (limit or #rows) + 1, -1 do rows[i] = nil end
+    for key, at in pairs(closed) do
+        if now - at < KEEP then gone[key] = math.floor(now - at) else closed[key] = nil end
+    end
+    return { f = Faction(), rows = rows, gone = gone }
+end
+-- takes such a list in: newer word wins, for each driver. past: seconds since it was written.
+local function Import(t, past)
+    if type(t) ~= "table" or type(t.rows) ~= "table" or not t.f or t.f ~= Faction() then return 0 end
+    local now, me, n = GetTime(), Key(Call(ns.PlayerFull)), 0
+    local function Int(v, hi) return type(v) == "number" and v >= 0 and v <= hi and math.floor(v) or nil end
+    local function Text(v, max) v = type(v) == "string" and Clean(v, max) or "" return v ~= "" and v or nil end
+    for key, age in pairs(type(t.gone) == "table" and t.gone or {}) do
+        age = Int(age, KEEP)
+        if type(key) == "string" and age then
+            local at = now - age - past
+            if at > (closed[key] or -1e9) then closed[key] = at end
+            if offers[key] and offers[key].at < at then offers[key] = nil end
+        end
+    end
+    for i = 1, math.min(#t.rows, 300) do
+        local r = t.rows[i]
+        r = type(r) == "table" and r or {}
+        local name, addr, where = Text(r.name, 48), Text(r.addr, 64), Text(r.place, 32)
+        local key, price, age, heard = Key(addr), Int(r.price, MAX_PRICE), Int(r.age, 86400), Int(r.heard, KEEP_TOLD)
+        if name and key and key ~= me and where and price and age and STATES[r.state] then
+            local at, old = now - age - past, offers[key]
+            local heardAt = heard and now - heard - past or nil
+            local fits = heardAt and now - heardAt < KEEP_TOLD or not r.heard and now - at < KEEP
+            if fits and not (old and old.at >= at - 1) and not (closed[key] and closed[key] >= at) then
+                local map = Int(r.map, 999999)
+                offers[key] = { key = key, name = name, addr = addr, place = where, zone = ZoneOf(where, map), map = map, x = Int(r.x, 1000), y = Int(r.y, 1000),
+                    price = price, state = r.state, queue = Int(r.queue, 42) or 0, team = Int(r.team, 3), seats = Int(r.seats, 40), service = Text(r.service, 32),
+                    at = at, heard = heardAt, told = heardAt and true or nil }
+                n = n + 1
+            end
+        end
+    end
+    if n > 0 or next(t.gone or {}) then Changed() end
+    return n
+end
+S.Export, S.Import = Export, Import   -- (tests)
+
 ---------------------------------------------------------------------------
 -- The channel: WuberRideH / WuberRideA, the next name when one doesn't work
 ---------------------------------------------------------------------------
 local place, askedAt, joinedAt, questionAt, echoAt = 1, nil, nil, nil, nil
 local restTill, known = {}, {}   -- [place] = passed over until
-local lastAsk, turn = 0, {}      -- [driver key] = GetTime() of the last question to them
+local lastAsk = 0
+local burst, burstAt = 0, -1e9   -- questions left of a quick start, when the last one began
 local loginAt = 0
 local function ChannelAt(i)
     local f = Faction()
@@ -305,9 +411,15 @@ local function Away() return Call(IsInInstance) and true or false end
 -- whether this client wants the offers now
 S.open = false   -- the tab is open (SummonMe.lua)
 local openTill = 0
+local AskTeam
+local function QuickStart()
+    if GetTime() - burstAt > 120 then burst, burstAt = BURST, GetTime() S.askedTrusted = nil end
+end
 function S.SetOpen(on)
     if S.open and not on then openTill = GetTime() + 60 end
+    local opened = on and not S.open
     S.open = on
+    if opened and S.Listening() then QuickStart() AskTeam() end
     if on then S.Tick() end
 end
 function S.Listening()
@@ -336,14 +448,27 @@ local function AskChannel()
     questionAt, lastAsk = GetTime(), GetTime()
     Send("Q", { channel = ChannelAt(place) }, Question(false, table.concat(id)))
 end
--- one open driver after the other, the one asked longest ago first; nobody listed: drivers known from before
+-- one open driver after the other, the one asked longest ago first (among equals one this account
+-- rode with); nobody listed: drivers known from before
 local function AskDriver()
-    local now, best = GetTime(), nil
+    local now, best, rank = GetTime(), nil, nil
     for _, o in ipairs(S.Offers()) do
-        if o.state ~= "paused" and now - (turn[o.key] or -1e9) > 90 and (not best or (turn[o.key] or 0) < (turn[best.key] or 0)) then best = o end
+        if o.state ~= "paused" and now - (turn[o.key] or -1e9) > 90 then
+            local r = (turn[o.key] or 0) - (Trusted(o.key) and 120 or 0)
+            if not best or r < rank then best, rank = o, r end
+        end
     end
     if best then turn[best.key], lastAsk = now, now Send("Q", best.addr, Question(true)) return true end
     return false
+end
+-- the favorites and the drivers of the last day who aren't listed: are they there, and what do they know?
+local function AskTrusted()
+    local list = {}
+    for key, r in pairs(S.DB().rides) do
+        if Trusted(key) and not offers[key] and GetTime() - (turn[key] or -1e9) > 300 then list[#list + 1] = { key = key, name = r.name, at = r.at or 0 } end
+    end
+    table.sort(list, function(a, b) return a.at > b.at end)
+    for i = 1, math.min(3, #list) do turn[list[i].key] = GetTime() Send("Q", list[i].name, Question(true)) end
 end
 local function AskKnown()
     local list = {}
@@ -372,7 +497,7 @@ local listeningWas
 function S.Tick()
     if not ns.ready or not MMTDB then return end
     local now, want = GetTime(), S.Listening()
-    if want ~= listeningWas then listeningWas = want Changed() end
+    if want ~= listeningWas then listeningWas = want Changed() if want then QuickStart() AskTeam() end end
     if S.TickRide then S.TickRide(now) end
     if not want then
         if joinedAt or askedAt then if not InCombatLockdown() and not S.Blocked() then Leave(true) end end
@@ -404,9 +529,85 @@ function S.Tick()
         if not questionAt then return AskChannel() end
         if now - questionAt > ECHO then return NextName() end
     end
-    if echoAt and now - lastAsk >= (S.open and ASK_EVERY or ASK_SLOW) then
+    if echoAt and not S.askedTrusted then S.askedTrusted = true AskTrusted() end
+    if echoAt and burst > 0 and now - lastAsk >= BURST_GAP then   -- a quick start
+        if AskDriver() then burst = burst - 1 elseif now - burstAt > 30 then burst = 0 end
+    elseif echoAt and now - lastAsk >= (S.open and ASK_EVERY or ASK_SLOW) then
         if not AskDriver() then AskChannel() end
     elseif #S.Offers() == 0 and now - lastAsk > 15 and not S.askedKnown then S.askedKnown = true AskKnown() end
+end
+
+---------------------------------------------------------------------------
+-- The team: whoever starts to listen or opens the list asks; who has one says how many offers it
+-- holds, and the one with the most sends them
+---------------------------------------------------------------------------
+local asking    -- { at = GetTime(), tries =, have = { [team key] = n }, from = [key], got = }
+local function Sharing() return ns.ready and ns.db and S.On() and S.DB().share and not S.Blocked() and Faction() ~= nil end
+function AskTeam()
+    if not Sharing() or (asking and GetTime() - asking.at < 20) then return end
+    asking = { at = GetTime(), tries = 0, next = GetTime() + 0.2, have = {} }
+end
+-- three tries: right after the login the others aren't known to be online yet
+local RETRY = { 6, 12 }
+local function TickTeam()
+    local a, now = asking, GetTime()
+    if not a then return end
+    if not Sharing() then asking = nil return end
+    if a.pick and now >= a.pick then
+        a.pick = nil
+        local best
+        for key, n in pairs(a.have) do if not best or n > a.have[best] or n == a.have[best] and key < best then best = key end end
+        if best then
+            a.have[best] = nil
+            a.from, a.wait = best, now + 10
+            ns.SendAddon("SMG", "WHISPER", ns.WhisperTarget(best), "NORMAL")
+        end
+    elseif a.wait then
+        if now >= a.wait then a.wait, a.pick = nil, now if not next(a.have) then asking = nil end end   -- (no list came: the next one)
+    elseif a.next and now >= a.next then
+        a.tries = a.tries + 1
+        a.next = RETRY[a.tries] and now + RETRY[a.tries]
+        ns.SendToTeam("SMQ:" .. Faction(), true, "NORMAL")
+    elseif not a.next and now - a.at > 30 then asking = nil end
+end
+C_Timer.NewTicker(0.5, TickTeam)
+ns.Listen("TEAM_MESSAGE", function(key, _, text)
+    if type(text) ~= "string" or text:sub(1, 2) ~= "SM" or ns.IsSelf(key) or not Sharing() then return end
+    local faction = text:match("^SMQ:([HA])$")
+    if faction then
+        local n = #S.Offers()
+        if faction == Faction() and n > 0 then ns.SendAddon("SMH:" .. n, "WHISPER", ns.WhisperTarget(key), "NORMAL") end
+        return
+    end
+    local n = text:match("^SMH:(%d+)$")
+    if n then
+        if asking and not asking.from then
+            asking.have[key], asking.next = tonumber(n), nil
+            asking.pick = asking.pick or GetTime() + 0.8   -- (the others' answers)
+        elseif asking then asking.have[key] = tonumber(n) end
+        return
+    end
+    if text == "SMG" then ns.SendLong("SMD:" .. ns.Pack(ns.Serialize(Export(150))), ns.WhisperTarget(key), "NORMAL") return end
+    local body = text:match("^SMD:(.*)$")
+    if body and asking and asking.from == key then
+        asking = nil
+        local plain = ns.Unpack(body)
+        S.fromTeam = Import(plain and ns.Deserialize(plain), 0)
+    end
+end)
+ns.On("PLAYER_LOGOUT", function()
+    if not MMTDB then return end
+    local d = S.DB()
+    d.saved = nil
+    if S.On() and not S.Blocked() and #S.Offers() > 0 then d.saved = { at = time(), realm = Call(GetRealmName), list = Export() } end
+end)
+local function RestoreList()
+    local d = S.DB()
+    local s = d.saved
+    d.saved = nil
+    if type(s) ~= "table" or not S.On() or S.Blocked() or s.realm ~= Call(GetRealmName) then return end
+    local past = time() - (tonumber(s.at) or 0)
+    if past >= 0 and past < KEEP then Import(s.list, past) end
 end
 
 ---------------------------------------------------------------------------
@@ -425,6 +626,7 @@ local function Set(state, more)
     if not r or r.over then return end
     if r.state ~= state then r.state, r.changed = state, GetTime() end
     for k, v in pairs(more or {}) do r[k] = v end
+    if state == "paid" then CountRide(r) end
     RideChanged()
 end
 local function End(why, reason)
@@ -483,7 +685,12 @@ function S.Cancel()
     End("cancelled")
 end
 -- the player is done with it (paid, or arrived and settled in another way)
-function S.Finish() if S.ride and not S.ride.over then End("done") end end
+function S.Finish()
+    local r = S.ride
+    if not r or r.over then return end
+    if r.state == "arrived" then CountRide(r) end
+    End("done")
+end
 function S.Close() if S.ride and S.ride.over then S.ride = nil RideChanged() end end
 function S.RideLost(why)
     local r = S.ride
@@ -616,7 +823,7 @@ ns.On("CHAT_MSG_ADDON", function(prefix, text, chan, sender, _, _, _, chanName)
     if kind == "D" then HeardOffer(sender, key, f, chan == "WHISPER")
     elseif kind == "X" then closed[key] = GetTime() OfferGone(key)
     elseif chan == "WHISPER" then
-        if kind == "Z" then HeardList(f) elseif RIDE[kind] then RIDE[kind](key, f) end
+        if kind == "Z" then HeardList(f, key) elseif RIDE[kind] then RIDE[kind](key, f) end
     end
     if S.ride and S.ride.key == key then S.ride.heard = GetTime() end
 end)
@@ -658,6 +865,7 @@ ns.OnLogin(function()
     pcall(C_ChatInfo.RegisterAddonMessagePrefix, PREFIX)
     loginAt = loginAt == 0 and GetTime() or loginAt
     if C_SummonInfo and C_SummonInfo.ConfirmSummon and hooksecurefunc then pcall(hooksecurefunc, C_SummonInfo, "ConfirmSummon", SummonTaken) end
+    RestoreList()
     -- a ride from before a /reload goes on
     local d = S.DB()
     local saved = d.ride
