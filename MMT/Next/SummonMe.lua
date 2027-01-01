@@ -1,10 +1,11 @@
 -- MMT next, Summon Me: the section with the rides on offer, and the small window that follows a
 -- booked ride. What is known and sent: SummonNet.lua.
 --   * Tab "Rides": everybody who offers a summon, with place and price; search, filters, and a click
---     on a column's title sorts by it. Nobody is put first, except your favorites if you want that. A click on a ride closes this window and
---     opens the small one.
+--     on a column's title sorts by it. Nobody is put first, except your favorites if you want that. A click
+--     on a ride closes this window and opens the small one.
 --   * The small window: the chosen ride with "Request summon" (nothing is sent before that), then
 --     each step until the driver is paid. No addon may put gold into a trade: the player types it.
+--   * The summon button (off by default): a small icon on the screen that opens the list.
 
 local _, ns = ...
 local Next, S, UI = ns.Next, ns.Summon, ns.UI
@@ -22,7 +23,7 @@ end
 ---------------------------------------------------------------------------
 -- The small window
 ---------------------------------------------------------------------------
-local LOOK = { font = "Friz Quadrata", size = 11, scale = 1, alpha = 0.9, align = "LEFT", sound = true }
+local LOOK = { font = "Friz Quadrata", size = 11, scale = 1, alpha = 0.9, align = "LEFT", sound = true, btnSize = 36, btnCount = true }
 local function Look(key) local v = DB()[key] if v == nil then return LOOK[key] end return v end
 local PAD, WIDTH = 10, 250
 local Redraw
@@ -298,6 +299,7 @@ end
 local STATUS = {
     join = YELLOW .. "Connecting to the Wuber network ...|r",
 }
+local listBody     -- the tab's frame, once built
 local function StatusText()
     local st = S.Status()
     if st == "wait" then return YELLOW .. (IsInInstance() and "Rides can't be listed inside an instance." or "This character isn't listening right now.") .. "|r" end
@@ -441,6 +443,7 @@ Next.AddTab("summon", { key = "rides", title = "Rides", figures = true, sync = f
         if active and not blocked then Render() end
     end
     b.OnRefresh = Draw
+    listBody = b
     b:HookScript("OnShow", function() S.SetOpen(true) end)
     b:HookScript("OnHide", function() S.SetOpen(false) end)
     if b:IsVisible() then S.SetOpen(true) end
@@ -449,12 +452,88 @@ Next.AddTab("summon", { key = "rides", title = "Rides", figures = true, sync = f
 end })
 
 ---------------------------------------------------------------------------
+-- The summon button: a click opens the list (or closes it), a right-click the settings
+---------------------------------------------------------------------------
+local BTN = "summonbutton"
+local btn
+ns.TeamWindow(BTN, "Summon button")
+local function PlaceButton()
+    local p = type(DB().btnPoint) == "table" and DB().btnPoint or { "CENTER", "CENTER", 260, 0 }
+    btn:ClearAllPoints()
+    btn:SetPoint(p[1], UIParent, p[2], p[3], p[4])
+end
+local function SaveButton()
+    local point, _, rel, x, y = btn:GetPoint()
+    DB().btnPoint = { point, rel, math.floor(x + 0.5), math.floor(y + 0.5) }
+end
+local function BuildButton()
+    btn = CreateFrame("Button", "MMTSummonButton", UIParent)
+    btn:SetFrameStrata("MEDIUM")
+    btn:SetClampedToScreen(true)
+    btn:SetMovable(true)
+    btn:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+    btn:RegisterForDrag("LeftButton")
+    local icon = btn:CreateTexture(nil, "ARTWORK")
+    icon:SetAllPoints()
+    icon:SetTexture("Interface\\Icons\\Spell_Shadow_Twilight")
+    icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+    btn.icon = icon
+    UI.Border(btn, 0.22, 0.22, 0.24, 1)
+    local hl = btn:CreateTexture(nil, "HIGHLIGHT")
+    hl:SetAllPoints()
+    hl:SetColorTexture(1, 1, 1, 0.15)
+    btn.count = btn:CreateFontString(nil, "OVERLAY")
+    btn.count:SetPoint("BOTTOMRIGHT", -2, 2)
+    btn:SetScript("OnDragStart", function(self) if not DB().btnLocked then GameTooltip:Hide() self:StartMoving() end end)
+    btn:SetScript("OnDragStop", function(self) self:StopMovingOrSizing() SaveButton() end)
+    btn:SetScript("OnClick", function(_, button)
+        GameTooltip:Hide()
+        if button == "RightButton" then Next.Open("summon", "settings")
+        elseif listBody and listBody:IsVisible() then Next.Window():Hide()
+        else Next.Open("summon", "rides") end
+    end)
+    btn:SetScript("OnEnter", function(self)
+        local blocked = S.Blocked()
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:SetText("Summon Me")
+        GameTooltip:AddLine(blocked and blocked .. " is running: MMT does nothing here." or not S.On() and "Switched off. The list has a button to switch it on."
+            or ("%d rides"):format(#S.Offers()), 1, 1, 1, true)
+        GameTooltip:AddLine("Click: list of rides", 0.6, 0.6, 0.6)
+        GameTooltip:AddLine("Right-click: settings", 0.6, 0.6, 0.6)
+        if not DB().btnLocked then GameTooltip:AddLine("Drag: move", 0.6, 0.6, 0.6) end
+        GameTooltip:Show()
+    end)
+    btn:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    btn:Hide()
+    PlaceButton()
+end
+local function DrawButton()
+    if not ns.ready or not MMTDB then return end
+    local show = Look("btn") and ns.ShowHere(BTN) or false
+    if not btn then if not show then return end BuildButton() end
+    btn:SetShown(show)
+    if not show then return end
+    local size, active = Look("btnSize"), S.On() and not S.Blocked()
+    btn:SetSize(size, size)
+    btn.icon:SetDesaturated(not active)
+    ns.ApplyFont(btn.count, Look("font"), math.max(8, math.floor(size / 3 + 0.5)), "OUTLINE")
+    local n = active and #S.Offers() or 0
+    btn.count:SetText(Look("btnCount") and n > 0 and n or "")
+end
+S.DrawButton = DrawButton
+ns.Listen("SUMMON_OFFERS", DrawButton)
+ns.Listen("LEAD_CHANGED", DrawButton)
+ns.OnLogin(DrawButton)
+ns.OnRefresh(DrawButton)
+C_Timer.NewTicker(10, function() if btn and btn:IsShown() then DrawButton() end end)   -- (offers run out without a message)
+
+---------------------------------------------------------------------------
 -- The tab "Settings"
 ---------------------------------------------------------------------------
 Next.AddTab("summon", { key = "settings", title = "Settings", sync = false, desc = "For all characters of this account.", build = function(b)
     local w = Kit.TileW(2)
     local function Bind(key, after)
-        return function() return Look(key) end, function(v) DB()[key] = v if after then after(v) end Redraw() end
+        return function() return Look(key) end, function(v) DB()[key] = v if after then after(v) end Redraw() DrawButton() end
     end
     local t, c = Kit.GroupTile(b, { title = "Network", icon = "Interface\\Icons\\Spell_Shadow_Twilight", w = w })
     local get, set = Bind("on", function() S.Tick() end)
@@ -519,7 +598,23 @@ Next.AddTab("summon", { key = "settings", title = "Settings", sync = false, desc
     end } })
     l:Option({ label = "Position", button = { text = "Reset", width = 90, onClick = function() DB().point = nil if f then Place() end end } })
     b:HookScript("OnHide", function() if preview then preview = nil if f then f:Hide() end end end)
-    Kit.Stack({ { t, t2 }, { t4, t3 } })
+
+    local t5, q = Kit.GroupTile(b, { title = "Summon button", icon = "Interface\\Icons\\Spell_Shadow_Twilight", w = w })
+    get, set = Bind("btn")
+    q:Check("Show the button", get, set, "A small icon on the screen: a click opens the list of rides, another one closes it. A right-click opens these settings.")
+    q:Depends(get)
+    get, set = ns.TeamWindowOpt(BTN)
+    q:Option({ label = "Shown on", tip = "Team setting: like the other team windows (/mmt > FTL).", choice = { get = get, set = set, list = {
+        { value = "DEFAULT", text = "Team setting" }, { value = "ALL", text = "Every client" }, { value = "LEAD", text = "Lead client only" } } } })
+    get, set = Bind("btnSize")
+    q:Option({ label = "Size", number = { get = get, set = set, min = 20, max = 80 } })
+    get, set = Bind("btnCount")
+    q:Check("Number of rides on it", get, set)
+    get, set = Bind("btnLocked")
+    q:Check("Lock its position", get, set, "Unlocked, drag the button to move it.")
+    q:Option({ label = "Position", button = { text = "Reset", width = 90, onClick = function() DB().btnPoint = nil if btn then PlaceButton() end end } })
+    q:Depends()
+    Kit.Stack({ { t, t2, t5 }, { t4, t3 } })
 end })
 
 ns.OnLogin(function()
@@ -527,4 +622,6 @@ ns.OnLogin(function()
     ns.HUFMover("nextsummon", "Summon Me", function() if not f then Build() end return f end, SavePoint, nil, nil,
         function() return DB().point end, function(v) if type(v) == "table" and type(v[1]) == "string" then DB().point = v if f then Place() end end end,
         function(on) if on and not (S.ride or pick) then preview = true Show() elseif not on and preview then preview = nil if f then f:Hide() end end end)
+    ns.HUFMover(BTN, "Summon button", function() if not btn then BuildButton() end return btn end, SaveButton, function() return Look("btn") and true or false end, nil,
+        function() return DB().btnPoint end, function(v) if type(v) == "table" and type(v[1]) == "string" then DB().btnPoint = v if btn then PlaceButton() end end end)
 end)
