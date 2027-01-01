@@ -5,7 +5,7 @@
 # MMT - Manage My Team
 
 A lean multiboxing assistant for World of Warcraft: Forever (interface 16001).
-Version 1.4.140: core addon (MMT) plus optional modules (MMT_*).
+Version 1.4.141: core addon (MMT) plus optional modules (MMT_*).
 To install, download the repository (Code > Download ZIP) and copy the four `MMT*` folders.
 
 ## Install
@@ -436,6 +436,11 @@ team list. Closing it marks it as seen; `/mmt setup` opens it again.
 - **Item counts in tooltips** (core): hovering over an item shows for every team member how many it
   has: `bags | bank (total) | guild bank`. The other characters of all accounts are
   listed when they have one, with their account ("WoW3: Name"). Switch it off with `/mmtnext` > My Team > Team Inventory.
+- **Summon Me** (`/mmtnext` > Summon Me, off until you switch it on): the Warlocks who sell a summon right now, from the
+  Wuber network: place, zone, price, driver and status, with search, filters and sorting by every column. Nobody is put
+  first. A click on a ride opens a small window that requests it and follows every step: place in line, invite, summon,
+  payment. Works without the addon Wuber, and does nothing on a character where Wuber or Wyft is running. MMT only asks for
+  rides, it never offers any. Addons can't put gold into a trade: you type the amount yourself.
 - **Loot Distribution** (module): sets Free for All, Round Robin or Master Looter and the
   loot threshold when a group forms or a team character becomes leader. "Return to Group
   Loot when outsiders join": while a player who isn't in your team list is in the group, the method
@@ -987,3 +992,5 @@ Copyright (c) 2009-2024 TotalPackage, 2022 Deranjata, 2025-2026 LudiusMaximus.
 The built-in NPC names (MMT/NpcNames.lua) come from the Forever NPC data of QuestieDB
 (github.com/Questie/QuestieDB, commits 5a68449 and 3bd0486), names and levels only, copied under the GPLv3 terms the
 Questie team allows; thanks to the Questie team and its contributors.
+Summon Me (MMT/Next/Summon*.lua) speaks the protocol of Wuber 4.2.0 by Anita Lift (github.com/WuberAddon/wuber,
+GPL-3.0-only); its list of places and the way a driver's packed list is read come from there.

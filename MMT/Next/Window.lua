@@ -55,13 +55,16 @@ local function Section(key)
 end
 -- a section of its own (def as in CORE; hidden: not in the navigation). module = M: listed
 -- under MODULES, greyed out with a "Switch on" button while the module is off; its tabs sync
--- the module's settings unless they say otherwise. Call it while loading.
+-- the module's settings unless they say otherwise. before = key of the section it goes above
+-- (left out: at the end). Call it while loading.
 function Next.AddSection(def)
     if window or not (def and def.key and def.tabs) or Section(def.key) then
         ns.Debug("mmtnext: section %s not added", tostring(def and def.key))
         return false
     end
-    CORE[#CORE + 1] = def
+    local at = #CORE + 1
+    for i, o in ipairs(CORE) do if def.before and o.key == def.before then at = i end end
+    table.insert(CORE, at, def)
     return true
 end
 -- the settings window's frame, for side windows that belong to it (nil until it was opened)

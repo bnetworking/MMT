@@ -31,7 +31,7 @@ module keeps its `M.Page` there until the new window replaces it.
 - A section combines related things, so most sections have several tabs.
 - Where a module goes: settings for one topic are a tab in the section they belong to
   (`AddTab`). A module with several topics of its own gets a section with tabs under MODULES
-  (`AddSection`).
+  (`AddSection`). `before = "alerts"` puts a section of MMT's own above that one.
 - A tab has room for 799 x 585 pixels. More than that: another tab, or a scrolling area.
 - The headline is gold. Tab titles, group titles and values follow the rules under Colors.
 - "Sync to Team" sends the settings of the open tab. It is hidden when a tab has nothing to
