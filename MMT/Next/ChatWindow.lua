@@ -4,7 +4,9 @@
 --   Self:  this character
 --   Team:  the same of the whole team (chat channels: only party by default)
 --
--- Lines from the ledger: gains are collected for WAIT seconds, then told in one line:
+-- Lines from the ledger: gains are collected, then told in one line. Items for WAIT seconds. XP,
+-- reputation and gold for SETTLE seconds; when the first one comes in a fight, that time starts when
+-- the fight is over. For gold it starts again each time something is looted.
 --   XP: 1,250 from 3 kills          Rep: +75 Argent Dawn from 3 kills      Gold: 1g 5s from 4 corpses
 --   Quest: The Scent of Lar'korwi completed: 5,450 XP, 65s, [Item]         Skill: Mining 248 (+1)
 -- An amount of money travels and is kept as {m:<copper>}; shown in the "Show money as" setting.
@@ -27,6 +29,7 @@ local Chat = {}
 Next.Chat = Chat
 
 local WAIT, KEEP = 4, 1000              -- seconds collected; lines kept per tab
+local SETTLE = 3                        -- seconds collected (XP, reputation, gold), a fight not counted
 local RESTORE_MAX = 500                 -- lines of earlier sessions per tab, at most
 local LOG_DAYS, LOG_LINES = 14, 20000   -- the log's limits
 local TABS = { { "self", "Self" }, { "team", "Team" } }
@@ -502,6 +505,31 @@ local function Later(kind, sec)
         Flush(kind)
     end)
 end
+-- XP, reputation, gold: [kind] = { due = time of its line, nil while the fight of its first event lasts }
+local SETTLES, settling = { XP = true, REP = true, GOLD = true }, {}
+local function Arm(kind, s)
+    C_Timer.After(math.max(0.05, s.due - GetTime()), function()
+        if settling[kind] ~= s then return end
+        if GetTime() < s.due - 0.01 then Arm(kind, s) return end   -- (put off meanwhile)
+        settling[kind] = nil
+        Flush(kind)
+    end)
+end
+local function FightOver()
+    for kind, s in pairs(settling) do
+        if not s.due then s.due = GetTime() + SETTLE Arm(kind, s) end
+    end
+end
+local function Settle(kind)
+    if not InCombatLockdown() then FightOver() end   -- (should its event have been missed)
+    if settling[kind] then return end
+    local s = {}
+    settling[kind] = s
+    if not InCombatLockdown() then s.due = GetTime() + SETTLE Arm(kind, s) end
+end
+ns.On("PLAYER_REGEN_ENABLED", FightOver)
+-- what is still collected goes into the chat log
+ns.On("PLAYER_LOGOUT", function() for kind in pairs(SETTLES) do if settling[kind] then settling[kind] = nil Flush(kind) end end end)
 local function Take(e) waiting[e] = nil told[e] = true end
 
 local function FlushQuests(list)
@@ -576,8 +604,12 @@ Ledger.Listen(function(e)
     else
         local kind = KindOf(e)
         if kind then
+            local new = not waiting[e]
             waiting[e] = waiting[e] or GetTime()
-            Later(kind)
+            if SETTLES[kind] then Settle(kind) else Later(kind) end
+            -- something looted: the gold waits for the next corpse
+            local gold = settling.GOLD
+            if new and LOOTED[e.st or ""] and gold and gold.due then gold.due = GetTime() + SETTLE end
         end
     end
 end)
@@ -880,7 +912,7 @@ Next.AddTab("chat", { key = "window", title = "Chat Window", desc = "A chat wind
     local t3, s = Kit.GroupTile(b, { title = "Tab: Self", icon = "Interface\\Icons\\INV_Misc_GroupLooking", x = Kit.TileX(2, 2), w = w })
     s:Depends(on)
     Filter(s, "self", "Chat", CHANNELS, "The chat channels shown in this tab.")
-    Filter(s, "self", "MMT", KINDS, "Experience, reputation and gold are added up for 4 seconds and told in one line. A quest's rewards come in one line with the quest.")
+    Filter(s, "self", "MMT", KINDS, "Experience, reputation and gold are added up and told in one line: 3 seconds after the first gain, in a fight 3 seconds after it ends. Gold waits until nothing was looted for 3 seconds. A quest's rewards come in one line with the quest.")
     local t4, m = Kit.GroupTile(b, { title = "Tab: Team", icon = "Interface\\Icons\\Achievement_GuildPerk_EverybodysFriend", x = Kit.TileX(2, 2), w = w })
     m:Depends(on)
     Filter(m, "team", "Chat", CHANNELS, "The chat channels shown in this tab, as this character sees them.")
